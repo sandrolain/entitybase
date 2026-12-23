@@ -11,7 +11,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sandrolain/entitybase/internal/audit"
+	"github.com/sandrolain/entitybase/internal/auth"
 	"github.com/sandrolain/entitybase/internal/catalog"
+	"github.com/sandrolain/entitybase/internal/document"
 	"github.com/sandrolain/entitybase/internal/httpx"
 	"github.com/sandrolain/entitybase/internal/registry"
 	"github.com/sandrolain/entitybase/internal/store"
@@ -69,7 +72,12 @@ func (s service) get(w http.ResponseWriter, r *http.Request, e catalog.Entry) er
 		release()
 		return err
 	}
-	rec, err := s.c.Store.GetRecord(r.Context(), e.Version.Name, r.PathValue("id"))
+	restriction, allowed := access(r, e, "read")
+	if !allowed {
+		release()
+		return s.denied(w, r)
+	}
+	rec, err := s.c.Store.GetVisibleRecord(r.Context(), e.Schema, r.PathValue("id"), restriction)
 	release()
 	if err != nil {
 		return err
@@ -77,6 +85,11 @@ func (s service) get(w http.ResponseWriter, r *http.Request, e catalog.Entry) er
 	return writeRecord(w, e, rec, 200)
 }
 func (s service) create(w http.ResponseWriter, r *http.Request, e catalog.Entry) error {
+	if _, allowed := access(r, e, "create"); !allowed {
+		return s.denied(w, r)
+	}
+	identity, _ := auth.FromContext(r.Context())
+	var readable bool
 	var input map[string]any
 	if err := httpx.Decode(r.Body, &input); err != nil {
 		return err
@@ -89,13 +102,17 @@ func (s service) create(w http.ResponseWriter, r *http.Request, e catalog.Entry)
 		return err
 	}
 	now := time.Now().UTC()
-	rec := store.Record{ID: id.String(), Revision: 1, CreatedAt: now, UpdatedAt: now}
+	rec := store.Record{ID: id.String(), TenantID: identity.Tenant, Revision: 1, CreatedAt: now, UpdatedAt: now}
 	for {
 		e, err = activeEntry(s.c, e.Version.Name)
 		if err != nil {
 			return err
 		}
-		doc, v := e.Entity.PrepareCreate(input)
+		restriction, allowed := access(r, e, "create")
+		if !allowed {
+			return s.denied(w, r)
+		}
+		doc, v := e.Entity.PrepareCreate(input, identity.Subject, identity.Tenant)
 		if err = Validation(v); err != nil {
 			return err
 		}
@@ -108,7 +125,14 @@ func (s service) create(w http.ResponseWriter, r *http.Request, e catalog.Entry)
 			if err := checkVersion(r, tx, e); err != nil {
 				return err
 			}
-			return tx.InsertRecord(r.Context(), e.Version.Name, rec)
+			if err := tx.InsertRecord(r.Context(), e.Version.Name, rec); err != nil {
+				return err
+			}
+			if err := requireMatch(r, tx, e, rec.ID, restriction, nil); err != nil {
+				return err
+			}
+			readable, err = canRead(r, tx, e, rec.ID)
+			return err
 		})
 		if errors.Is(err, errRetry) {
 			continue
@@ -119,52 +143,57 @@ func (s service) create(w http.ResponseWriter, r *http.Request, e catalog.Entry)
 		break
 	}
 	w.Header().Set("Location", r.URL.Path+"/"+rec.ID)
-	return writeRecord(w, e, rec, 201)
+	return writeMutation(w, e, rec, 201, readable)
 }
-func Merge(doc, patch map[string]any) {
-	for k, v := range patch {
-		if v == nil {
-			delete(doc, k)
-			continue
-		}
-		if obj, ok := v.(map[string]any); ok {
-			old, ok := doc[k].(map[string]any)
-			if !ok {
-				old = map[string]any{}
-			}
-			Merge(old, obj)
-			doc[k] = old
-		} else {
-			doc[k] = v
-		}
-	}
-}
-func Patch(c *catalog.Catalog, w http.ResponseWriter, r *http.Request, e catalog.Entry, admin bool) error {
-	typ, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || (typ != "application/json" && typ != "application/merge-patch+json") {
-		return httpx.Fail(415, "Unsupported Media Type")
-	}
-	var patchValue any
-	if err = httpx.Decode(r.Body, &patchValue); err != nil {
-		return err
-	}
-	patch, ok := patchValue.(map[string]any)
-	if !ok {
-		return Validation([]registry.Violation{{Path: "", Message: "Expected object"}})
-	}
+func Patch(c *catalog.Catalog, w http.ResponseWriter, r *http.Request, e catalog.Entry, admin bool, sinks ...audit.Sink) error {
+	var patch map[string]any
+	var err error
+	var readable bool
 	var rec store.Record
+	if !admin && auth.Disabled(r.Context()) {
+		patch, err = decodePatch(r)
+		if err != nil {
+			return err
+		}
+	}
 	for {
 		release := c.Read()
 		e, err = entry(c, e.Version.Name)
 		if err == nil {
-			rec, err = c.Store.GetRecord(r.Context(), e.Version.Name, r.PathValue("id"))
+			if admin {
+				rec, err = c.Store.GetRecord(r.Context(), e.Version.Name, r.PathValue("id"))
+				if err == nil {
+					err = checkCorrection(r, rec)
+				}
+			} else {
+				restriction, _ := access(r, e, "read")
+				rec, err = c.Store.GetVisibleRecord(r.Context(), e.Schema, r.PathValue("id"), restriction)
+			}
 		}
 		release()
 		if err != nil {
 			return err
 		}
+		var restriction *store.Access
+		if !admin {
+			var allowed bool
+			restriction, allowed = access(r, e, "update")
+			if !allowed {
+				var sink audit.Sink
+				if len(sinks) > 0 {
+					sink = sinks[0]
+				}
+				return deniedSink(w, r, sink)
+			}
+		}
 		if err = match(r, rec.Revision); err != nil {
 			return err
+		}
+		if patch == nil {
+			patch, err = decodePatch(r)
+			if err != nil {
+				return err
+			}
 		}
 		if !admin {
 			if err = Validation(e.Entity.CheckPatch(patch)); err != nil {
@@ -175,7 +204,7 @@ func Patch(c *catalog.Catalog, w http.ResponseWriter, r *http.Request, e catalog
 		if err != nil {
 			return err
 		}
-		Merge(doc, patch)
+		document.Merge(doc, patch)
 		if err = Validation(e.Entity.Validate(doc)); err != nil {
 			return err
 		}
@@ -194,10 +223,36 @@ func Patch(c *catalog.Catalog, w http.ResponseWriter, r *http.Request, e catalog
 			if err != nil {
 				return err
 			}
+			if admin {
+				if err := checkCorrection(r, old); err != nil {
+					return err
+				}
+			}
 			if old.Revision != rec.Revision {
 				return errRetry
 			}
-			return tx.UpdateRecord(r.Context(), e.Version.Name, rec, rec.Revision)
+			if !admin {
+				if err := requireMatch(r, tx, e, rec.ID, restriction, nil); err != nil {
+					return err
+				}
+			}
+			if err := tx.UpdateRecord(r.Context(), e.Version.Name, rec, rec.Revision); err != nil {
+				return err
+			}
+			if admin {
+				readable = true
+				identity, ok := auth.FromContext(r.Context())
+				actor := "anonymous"
+				if ok {
+					actor = identity.Subject
+				}
+				return tx.AppendAudit(r.Context(), store.AuditEntry{ID: uuid.NewString(), Action: "correct", Entity: e.Version.Name, EntityID: rec.ID, Actor: actor, OccurredAt: time.Now().UTC()})
+			}
+			if err := requireMatch(r, tx, e, rec.ID, restriction, old.Data); err != nil {
+				return err
+			}
+			readable, err = canRead(r, tx, e, rec.ID)
+			return err
 		})
 		if errors.Is(err, errRetry) {
 			continue
@@ -208,12 +263,30 @@ func Patch(c *catalog.Catalog, w http.ResponseWriter, r *http.Request, e catalog
 		rec.Revision++
 		break
 	}
-	return writeRecord(w, e, rec, 200)
+	return writeMutation(w, e, rec, 200, readable)
+}
+func checkCorrection(r *http.Request, rec store.Record) error {
+	if auth.TenantRequired(r.Context()) {
+		identity, ok := auth.FromContext(r.Context())
+		if !ok || identity.Tenant == "" || rec.TenantID != identity.Tenant {
+			return store.ErrNotFound
+		}
+	}
+	if rec.InvalidSince == 0 {
+		return store.ErrConflict
+	}
+	return nil
 }
 func (s service) patch(w http.ResponseWriter, r *http.Request, e catalog.Entry) error {
-	return Patch(s.c, w, r, e, false)
+	if _, allowed := access(r, e, "update"); !allowed {
+		return s.denied(w, r)
+	}
+	return Patch(s.c, w, r, e, false, s.sink)
 }
 func (s service) remove(w http.ResponseWriter, r *http.Request, e catalog.Entry) error {
+	if _, allowed := access(r, e, "delete"); !allowed {
+		return s.denied(w, r)
+	}
 	var err error
 	for {
 		e, err = activeEntry(s.c, e.Version.Name)
@@ -224,8 +297,16 @@ func (s service) remove(w http.ResponseWriter, r *http.Request, e catalog.Entry)
 			if err := checkVersion(r, tx, e); err != nil {
 				return err
 			}
-			rec, err := tx.GetRecord(r.Context(), e.Version.Name, r.PathValue("id"))
+			read, _ := access(r, e, "read")
+			rec, err := tx.GetVisibleRecord(r.Context(), e.Schema, r.PathValue("id"), read)
 			if err != nil {
+				return err
+			}
+			restriction, allowed := access(r, e, "delete")
+			if !allowed {
+				return s.denied(w, r)
+			}
+			if err := requireMatch(r, tx, e, rec.ID, restriction, nil); err != nil {
 				return err
 			}
 			if err = match(r, rec.Revision); err != nil {
@@ -267,5 +348,54 @@ func checkVersion(r *http.Request, tx store.Tx, e catalog.Entry) error {
 	if v.Version != e.Version.Version || v.Status != e.Version.Status {
 		return errRetry
 	}
+	return nil
+}
+
+func decodePatch(r *http.Request) (map[string]any, error) {
+	typ, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || (typ != "application/json" && typ != "application/merge-patch+json") {
+		return nil, httpx.Fail(415, "Unsupported Media Type")
+	}
+	var patchValue any
+	if err = httpx.Decode(r.Body, &patchValue); err != nil {
+		return nil, err
+	}
+	patch, ok := patchValue.(map[string]any)
+	if !ok {
+		return nil, Validation([]registry.Violation{{Path: "", Message: "Expected object"}})
+	}
+	return patch, nil
+}
+func requireMatch(r *http.Request, tx store.Tx, e catalog.Entry, id string, restriction *store.Access, old []byte) error {
+	if restriction == nil {
+		return nil
+	}
+	matched, err := tx.Match(r.Context(), e.Schema, id, restriction, old)
+	if err != nil {
+		return err
+	}
+	if !matched {
+		return &recordDenial{httpx.Fail(403, "Forbidden")}
+	}
+	return nil
+}
+
+type recordDenial struct{ *httpx.Failure }
+
+func (e *recordDenial) Unwrap() error { return e.Failure }
+
+func canRead(r *http.Request, tx store.Tx, e catalog.Entry, id string) (bool, error) {
+	restriction, allowed := access(r, e, "read")
+	if !allowed || restriction == nil {
+		return allowed, nil
+	}
+	return tx.Match(r.Context(), e.Schema, id, restriction, nil)
+}
+func writeMutation(w http.ResponseWriter, e catalog.Entry, rec store.Record, status int, readable bool) error {
+	if readable {
+		return writeRecord(w, e, rec, status)
+	}
+	w.Header().Set("ETag", etag(rec.Revision))
+	httpx.JSON(w, status, map[string]any{"id": rec.ID, "revision": rec.Revision, "schema_version": rec.SchemaVersion, "created_at": rec.CreatedAt, "updated_at": rec.UpdatedAt})
 	return nil
 }

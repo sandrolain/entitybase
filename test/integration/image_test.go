@@ -4,7 +4,11 @@ package integration
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -17,12 +21,24 @@ import (
 
 func TestContainerImage(t *testing.T) {
 	ctx := context.Background()
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwks := fmt.Sprintf(`{"keys":[{"kty":"OKP","crv":"Ed25519","kid":"test","x":"%s"}]}`, base64.RawURLEncoding.EncodeToString(pub))
 	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
 			FromDockerfile: testcontainers.FromDockerfile{Context: "../..", Dockerfile: "Dockerfile"},
 			ExposedPorts:   []string{"8080/tcp", "8081/tcp"},
-			Env:            map[string]string{"ENTITYBASE_ADMIN_ADDRESS": "0.0.0.0:8081"},
-			WaitingFor:     wait.ForHTTP("/healthz").WithPort("8080/tcp").WithStatusCodeMatcher(func(status int) bool { return status == http.StatusNoContent }).WithStartupTimeout(90 * time.Second),
+			Env: map[string]string{
+				"ENTITYBASE_ADMIN_ADDRESS":   "0.0.0.0:8081",
+				"ENTITYBASE_AUTH_ISSUER":     "https://issuer.example",
+				"ENTITYBASE_AUTH_AUDIENCE":   "entitybase",
+				"ENTITYBASE_AUTH_ADMIN_ROLE": "admin",
+				"ENTITYBASE_AUTH_JWKS_FILE":  "/jwks.json",
+			},
+			Files:      []testcontainers.ContainerFile{{Reader: strings.NewReader(jwks), ContainerFilePath: "/jwks.json", FileMode: 0644}},
+			WaitingFor: wait.ForHTTP("/healthz").WithPort("8080/tcp").WithStatusCodeMatcher(func(status int) bool { return status == http.StatusNoContent }).WithStartupTimeout(90 * time.Second),
 		},
 		Started: true,
 	})
@@ -57,7 +73,7 @@ func TestContainerImage(t *testing.T) {
 		}
 		return resp
 	}
-	for _, target := range []struct{ port, path string }{{"8080/tcp", "/healthz"}, {"8081/tcp", "/healthz"}, {"8081/tcp", "/readyz"}} {
+	for _, target := range []struct{ port, path string }{{"8080/tcp", "/healthz"}, {"8080/tcp", "/readyz"}, {"8081/tcp", "/healthz"}, {"8081/tcp", "/readyz"}} {
 		resp := check(target.port, target.path, http.StatusNoContent, "")
 		if err := resp.Body.Close(); err != nil {
 			t.Error(err)

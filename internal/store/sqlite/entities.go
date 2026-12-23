@@ -34,7 +34,7 @@ func validateSchema(s store.EntitySchema) error {
 			return fmt.Errorf("invalid or duplicate field %q", f.Name)
 		}
 		switch f.Kind {
-		case "string", "integer", "number", "boolean":
+		case "string", "integer", "number", "boolean", "array":
 		default:
 			return fmt.Errorf("invalid field kind %q", f.Kind)
 		}

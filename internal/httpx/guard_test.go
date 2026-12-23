@@ -49,3 +49,39 @@ func TestLoopbackHost(t *testing.T) {
 		t.Errorf("public listener: %d", got)
 	}
 }
+
+func TestBodylessAdminMutationRejectsBrowserRequests(t *testing.T) {
+	mux := http.NewServeMux()
+	routes := []struct{ method, path string }{
+		{"POST", "/_admin/v1/entities/orders/enable"},
+		{"DELETE", "/_admin/v1/entities/orders"},
+		{"POST", "/_admin/v1/jwks/reload"},
+	}
+	for _, route := range routes {
+		mux.HandleFunc(route.method+" "+route.path, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	}
+	h := wrap(mux, 1024)
+	for _, route := range routes {
+		for _, tc := range []struct {
+			origin, site string
+			want         int
+		}{
+			{"", "", 204}, {"", "none", 204}, {"", "same-origin", 204},
+			{"https://foreign.example", "", 403}, {"null", "same-origin", 403},
+			{"", "cross-site", 403}, {"", "same-site", 403},
+		} {
+			r := httptest.NewRequest(route.method, route.path, nil)
+			if tc.origin != "" {
+				r.Header.Set("Origin", tc.origin)
+			}
+			if tc.site != "" {
+				r.Header.Set("Sec-Fetch-Site", tc.site)
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != tc.want {
+				t.Errorf("%s %s origin=%q site=%q: got %d want %d", route.method, route.path, tc.origin, tc.site, w.Code, tc.want)
+			}
+		}
+	}
+}

@@ -8,11 +8,16 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/sandrolain/entitybase/internal/admin"
 	"github.com/sandrolain/entitybase/internal/api"
+	"github.com/sandrolain/entitybase/internal/audit"
+	"github.com/sandrolain/entitybase/internal/auth"
 	"github.com/sandrolain/entitybase/internal/catalog"
 	"github.com/sandrolain/entitybase/internal/config"
 	"github.com/sandrolain/entitybase/internal/httpx"
@@ -26,6 +31,13 @@ func Run(ctx context.Context, c config.Config, version string) error {
 }
 
 func run(ctx context.Context, c config.Config, version string, ready func(data, admin net.Addr)) (err error) {
+	if err := c.Validate(); err != nil {
+		return err
+	}
+	verifier, err := auth.New(ctx, c.Auth)
+	if err != nil {
+		return fmt.Errorf("initialize authentication: %w", err)
+	}
 	tel, err := telemetry.Start(ctx, telemetry.Config{
 		Endpoint: c.Telemetry.OTLPEndpoint,
 		Insecure: c.Telemetry.Insecure,
@@ -36,6 +48,9 @@ func run(ctx context.Context, c config.Config, version string, ready func(data, 
 		return err
 	}
 	slog.SetDefault(tel.Logger)
+	if c.Auth.Disabled {
+		slog.Warn("authentication disabled; listeners restricted to loopback")
+	}
 	defer func() {
 		stop, cancel := context.WithTimeout(context.Background(), c.ShutdownTimeout)
 		defer cancel()
@@ -63,6 +78,16 @@ func run(ctx context.Context, c config.Config, version string, ready func(data, 
 	if err != nil {
 		return fmt.Errorf("load catalog: %w", err)
 	}
+	sink := audit.New(s)
+	defer func() {
+		stop, cancel := context.WithTimeout(context.Background(), c.ShutdownTimeout)
+		defer cancel()
+		err = errors.Join(err, sink.Close(stop))
+	}()
+	var limiter *auth.Limiter
+	if !c.RateLimit.Disabled {
+		limiter = auth.NewLimiter(c.RateLimit.RequestsPerSecond, c.RateLimit.Burst)
+	}
 	var listenConfig net.ListenConfig
 	dataListener, err := listenConfig.Listen(ctx, "tcp", c.DataAddress)
 	if err != nil {
@@ -73,9 +98,16 @@ func run(ctx context.Context, c config.Config, version string, ready func(data, 
 		return errors.Join(fmt.Errorf("admin listener: %w", err), dataListener.Close())
 	}
 
+	if c.Auth.Disabled && (!dataListener.Addr().(*net.TCPAddr).IP.IsLoopback() || !adminListener.Addr().(*net.TCPAddr).IP.IsLoopback()) {
+		return errors.Join(fmt.Errorf("auth.disabled requires loopback listeners"), dataListener.Close(), adminListener.Close())
+	}
+
 	servers := []*http.Server{
-		newServer(telemetry.Instrument(httpx.LoopbackHost(dataListener.Addr(), api.Handler(c.MaxBodySize, cat)), "data")),
-		newServer(telemetry.Instrument(httpx.LoopbackHost(adminListener.Addr(), admin.Handler(s, c.MaxBodySize, cat)), "admin")),
+		newServer(telemetry.Instrument(httpx.LoopbackHost(dataListener.Addr(), api.HandlerWithOptions(c.MaxBodySize, verifier, limiter, sink, cat)), "data")),
+		newServer(telemetry.Instrument(httpx.LoopbackHost(adminListener.Addr(), admin.HandlerWithOptions(s, c.MaxBodySize, verifier, limiter, sink, cat)), "admin")),
+	}
+	if c.Auth.JWKSFile != "" {
+		defer startReloadOnHUP(ctx, verifier, sink)()
 	}
 	listeners := []net.Listener{dataListener, adminListener}
 	failures := make(chan error, len(servers))
@@ -110,6 +142,41 @@ func run(ctx context.Context, c config.Config, version string, ready func(data, 
 		err = errors.Join(err, <-failures)
 	}
 	return err
+}
+
+// startReloadOnHUP returns a stop function that cancels and joins the
+// listener even when run exits before its parent context is canceled.
+func startReloadOnHUP(ctx context.Context, verifier *auth.Verifier, sink audit.Sink) func() {
+	ctx, cancel := context.WithCancel(ctx)
+	c := make(chan os.Signal, 1)
+	signal.Notify(c, syscall.SIGHUP)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer signal.Stop(c)
+		reloadOnHUP(ctx, verifier, sink, c)
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
+func reloadOnHUP(ctx context.Context, verifier *auth.Verifier, sink audit.Sink, c <-chan os.Signal) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-c:
+			err := verifier.Reload(ctx)
+			action, status := "jwks_reload_success", 204
+			if err != nil {
+				action, status = "jwks_reload_failure", 503
+				slog.Warn("JWKS reload failed", "error", err)
+			}
+			sink.Record(audit.Entry(action, "system", "SIGHUP", "", status))
+		}
+	}
 }
 
 func newServer(h http.Handler) *http.Server {

@@ -15,7 +15,9 @@ import (
 
 	"github.com/sandrolain/entitybase/internal/admin"
 	"github.com/sandrolain/entitybase/internal/api"
+	"github.com/sandrolain/entitybase/internal/auth"
 	"github.com/sandrolain/entitybase/internal/catalog"
+	"github.com/sandrolain/entitybase/internal/config"
 	"github.com/sandrolain/entitybase/internal/store"
 	"github.com/sandrolain/entitybase/internal/store/sqlite"
 )
@@ -42,7 +44,13 @@ func handlers(t *testing.T, wrappers ...func(store.Store) store.Store) (http.Han
 	if err != nil {
 		t.Fatal(err)
 	}
-	return admin.Handler(st, 1<<20, c), api.Handler(1<<20, c)
+	cfg := config.DefaultAuthConfig()
+	cfg.Disabled = true
+	v, err := auth.New(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return admin.Handler(st, 1<<20, v, c), api.Handler(1<<20, v, c)
 }
 func request(h http.Handler, method, path, body, typ, match string) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -115,6 +123,58 @@ func TestLifecycle(t *testing.T) {
 	expect(t, request(d, "DELETE", path, "", js, `"3"`), 204)
 	expect(t, request(a, "DELETE", ab+"/orders", "", js, ""), 204)
 	expect(t, request(d, "GET", b, "", js, ""), 409)
+	req := httptest.NewRequest("POST", ab+"/orders/enable", nil)
+	w := httptest.NewRecorder()
+	a.ServeHTTP(w, req)
+	expect(t, w, 204)
+	expect(t, request(d, "GET", b, "", js, ""), 200)
+	req = httptest.NewRequest("POST", "/_admin/v1/jwks/reload", nil)
+	w = httptest.NewRecorder()
+	a.ServeHTTP(w, req)
+	expect(t, w, 503)
+}
+
+func TestOpenAPISecurity(t *testing.T) {
+	a, _ := handlers(t)
+	public := `{"name":"public_orders","schema":{"type":"object","properties":{"state":{"type":"string"}}},"rules":{"read":"public"}}`
+	expect(t, request(a, "POST", "/_admin/v1/entities", public, "application/json", ""), 201)
+	spec := request(a, "GET", "/openapi.json", "", "application/json", "")
+	expect(t, spec, 200)
+	var doc map[string]any
+	if err := json.Unmarshal(spec.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	components := doc["components"].(map[string]any)
+	scheme := components["securitySchemes"].(map[string]any)["BearerAuth"].(map[string]any)
+	if scheme["type"] != "http" || scheme["scheme"] != "bearer" || scheme["bearerFormat"] != "JWT" {
+		t.Fatalf("bad bearer scheme: %#v", scheme)
+	}
+	paths := doc["paths"].(map[string]any)
+	publicOp := paths["/api/v1/entities/public_orders"].(map[string]any)["get"].(map[string]any)
+	if len(publicOp["security"].([]any)) != 2 {
+		t.Fatalf("public operation should allow anonymous access: %#v", publicOp["security"])
+	}
+	privateOp := paths["/api/v1/entities/public_orders"].(map[string]any)["post"].(map[string]any)
+	if len(privateOp["security"].([]any)) != 1 {
+		t.Fatalf("create operation should require bearer: %#v", privateOp["security"])
+	}
+	for _, key := range []string{"/_admin/v1/entities/{name}/enable", "/_admin/v1/jwks/reload"} {
+		var op map[string]any
+		if key == "/_admin/v1/jwks/reload" {
+			op = paths[key].(map[string]any)["post"].(map[string]any)
+		} else {
+			op = paths[key].(map[string]any)["post"].(map[string]any)
+		}
+		if len(op["security"].([]any)) == 0 {
+			t.Errorf("missing security for %s", key)
+		}
+		responses := op["responses"].(map[string]any)
+		for _, code := range []string{"401", "403", "429"} {
+			if responses[code] == nil {
+				t.Errorf("missing %s response for %s", code, key)
+			}
+		}
+	}
 }
 
 type blockedStore struct {
@@ -211,6 +271,25 @@ func TestApplyAtomicAndReferences(t *testing.T) {
 	expect(t, request(d, "GET", "/api/v1/entities/orders?sort=owner", "", js, ""), 400)
 	expect(t, request(d, "GET", "/api/v1/entities/orders?cursor=invalid", "", js, ""), 400)
 	expect(t, request(d, "GET", "/api/v1/entities/orders?limit=0", "", js, ""), 400)
+}
+
+func TestRuleTestsRejectPublishApplyAndValidate(t *testing.T) {
+	a, d := handlers(t)
+	const js = "application/json"
+	bad := `{"name":"guarded","schema":{"type":"object","required":["owner"],"properties":{"owner":{"type":"string"}}},"rules":{"read":"owner = $auth.sub"},"tests":[{"name":"wrong-owner","as":{"sub":"alice"},"record":{"owner":"bob"},"expect":{"read":true}}]}`
+	w := request(a, "POST", "/_admin/v1/entities", bad, js, "")
+	expect(t, w, 422)
+	if !strings.Contains(w.Body.String(), `"entity":"guarded"`) || !strings.Contains(w.Body.String(), `"operation":"read"`) || !strings.Contains(w.Body.String(), `"got":false`) {
+		t.Fatalf("missing rule failure details: %s", w.Body.String())
+	}
+	expect(t, request(d, "GET", "/api/v1/entities/guarded", "", js, ""), 404)
+	expect(t, request(a, "POST", "/_admin/v1/entities/guarded/validate", bad, js, ""), 422)
+
+	valid := `{"name":"other","schema":{"type":"object","properties":{"title":{"type":"string"}}}}`
+	w = request(a, "POST", "/_admin/v1/apply?force=true", "["+valid+","+bad+"]", js, "")
+	expect(t, w, 422)
+	expect(t, request(d, "GET", "/api/v1/entities/other", "", js, ""), 404)
+	expect(t, request(d, "GET", "/api/v1/entities/guarded", "", js, ""), 404)
 }
 
 func TestSlowBodyDoesNotBlockPublication(t *testing.T) {

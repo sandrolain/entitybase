@@ -1,20 +1,36 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 
+	"github.com/sandrolain/entitybase/internal/audit"
+	"github.com/sandrolain/entitybase/internal/auth"
 	"github.com/sandrolain/entitybase/internal/catalog"
 	"github.com/sandrolain/entitybase/internal/httpx"
+	"github.com/sandrolain/entitybase/internal/policy"
+	"github.com/sandrolain/entitybase/internal/registry"
+	"github.com/sandrolain/entitybase/internal/store"
 )
 
 // Handler returns the data plane handler.
-func Handler(maxBody int64, catalogs ...*catalog.Catalog) http.Handler {
-	return httpx.New(httpx.Routes{Health: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }),
+func Handler(maxBody int64, verifier *auth.Verifier, catalogs ...*catalog.Catalog) http.Handler {
+	return HandlerWithOptions(maxBody, verifier, nil, nil, catalogs...)
+}
+func HandlerWithOptions(maxBody int64, verifier *auth.Verifier, limiter *auth.Limiter, sink audit.Sink, catalogs ...*catalog.Catalog) http.Handler {
+	base := httpx.New(httpx.Routes{Health: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }),
+		Ready: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if len(catalogs) > 0 && catalogs[0].Store.Ping(r.Context()) != nil {
+				httpx.WriteProblem(w, http.StatusServiceUnavailable, "Service Unavailable")
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}),
 		Register: func(m *http.ServeMux) {
 			if len(catalogs) == 0 {
 				return
 			}
-			s := service{catalogs[0]}
+			s := service{catalogs[0], sink}
 			base := "/api/v1/entities/{entity}"
 			m.HandleFunc("POST "+base, s.handle(s.create))
 			m.HandleFunc("GET "+base, s.handle(s.list))
@@ -24,15 +40,28 @@ func Handler(maxBody int64, catalogs ...*catalog.Catalog) http.Handler {
 			m.HandleFunc("PATCH "+base+"/{id}", s.handle(s.patch))
 			m.HandleFunc("DELETE "+base+"/{id}", s.handle(s.remove))
 		}}, maxBody)
+	denied := func(r *http.Request, actor string, status int) {
+		if sink != nil {
+			sink.Record(audit.Entry("access_denied", actor, r.Method, r.URL.Path, status))
+		}
+	}
+	if limiter != nil {
+		return limiter.MiddlewareAudit(verifier, base, false, denied)
+	}
+	return verifier.MiddlewareAudit(base, false, denied)
 }
 
-type service struct{ c *catalog.Catalog }
+type service struct {
+	c    *catalog.Catalog
+	sink audit.Sink
+}
 type action func(http.ResponseWriter, *http.Request, catalog.Entry) error
 
 func (s service) handle(fn action) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		e, ok := s.c.Get(r.PathValue("entity"))
 		if !ok {
+			s.auditRecordDenial(r, store.ErrNotFound)
 			httpx.WriteProblem(w, 404, "Not Found")
 			return
 		}
@@ -41,7 +70,65 @@ func (s service) handle(fn action) http.HandlerFunc {
 			return
 		}
 		if err := fn(w, r, e); err != nil {
+			s.auditRecordDenial(r, err)
 			httpx.Error(w, r, err)
 		}
+	}
+}
+
+// access returns the record restriction and whether the operation is available to the caller.
+func access(r *http.Request, e catalog.Entry, op string) (*store.Access, bool) {
+	id, authenticated := auth.FromContext(r.Context())
+	return policy.Decide(e.Entity, op, policy.Identity{Subject: id.Subject, Roles: id.Roles, Tenant: id.Tenant, Present: authenticated}, auth.TenantRequired(r.Context()), auth.Disabled(r.Context()))
+}
+
+func (s service) denied(w http.ResponseWriter, r *http.Request) error {
+	return deniedSink(w, r, s.sink)
+}
+func deniedSink(w http.ResponseWriter, r *http.Request, sink audit.Sink) error {
+	id, ok := auth.FromContext(r.Context())
+	if sink != nil {
+		actor := "anonymous"
+		status := 403
+		if ok {
+			actor = id.Subject
+		} else {
+			status = 401
+		}
+		sink.Record(audit.Entry("access_denied", actor, r.Method, r.URL.Path, status))
+	}
+	if !ok {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		return httpx.Fail(401, "Unauthorized")
+	}
+	return httpx.Fail(403, "Forbidden")
+}
+
+func schemaAllowed(r *http.Request, e catalog.Entry) bool {
+	for _, op := range registry.Operations() {
+		if _, ok := access(r, e, op); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (s service) auditRecordDenial(r *http.Request, err error) {
+	if s.sink == nil || auth.Disabled(r.Context()) {
+		return
+	}
+	status := 0
+	var denial *recordDenial
+	if errors.As(err, &denial) {
+		status = http.StatusForbidden
+	} else if r.PathValue("id") != "" && errors.Is(err, store.ErrNotFound) {
+		status = http.StatusNotFound
+	}
+	if status != 0 {
+		actor := "anonymous"
+		if id, ok := auth.FromContext(r.Context()); ok {
+			actor = id.Subject
+		}
+		s.sink.Record(audit.Entry("access_denied", actor, r.Method, r.URL.Path, status))
 	}
 }

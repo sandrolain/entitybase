@@ -10,13 +10,38 @@ services:
       - "127.0.0.1:8081:8081"
     environment:
       ENTITYBASE_ADMIN_ADDRESS: 0.0.0.0:8081 # Compose must expose admin inside the container for the host port mapping.
+      ENTITYBASE_AUTH_ISSUER: https://auth.entitybase.test:9091
+      ENTITYBASE_AUTH_AUDIENCE: entitybase
+      ENTITYBASE_AUTH_JWKS_URL: https://auth.entitybase.test:9091/jwks.json
+      ENTITYBASE_AUTH_CLAIMS_ROLES: groups
+      ENTITYBASE_AUTH_ADMIN_ROLE: admin
+      SSL_CERT_FILE: /certs/tls.crt # trust the development certificate only
       ENTITYBASE_TELEMETRY_OTLP_ENDPOINT: openobserve:5081
       ENTITYBASE_TELEMETRY_INSECURE: "true"
       ENTITYBASE_TELEMETRY_HEADERS: "Authorization=Basic ${OPENOBSERVE_BASIC_AUTH:?set OPENOBSERVE_BASIC_AUTH},organization=default,stream-name=default"
     volumes:
       - entitybase-data:/data
+      - ./.secrets/tls.crt:/certs/tls.crt:ro
     depends_on:
-      - openobserve
+      openobserve:
+        condition: service_started
+      authelia:
+        condition: service_healthy
+    restart: on-failure
+
+  authelia:
+    image: authelia/authelia:4.39.28
+    ports:
+      - "127.0.0.1:9091:9091"
+    environment:
+      X_AUTHELIA_CONFIG_FILTERS: template
+    volumes:
+      - ./authelia:/config
+      - ./.secrets:/secrets:ro
+    networks:
+      default:
+        aliases:
+          - auth.entitybase.test
 
   openobserve:
     image: public.ecr.aws/zinclabs/openobserve:${OPENOBSERVE_VERSION:-v1.2.0}

@@ -128,7 +128,7 @@ Obiettivo: un binario che si avvia, apre il database e applica le tabelle di sis
 - [x] `.tool-versions`: aggiungere Task, golangci-lint e govulncheck
 - [x] `Taskfile.yml`: `build`, `run`, `test`, `test:integration`, `lint`, `vuln`, `docker:build`, `compose:up`, `compose:down`
 - [ ] Test di integrazione con `//go:build integration` e `testcontainers-go`: immagine di entitybase, Authelia (dalla fase 3), collector OTLP
-- [ ] Emittente di test nel codice di prova, con JWKS proprio: token per utenti, ruoli e tenant diversi, compresi scaduti e firmati male
+- [x] Emittente di test nel codice di prova, con JWKS proprio: token per utenti, ruoli e tenant diversi, compresi scaduti e firmati male
 - [x] `Dockerfile` multi-stage: `CGO_ENABLED=0`, immagine finale minima, utente non root, volume per database e file; `.dockerignore`
 - [x] `deploy/compose/compose.yaml`: entitybase e OpenObserve (versioni fissate, porte pubblicate solo su `127.0.0.1`, credenziali di sviluppo in `.env` non versionato, con `.env.example`); verificare porta e header dell'ingestione gRPC
 - [x] Nel container il listener admin ascolta sulla rete interna, per scelta esplicita di configurazione
@@ -170,29 +170,37 @@ Dipende da: fase 1. Fino alla fase 3 l'API non è protetta e ascolta solo su `lo
 
 Dipende da: fase 2.
 
-- [ ] JWKS da URL (cache, refresh single-flight su `kid` sconosciuto, stale-if-error) e da file (reload da API e `SIGHUP`) con `lestrrat-go/jwx`
-- [ ] Verifica di algoritmo, `iss`, `aud`, `exp`, `nbf`, con clock skew
-- [ ] Mappatura dei claim verso `$auth.sub`, `$auth.roles`, `$auth.tenant`
-- [ ] API admin riservata ad `admin_role`; sul data plane l'admin segue le regole
-- [ ] Grammatica delle regole documentata: confronti, `contains`, `&&`, `||`, parentesi, letterali, campi, `$auth.*`, `$old.*`; nessuna funzione
-- [ ] Parser da stringa allo stesso AST dei filtri, con limiti di lunghezza e profondità, errori con posizione e fuzzing
-- [ ] Test nella definizione (`tests`: `as`, `record`, `expect`, con eventuali record collegati di prova), eseguiti con lo stesso compilatore delle richieste reali su dati temporanei
-- [ ] `apply` e API admin rifiutano la pubblicazione se un test fallisce
-- [ ] Regole `read`/`create`/`update`/`delete`: assente o `null` negato, `"public"` per anonimi
-- [ ] Token presente ma non valido: sempre `401`
-- [ ] Condizioni su claim (`$auth.roles contains`) e su `$old.<campo>` in `update`; `update` valutata su stato vecchio e nuovo
-- [ ] Operatore `contains` sui campi array del documento (es. `members` contiene `$auth.sub`), in filtri e regole, verificato in `storetest`
-- [ ] Verifica preliminare di Authelia (provider OIDC dichiarato beta): access token JWT abilitati, `aud` configurabile, gruppi nell'access token, requisiti HTTPS in locale; se non soddisfatti, usare Pocket ID
-- [ ] Aggiungere Authelia al Compose: utenti, gruppi e client in file versionati (solo credenziali di sviluppo), storage SQLite, chiavi e certificati generati da un task e non versionati
-- [ ] Mappatura dei claim di esempio (`roles` dai gruppi) e client `client_credentials` per il servizio dei promemoria
-- [ ] Test di compatibilità con Authelia in testcontainers, con token `client_credentials`
-- [ ] Comando di sviluppo per ottenere il token di un utente con login da browser
-- [ ] Filtro tenant automatico; `"public"` rifiutata sulle entità con tenant
-- [ ] Record non leggibile: `404`
-- [ ] Endpoint dello schema accessibile a chi ha almeno un'operazione consentita sull'entità (anonimi solo se c'è una regola `"public"`); non espone le regole
-- [ ] Audit di modifiche alle definizioni, reload JWKS e accessi negati
-- [ ] Rate limit in memoria per `sub`/IP (`429`)
-- [ ] OpenAPI: schema di sicurezza JWT e risposte `401`/`403`; accesso al documento riservato ad `admin_role`
+- [x] JWKS da URL (cache, refresh single-flight su `kid` sconosciuto, stale-if-error) e da file (reload da API e `SIGHUP`) con `lestrrat-go/jwx`
+- [x] Verifica di algoritmo, `iss`, `aud`, `exp`, `nbf`, con clock skew
+- [x] Mappatura dei claim verso `$auth.sub`, `$auth.roles`, `$auth.tenant`
+- [x] API admin riservata ad `admin_role`; sul data plane l'admin segue le regole
+- [x] Grammatica delle regole documentata: confronti, `contains`, `&&`, `||`, parentesi, letterali, campi, `$auth.*`, `$old.*`; nessuna funzione (vedi [rules.md](../rules.md))
+- [x] Parser da stringa allo stesso AST dei filtri, con limiti di lunghezza e profondità, errori con posizione e fuzzing
+- [x] Test nella definizione (`tests`: `as`, `record`, `expect`; i record collegati di prova arrivano con la fase 4), eseguiti con lo stesso compilatore delle richieste reali su dati temporanei
+- [x] `apply` e API admin rifiutano la pubblicazione se un test fallisce
+- [x] Regole `read`/`create`/`update`/`delete`: assente o `null` negato, `"public"` per anonimi
+- [x] Token presente ma non valido: sempre `401`
+- [x] Condizioni su claim (`$auth.roles contains`) e su `$old.<campo>` in `update`; `update` valutata su stato vecchio e nuovo
+- [x] Operatore `contains` sui campi array del documento (es. `members` contiene `$auth.sub`), in filtri e regole, verificato in `storetest`
+- [x] Verifica preliminare di Authelia (provider OIDC dichiarato beta): access token JWT abilitati, `aud` configurabile, gruppi nell'access token, requisiti HTTPS in locale; se non soddisfatti, usare Pocket ID
+- [x] Aggiungere Authelia al Compose: utenti, gruppi e client in file versionati (solo credenziali di sviluppo), storage SQLite, chiavi e certificati generati da un task e non versionati
+- [x] Mappatura dei claim di esempio (`roles` dai gruppi) e client `client_credentials` per il servizio dei promemoria
+- [x] Test di compatibilità con Authelia in testcontainers, con token `client_credentials`
+- [x] Comando di sviluppo per ottenere il token di un utente con login da browser
+- [x] Filtro tenant automatico; `"public"` rifiutata sulle entità con tenant
+- [x] Record non leggibile: `404`
+- [x] Endpoint dello schema accessibile a chi ha almeno un'operazione consentita sull'entità (anonimi solo se c'è una regola `"public"`); non espone le regole
+- [x] Audit di modifiche alle definizioni, reload JWKS e accessi negati
+- [x] Rate limit in memoria per `sub`/IP (`429`)
+- [x] OpenAPI: schema di sicurezza JWT e risposte `401`/`403`; accesso al documento riservato ad `admin_role`
+
+Scelte fatte durante l'implementazione:
+
+- Senza autenticazione il server parte solo con `auth.disabled` ed entrambi i listener su loopback.
+- Authelia 4.39.28 soddisfa i requisiti: Pocket ID non serve. I token `client_credentials` non hanno gruppi, quindi le regole ammettono `$auth.sub = "nome-servizio"`.
+- La correzione admin dei record vale solo per quelli non conformi e, con il tenant, solo nel tenant dell'admin.
+- `contains` nei filtri richiede `query.unindexed`, perché gli array non sono indicizzabili.
+- Numeri con valore assoluto da 2^63 in su rifiutati.
 
 **Fatto quando:** una matrice di test (anonimo, proprietario, altro utente, altro tenant, admin) passa per ogni operazione, compresi token scaduti, `alg: none` e chiavi errate.
 

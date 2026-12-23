@@ -31,7 +31,24 @@ tasks:
   docker:build:
     cmds:
       - docker build -t entitybase:dev .
+  compose:keys:
+    desc: Generate the development certificate and OIDC key (never committed)
+    dir: deploy/compose
+    status:
+      - test -s .secrets/tls.crt -a -s .secrets/tls.key -a -s .secrets/oidc.pem
+    cmds:
+      - mkdir -p .secrets
+      - openssl req -x509 -newkey rsa:2048 -nodes -days 365 -keyout .secrets/tls.key -out .secrets/tls.crt -subj /CN=auth.entitybase.test -addext 'subjectAltName=DNS:auth.entitybase.test'
+      - openssl genrsa -out .secrets/oidc.pem 2048
+      - chmod 644 .secrets/tls.crt
+
+  compose:token:
+    desc: Log in with the browser and print an access token
+    cmds:
+      - go run ./tools/devtoken -ca deploy/compose/.secrets/tls.crt
+
   compose:up:
+    deps: [compose:keys]
     cmds:
       - docker compose --env-file deploy/compose/.env -f deploy/compose/compose.yaml up --build -d
   compose:down:

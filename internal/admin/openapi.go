@@ -2,16 +2,20 @@ package admin
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
+	"github.com/sandrolain/entitybase/internal/audit"
+	"github.com/sandrolain/entitybase/internal/auth"
 	"github.com/sandrolain/entitybase/internal/catalog"
 	"github.com/sandrolain/entitybase/internal/httpx"
+	"github.com/sandrolain/entitybase/internal/store"
 )
 
-func register(m *http.ServeMux, c *catalog.Catalog) {
+func register(m *http.ServeMux, c *catalog.Catalog, verifier *auth.Verifier, sink audit.Sink) {
 	cfg := huma.DefaultConfig("Entitybase", "1.0")
 	cfg.OpenAPIPath = ""
 	cfg.DocsPath = ""
@@ -28,6 +32,7 @@ func register(m *http.ServeMux, c *catalog.Catalog) {
 		{"GET", base + "/{name}", "getEntity", s.detail},
 		{"PUT", base + "/{name}", "publishEntity", s.publish},
 		{"DELETE", base + "/{name}", "disableEntity", s.disable},
+		{"POST", base + "/{name}/enable", "enableEntity", s.enable},
 		{"POST", base + "/{name}/validate", "validateEntity", s.validate},
 		{"GET", base + "/{name}/invalid", "listInvalid", s.invalid},
 		{"PATCH", base + "/{name}/records/{id}", "correctRecord", s.patch},
@@ -41,7 +46,7 @@ func register(m *http.ServeMux, c *catalog.Catalog) {
 		if route.method == "DELETE" {
 			code = "204"
 		}
-		op := &huma.Operation{Method: route.method, Path: route.path, OperationID: route.id, Responses: map[string]*huma.Response{code: {Description: "Success"}, "default": {Description: "Problem details"}}}
+		op := &huma.Operation{Method: route.method, Path: route.path, OperationID: route.id, Security: []map[string][]string{{"BearerAuth": {}}}, Responses: map[string]*huma.Response{code: {Description: "Success"}, "default": {Description: "Problem details"}, "401": {Description: "Unauthorized"}, "403": {Description: "Forbidden"}, "429": {Description: "Too many requests"}}}
 		if route.method == "POST" || route.method == "PUT" || route.method == "PATCH" {
 			schema := &huma.Schema{Type: "object"}
 			if route.id == "applyEntities" {
@@ -67,10 +72,29 @@ func register(m *http.ServeMux, c *catalog.Catalog) {
 		h.Adapter().Handle(op, func(ctx huma.Context) {
 			r, w := humago.Unwrap(ctx)
 			if err := route.fn(w, r); err != nil {
+				if sink != nil && route.id == "correctRecord" && !auth.Disabled(r.Context()) && errors.Is(err, store.ErrNotFound) {
+					sink.Record(audit.Entry("access_denied", actor(r), r.Method, r.URL.Path, http.StatusNotFound))
+				}
 				httpx.Error(w, r, err)
 			}
 		})
 	}
+	m.HandleFunc("POST /_admin/v1/jwks/reload", func(w http.ResponseWriter, r *http.Request) {
+		err := verifier.Reload(r.Context())
+		if sink != nil {
+			action := "jwks_reload_success"
+			status := 204
+			if err != nil {
+				action, status = "jwks_reload_failure", 503
+			}
+			sink.Record(audit.Entry(action, actor(r), r.Method, r.URL.Path, status))
+		}
+		if err != nil {
+			httpx.WriteProblem(w, 503, "JWKS reload failed")
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 	m.HandleFunc("GET /openapi.json", func(w http.ResponseWriter, r *http.Request) {
 		raw, err := json.Marshal(h.OpenAPI())
 		if err != nil {
@@ -83,11 +107,13 @@ func register(m *http.ServeMux, c *catalog.Catalog) {
 			return
 		}
 		paths := doc["paths"].(map[string]any)
+		paths["/_admin/v1/jwks/reload"] = map[string]any{"post": map[string]any{"operationId": "reloadJWKS", "security": []any{map[string]any{"BearerAuth": []any{}}}, "responses": map[string]any{"204": map[string]any{"description": "Success"}, "401": map[string]any{"description": "Unauthorized"}, "403": map[string]any{"description": "Forbidden"}, "429": map[string]any{"description": "Too many requests"}, "503": map[string]any{"description": "JWKS reload failed"}}}}
 		components, ok := doc["components"].(map[string]any)
 		if !ok {
 			components = map[string]any{}
 			doc["components"] = components
 		}
+		components["securitySchemes"] = map[string]any{"BearerAuth": map[string]any{"type": "http", "scheme": "bearer", "bearerFormat": "JWT"}}
 		schemas, ok := components["schemas"].(map[string]any)
 		if !ok {
 			schemas = map[string]any{}
@@ -129,7 +155,21 @@ func register(m *http.ServeMux, c *catalog.Catalog) {
 					paths[route.path] = item
 				}
 				response := map[string]any{"description": "Success"}
-				op := map[string]any{"responses": map[string]any{route.code: response}}
+				op := map[string]any{"responses": map[string]any{route.code: response, "401": map[string]any{"description": "Unauthorized"}, "403": map[string]any{"description": "Forbidden"}, "429": map[string]any{"description": "Too many requests"}}, "security": []any{map[string]any{"BearerAuth": []any{}}}}
+				ruleOp := "read"
+				switch route.method {
+				case "post":
+					if route.body {
+						ruleOp = "create"
+					}
+				case "patch":
+					ruleOp = "update"
+				case "delete":
+					ruleOp = "delete"
+				}
+				if _, public, _ := e.Entity.Rule(ruleOp); public {
+					op["security"] = []any{map[string]any{}, map[string]any{"BearerAuth": []any{}}}
+				}
 				record := map[string]any{"type": "object", "properties": map[string]any{
 					"id":             map[string]any{"type": "string", "format": "uuid"},
 					"revision":       map[string]any{"type": "integer"},

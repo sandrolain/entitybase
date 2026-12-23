@@ -13,6 +13,11 @@ type Kind string
 type FieldResolver interface {
 	ResolveField(name string) (Kind, bool, bool)
 }
+
+// ArrayFieldResolver exposes the scalar element type for array fields.
+type ArrayFieldResolver interface {
+	ResolveArrayItem(name string) (Kind, bool)
+}
 type Error struct{ Message string }
 
 func (e *Error) Error() string { return e.Message }
@@ -78,7 +83,7 @@ func parseNode(v any, depth int, count *int) (*Filter, error) {
 	if *count > 50 {
 		return nil, &Error{"too many filter conditions"}
 	}
-	if o != "eq" && o != "ne" && o != "lt" && o != "lte" && o != "gt" && o != "gte" && o != "in" {
+	if o != "eq" && o != "ne" && o != "lt" && o != "lte" && o != "gt" && o != "gte" && o != "in" && o != "contains" {
 		return nil, &Error{"unsupported filter operator"}
 	}
 	if o == "in" {
@@ -172,6 +177,23 @@ func (f *Filter) Validate(r FieldResolver) error {
 		if !allowed {
 			return &Error{"filter field is not indexed"}
 		}
+		if k == "array" {
+			if n.Op != "contains" {
+				return &Error{"array fields only support contains"}
+			}
+			resolver, ok := r.(ArrayFieldResolver)
+			item, itemOK := Kind(""), false
+			if ok {
+				item, itemOK = resolver.ResolveArrayItem(n.Field)
+			}
+			if !itemOK {
+				return &Error{"array field items must be scalar"}
+			}
+			return validateValue(item, "contains", n.Field, n.Value)
+		}
+		if n.Op == "contains" {
+			return &Error{"contains requires an array field"}
+		}
 		values := []any{n.Value}
 		if n.Op == "in" {
 			values = n.Value.([]any)
@@ -236,12 +258,15 @@ func validateValue(k Kind, op, field string, v any) error {
 }
 func ValidateSort(keys []SortKey, r FieldResolver) error {
 	for _, key := range keys {
-		_, allowed, declared := r.ResolveField(key.Field)
+		kind, allowed, declared := r.ResolveField(key.Field)
 		if key.Field == "id" || key.Field == "created_at" || key.Field == "updated_at" {
 			continue
 		}
 		if !declared {
 			return &Error{"unknown sort field"}
+		}
+		if kind == "array" {
+			return &Error{"array fields cannot be sorted"}
 		}
 		if !allowed {
 			return &Error{"sort field is not indexed"}

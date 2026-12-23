@@ -42,8 +42,13 @@ func Schema(e *registry.Entity) store.EntitySchema {
 	var root struct{ Properties map[string]json.RawMessage }
 	_ = json.Unmarshal(e.Schema, &root)
 	for name := range root.Properties {
+		field, declared := e.Field(name)
 		kind, _, scalar := e.ResolveField(name)
-		if scalar {
+		arrayScalar := field.Kind == "array" && (field.ItemsKind == "string" || field.ItemsKind == "number" || field.ItemsKind == "integer" || field.ItemsKind == "boolean")
+		if declared && (scalar && field.Kind != "array" || arrayScalar) {
+			if field.Kind == "array" {
+				kind = "array"
+			}
 			s.Fields = append(s.Fields, store.Field{Name: name, Kind: string(kind)})
 		}
 	}

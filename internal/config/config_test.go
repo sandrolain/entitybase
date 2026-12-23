@@ -3,7 +3,9 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
+	"time"
 )
 
 func TestLoadDefaultsAndOverrides(t *testing.T) {
@@ -14,6 +16,13 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 	for _, key := range []string{"DATA_ADDRESS", "ADMIN_ADDRESS", "DATA_DIR", "READ_POOL_SIZE", "SYNCHRONOUS"} {
 		_ = os.Unsetenv("ENTITYBASE_" + key)
 	}
+	if Defaults().Auth.Disabled {
+		t.Fatal("authentication must be enabled by default")
+	}
+	if Defaults().RateLimit.RequestsPerSecond != 20 || Defaults().RateLimit.Burst != 40 {
+		t.Fatalf("unexpected rate defaults: %#v", Defaults().RateLimit)
+	}
+	t.Setenv("ENTITYBASE_AUTH_DISABLED", "true")
 	c, err := Load("")
 	if err != nil {
 		t.Fatal(err)
@@ -34,6 +43,23 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 		t.Fatalf("override not applied: %q", c.DataDir)
 	}
 }
+func TestRateLimitEnvironmentAndValidation(t *testing.T) {
+	t.Setenv("ENTITYBASE_AUTH_DISABLED", "true")
+	t.Setenv("ENTITYBASE_RATE_LIMIT_DISABLED", "true")
+	t.Setenv("ENTITYBASE_RATE_LIMIT_REQUESTS_PER_SECOND", "3.5")
+	t.Setenv("ENTITYBASE_RATE_LIMIT_BURST", "7")
+	c, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.RateLimit.Disabled || c.RateLimit.RequestsPerSecond != 3.5 || c.RateLimit.Burst != 7 {
+		t.Fatalf("rate config: %#v", c.RateLimit)
+	}
+	c.RateLimit.Burst = 0
+	if c.Validate() == nil {
+		t.Fatal("expected invalid rate limit")
+	}
+}
 func TestLoadRejectsUnknownAndInvalid(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "bad.yaml")
 	if err := os.WriteFile(p, []byte("unknown: true\n"), 0600); err != nil {
@@ -46,5 +72,102 @@ func TestLoadRejectsUnknownAndInvalid(t *testing.T) {
 	c.Synchronous = "OFF"
 	if c.Validate() == nil {
 		t.Fatal("expected validation error")
+	}
+}
+
+func TestAuthConfigValidation(t *testing.T) {
+	base := DefaultAuthConfig()
+	base.Disabled = false
+	base.Issuer = "https://issuer.example"
+	base.Audience = "entitybase"
+	base.JWKSURL = "https://issuer.example/jwks"
+	base.AdminRole = "admin"
+	if err := base.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*AuthConfig)
+	}{
+		{"issuer", func(c *AuthConfig) { c.Issuer = "" }},
+		{"audience", func(c *AuthConfig) { c.Audience = "" }},
+		{"admin role", func(c *AuthConfig) { c.AdminRole = "" }},
+		{"no source", func(c *AuthConfig) { c.JWKSURL = "" }},
+		{"two sources", func(c *AuthConfig) { c.JWKSFile = "keys.json" }},
+		{"insecure URL", func(c *AuthConfig) { c.JWKSURL = "http://issuer.example/jwks" }},
+		{"invalid URL", func(c *AuthConfig) { c.JWKSURL = "https:///jwks" }},
+		{"none", func(c *AuthConfig) { c.Algorithms = []string{"none"} }},
+		{"HS256", func(c *AuthConfig) { c.Algorithms = []string{"HS256"} }},
+		{"unknown alg", func(c *AuthConfig) { c.Algorithms = []string{"unknown"} }},
+		{"no alg", func(c *AuthConfig) { c.Algorithms = nil }},
+		{"skew", func(c *AuthConfig) { c.ClockSkew = 121 * time.Second }},
+		{"negative skew", func(c *AuthConfig) { c.ClockSkew = -time.Second }},
+		{"refresh", func(c *AuthConfig) { c.RefreshInterval = 0 }},
+		{"stale", func(c *AuthConfig) { c.MaxStale = 0 }},
+		{"claim path", func(c *AuthConfig) { c.Claims.Roles = "realm..roles" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := base
+			tc.change(&c)
+			if c.Validate() == nil {
+				t.Fatal("expected validation failure")
+			}
+		})
+	}
+	for _, source := range []string{"http://localhost/jwks", "http://127.0.0.1:8000/jwks", "http://[::1]/jwks"} {
+		c := base
+		c.JWKSURL = source
+		if err := c.Validate(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestAuthLoad(t *testing.T) {
+	defaults := DefaultAuthConfig()
+	if defaults.Disabled || defaults.ClockSkew != 30*time.Second || defaults.RefreshInterval != 15*time.Minute || defaults.MaxStale != time.Hour || !reflect.DeepEqual(defaults.Algorithms, []string{"RS256", "ES256", "EdDSA"}) || defaults.Claims.Subject != "sub" || defaults.Claims.Roles != "roles" {
+		t.Fatalf("unexpected defaults: %#v", defaults)
+	}
+	p := filepath.Join(t.TempDir(), "auth.yaml")
+	if err := os.WriteFile(p, []byte("auth:\n  disabled: false\n  issuer: https://issuer.example\n  audience: entitybase\n  jwks_file: keys.json\n  admin_role: admin\n  claims:\n    roles: realm_access.roles\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Auth.Claims.Subject != "sub" || c.Auth.Claims.Roles != "realm_access.roles" || c.Auth.ClockSkew != 30*time.Second {
+		t.Fatalf("unexpected YAML config: %#v", c.Auth)
+	}
+	for k, v := range map[string]string{"DISABLED": "false", "ISSUER": "https://other.example", "AUDIENCE": "other", "JWKS_FILE": "", "JWKS_URL": "https://other.example/keys", "ALGORITHMS": "RS512, EdDSA", "CLOCK_SKEW": "10s", "REFRESH_INTERVAL": "1m", "MAX_STALE": "5m", "CLAIMS_SUBJECT": "user.id", "CLAIMS_ROLES": "user.roles", "CLAIMS_TENANT": "user.tenant", "ADMIN_ROLE": "owner"} {
+		t.Setenv("ENTITYBASE_AUTH_"+k, v)
+	}
+	c, err = Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := AuthConfig{Issuer: "https://other.example", Audience: "other", JWKSURL: "https://other.example/keys", Algorithms: []string{"RS512", "EdDSA"}, ClockSkew: 10 * time.Second, RefreshInterval: time.Minute, MaxStale: 5 * time.Minute, Claims: ClaimsConfig{Subject: "user.id", Roles: "user.roles", Tenant: "user.tenant"}, AdminRole: "owner"}
+	if !reflect.DeepEqual(c.Auth, want) {
+		t.Fatalf("auth overrides = %#v, want %#v", c.Auth, want)
+	}
+}
+
+func TestDisabledRequiresLoopback(t *testing.T) {
+	for _, address := range []string{"127.0.0.1:8080", "127.1.2.3:8080", "[::1]:8080", "localhost:8080", "0.0.0.0:8080", "[::]:8080", ":8080", "example.com:8080", "192.168.1.1:8080", "127.0.0.1"} {
+		t.Run(address, func(t *testing.T) {
+			want := address == "127.0.0.1:8080" || address == "127.1.2.3:8080" || address == "[::1]:8080" || address == "localhost:8080"
+			for _, admin := range []bool{false, true} {
+				c := Defaults()
+				c.Auth.Disabled = true
+				if admin {
+					c.AdminAddress = address
+				} else {
+					c.DataAddress = address
+				}
+				if got := c.Validate() == nil; got != want {
+					t.Fatalf("admin=%v: valid=%v, want %v", admin, got, want)
+				}
+			}
+		})
 	}
 }

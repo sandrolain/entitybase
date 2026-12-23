@@ -4,19 +4,25 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/google/uuid"
+
 	"github.com/sandrolain/entitybase/internal/api"
+	"github.com/sandrolain/entitybase/internal/auth"
 	"github.com/sandrolain/entitybase/internal/catalog"
 	"github.com/sandrolain/entitybase/internal/httpx"
 	"github.com/sandrolain/entitybase/internal/registry"
+	"github.com/sandrolain/entitybase/internal/ruletest"
 	"github.com/sandrolain/entitybase/internal/store"
 )
 
-type service struct{ c *catalog.Catalog }
+type service struct {
+	c *catalog.Catalog
+}
 type result struct {
 	Count    int             `json:"count"`
 	Examples []invalidRecord `json:"examples"`
@@ -50,10 +56,6 @@ func scan(ctx context.Context, reader interface {
 		return nil
 	})
 	return out, err
-}
-func audit(ctx context.Context, tx store.Tx, name, action string, force bool) error {
-	details, _ := json.Marshal(map[string]bool{"force": force})
-	return tx.AppendAudit(ctx, store.AuditEntry{ID: uuid.NewString(), Entity: name, Action: action, OccurredAt: time.Now().UTC(), Details: string(details)})
 }
 func definition(raw json.RawMessage) (*registry.Entity, error) {
 	e, err := registry.Parse(raw)
@@ -95,6 +97,13 @@ func (s service) publish(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			return err
 		}
+		if auth.TenantRequired(r.Context()) {
+			for _, op := range registry.Operations() {
+				if _, public, _ := e.Rule(op); public {
+					return httpx.Fail(422, "Public rules are incompatible with tenant authentication")
+				}
+			}
+		}
 		if name := r.PathValue("name"); name != "" && name != e.Name {
 			return httpx.Fail(400, "Entity name mismatch")
 		}
@@ -104,7 +113,17 @@ func (s service) publish(w http.ResponseWriter, r *http.Request) error {
 		seen[e.Name] = true
 		entries = append(entries, e)
 	}
+	for _, e := range entries {
+		failures, err := ruletest.Run(r.Context(), e, auth.TenantRequired(r.Context()))
+		if err != nil {
+			return err
+		}
+		if len(failures) > 0 {
+			return &httpx.Failure{Code: 422, Message: "Rule tests failed", Details: map[string]any{"failures": failures}}
+		}
+	}
 	ctx := r.Context()
+	who := actor(r)
 	versions := make([]map[string]any, 0, len(entries))
 	names := make([]string, 0, len(entries))
 	for _, e := range entries {
@@ -146,7 +165,7 @@ func (s service) publish(w http.ResponseWriter, r *http.Request) error {
 			if exists {
 				action = "publish"
 			}
-			if err = audit(ctx, tx, e.Name, action, force); err != nil {
+			if err := tx.AppendAudit(ctx, store.AuditEntry{ID: uuid.NewString(), Entity: e.Name, Action: action, Actor: who, OccurredAt: time.Now().UTC(), Details: fmt.Sprintf(`{"force":%t}`, force)}); err != nil {
 				return err
 			}
 			versions = append(versions, map[string]any{"name": e.Name, "version": v})
@@ -204,12 +223,34 @@ func (s service) disable(w http.ResponseWriter, r *http.Request) error {
 		if err := tx.SetEntityStatus(ctx, name, "disabled"); err != nil {
 			return err
 		}
-		return audit(ctx, tx, name, "disable", false)
+		return tx.AppendAudit(ctx, store.AuditEntry{ID: uuid.NewString(), Entity: name, Action: "disable", Actor: actor(r), OccurredAt: time.Now().UTC()})
 	})
 	if err == nil {
+
 		w.WriteHeader(204)
 	}
 	return err
+}
+func (s service) enable(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	name := r.PathValue("name")
+	err := s.c.Publish(ctx, []string{name}, func(tx store.Tx) error {
+		if err := tx.SetEntityStatus(ctx, name, "active"); err != nil {
+			return err
+		}
+		return tx.AppendAudit(ctx, store.AuditEntry{ID: uuid.NewString(), Entity: name, Action: "enable", Actor: actor(r), OccurredAt: time.Now().UTC()})
+	})
+	if err == nil {
+
+		w.WriteHeader(204)
+	}
+	return err
+}
+func actor(r *http.Request) string {
+	if id, ok := auth.FromContext(r.Context()); ok {
+		return id.Subject
+	}
+	return "anonymous"
 }
 func (s service) validate(w http.ResponseWriter, r *http.Request) error {
 	var raw json.RawMessage
@@ -222,6 +263,13 @@ func (s service) validate(w http.ResponseWriter, r *http.Request) error {
 	}
 	if e.Name != r.PathValue("name") {
 		return httpx.Fail(400, "Entity name mismatch")
+	}
+	failures, err := ruletest.Run(r.Context(), e, auth.TenantRequired(r.Context()))
+	if err != nil {
+		return err
+	}
+	if len(failures) > 0 {
+		return &httpx.Failure{Code: 422, Message: "Rule tests failed", Details: map[string]any{"failures": failures}}
 	}
 	out, err := scan(r.Context(), s.c.Store, e, 0, nil)
 	if err == nil {

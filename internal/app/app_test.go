@@ -2,16 +2,28 @@ package app
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"github.com/lestrrat-go/jwx/v3/jwa"
+	"github.com/lestrrat-go/jwx/v3/jwk"
+	"github.com/lestrrat-go/jwx/v3/jws"
+	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sandrolain/entitybase/internal/config"
+	"github.com/sandrolain/entitybase/internal/store/sqlite"
 )
 
 func testConfig(t *testing.T) config.Config {
 	c := config.Defaults()
+	c.Auth.Disabled = true
 	c.DataDir = t.TempDir()
 	c.DataAddress, c.AdminAddress = "127.0.0.1:0", "127.0.0.1:0"
 	return c
@@ -44,7 +56,7 @@ func TestRunServesAndStops(t *testing.T) {
 			addr net.Addr
 			path string
 			code int
-		}{{a[0], "/healthz", 204}, {a[0], "/readyz", 404}, {a[1], "/healthz", 204}, {a[1], "/readyz", 204}} {
+		}{{a[0], "/healthz", 204}, {a[0], "/readyz", 204}, {a[1], "/healthz", 204}, {a[1], "/readyz", 204}} {
 			if code := get(t, check.addr, check.path); code != check.code {
 				t.Errorf("%s%s: %d", check.addr, check.path, code)
 			}
@@ -74,5 +86,189 @@ func TestRunFailsWhenAListenerCannotOpen(t *testing.T) {
 	c.AdminAddress = busy.Addr().String()
 	if err := Run(context.Background(), c, "test"); err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+func TestRunFailsWhenKeysCannotLoad(t *testing.T) {
+	c := testConfig(t)
+	c.Auth.Disabled = false
+	c.Auth.Issuer = "https://issuer.example"
+	c.Auth.Audience = "entitybase"
+	c.Auth.AdminRole = "admin"
+	c.Auth.JWKSFile = c.DataDir + "/missing.json"
+	if err := Run(context.Background(), c, "test"); err == nil {
+		t.Fatal("expected authentication startup error")
+	}
+}
+
+func TestAuthenticatedListeners(t *testing.T) {
+	c := testConfig(t)
+	c.Auth.Disabled = false
+	c.Auth.Issuer = "https://issuer.example"
+	c.Auth.Audience = "entitybase"
+	c.Auth.AdminRole = "owner"
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := jwk.Import(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := key.Set(jwk.KeyIDKey, "test"); err != nil {
+		t.Fatal(err)
+	}
+	set := jwk.NewSet()
+	if err := set.AddKey(key); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Auth.JWKSFile = filepath.Join(c.DataDir, "keys.json")
+	if err := os.WriteFile(c.Auth.JWKSFile, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	token := func(role string) string {
+		t.Helper()
+		payload, err := json.Marshal(map[string]any{"iss": c.Auth.Issuer, "aud": c.Auth.Audience, "exp": time.Now().Add(time.Hour).Unix(), "sub": "user", "roles": []string{role}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := jws.NewHeaders()
+		if err := h.Set(jws.KeyIDKey, "test"); err != nil {
+			t.Fatal(err)
+		}
+		signed, err := jws.Sign(payload, jws.WithKey(jwa.EdDSA(), priv, jws.WithProtectedHeaders(h)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(signed)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	addresses := make(chan [2]net.Addr, 1)
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, c, "test", func(d, a net.Addr) { addresses <- [2]net.Addr{d, a} }) }()
+	var a [2]net.Addr
+	select {
+	case a = <-addresses:
+	case err := <-done:
+		t.Fatal(err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("startup timeout")
+	}
+	defer func() {
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("shutdown timeout")
+			return
+		}
+		db, err := sqlite.Open(context.Background(), filepath.Join(c.DataDir, "entitybase.db"), sqlite.Options{})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer func() {
+			if err := db.Close(); err != nil {
+				t.Error(err)
+			}
+		}()
+		entries, err := db.ListAudit(context.Background(), 100)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		denials := 0
+		for _, entry := range entries {
+			if entry.Action == "access_denied" {
+				denials++
+			}
+		}
+		if denials != 5 {
+			t.Errorf("shutdown audit: got %d denials, want 5", denials)
+		}
+	}()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+a[1].String()+"/_admin/v1/entities", strings.NewReader(`{"name":"orders","schema":{"type":"object","properties":{"name":{"type":"string"}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Close = true
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+token("owner"))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, readErr := io.ReadAll(resp.Body)
+	if err := resp.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if resp.StatusCode != 201 {
+		t.Fatalf("publish: %d %s", resp.StatusCode, body)
+	}
+
+	for _, tc := range []struct {
+		listener     int
+		path, bearer string
+		want         int
+	}{
+		{1, "/openapi.json", "", 401},
+		{1, "/openapi.json", token("reader"), 403},
+		{1, "/openapi.json", token("owner"), 200},
+		{1, "/_admin/v1/entities", "", 401},
+		{1, "/_admin/v1/entities", token("owner"), 200},
+		{0, "/api/v1/entities/orders", "", 401},
+		{0, "/api/v1/entities/missing", "", 404},
+		{0, "/api/v1/entities/missing", "bad", 401},
+		{0, "/healthz", "", 204}, {0, "/readyz", "", 204},
+		{1, "/healthz", "", 204}, {1, "/readyz", "", 204},
+	} {
+		req, err := http.NewRequestWithContext(ctx, "GET", "http://"+a[tc.listener].String()+tc.path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+tc.bearer)
+		}
+		req.Close = true
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, readErr := io.Copy(io.Discard, resp.Body)
+		if err := resp.Body.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if resp.StatusCode != tc.want {
+			t.Errorf("%s: got %d want %d", tc.path, resp.StatusCode, tc.want)
+		}
+	}
+}
+
+func TestReloadOnHUPStopsWithLiveParentContext(t *testing.T) {
+	ctx := context.Background()
+	stop := startReloadOnHUP(ctx, nil, nil)
+	done := make(chan struct{})
+	go func() { stop(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("SIGHUP goroutine outlived stop")
+	}
+	if ctx.Err() != nil {
+		t.Fatal(ctx.Err())
 	}
 }

@@ -57,3 +57,23 @@ func TestSnapshotAfterCommit(t *testing.T) {
 		t.Fatal(entry, ok)
 	}
 }
+
+func TestSchemaIncludesScalarArrays(t *testing.T) {
+	e, err := registry.Parse([]byte(`{"name":"items","schema":{"type":"object","properties":{"members":{"type":"array","items":{"type":"string"}},"counts":{"type":"array","items":{"type":"integer"}},"objects":{"type":"array","items":{"type":"object"}},"name":{"type":"string"}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := catalog.Schema(e)
+	want := map[string]string{"members": "array", "counts": "array", "name": "string"}
+	if len(s.Fields) != len(want) {
+		t.Fatalf("fields=%+v", s.Fields)
+	}
+	for _, f := range s.Fields {
+		if want[f.Name] != f.Kind {
+			t.Errorf("field=%+v", f)
+		}
+	}
+	if _, allowed, declared := e.ResolveField("members"); allowed || !declared {
+		t.Fatal("array should be declared but disabled for filters without query.unindexed")
+	}
+}

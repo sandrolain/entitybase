@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,13 +12,22 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sandrolain/entitybase/internal/config"
 	"github.com/spf13/cobra"
 )
 
 func applyCommand() *cobra.Command {
-	var path, server string
+	var path, server, token string
 	var force bool
-	cmd := &cobra.Command{Use: "apply", Short: "Apply entity definitions", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+	cmd := &cobra.Command{Use: "apply", Short: "Apply entity definitions", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) (runErr error) {
+		if !cmd.Flags().Changed("token") {
+			token = os.Getenv("ENTITYBASE_TOKEN")
+		}
+		defer func() {
+			if runErr != nil && token != "" && strings.Contains(runErr.Error(), token) {
+				runErr = errors.New(strings.ReplaceAll(runErr.Error(), token, "[redacted]"))
+			}
+		}()
 		info, err := os.Stat(path)
 		if err != nil {
 			return err
@@ -54,6 +64,15 @@ func applyCommand() *cobra.Command {
 		}
 		req.Header.Set("Content-Type", "application/json")
 		client := http.Client{Timeout: 30 * time.Second}
+		if token != "" {
+			if req.URL.Scheme != "https" && (req.URL.Scheme != "http" || !config.IsLoopbackHost(req.URL.Hostname())) {
+				return fmt.Errorf("bearer token requires HTTPS except on loopback")
+			}
+			req.Header.Set("Authorization", "Bearer "+token)
+			client.CheckRedirect = func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			}
+		}
 		resp, err := client.Do(req)
 		if err != nil {
 			return err
@@ -63,14 +82,18 @@ func applyCommand() *cobra.Command {
 		if err != nil {
 			return err
 		}
+		if token != "" {
+			data = []byte(strings.ReplaceAll(string(data), token, "[redacted]"))
+		}
 		if resp.StatusCode >= 300 {
-			return fmt.Errorf("apply failed (%s): %s", resp.Status, strings.TrimSpace(string(data)))
+			return fmt.Errorf("apply failed (%d %s): %s", resp.StatusCode, http.StatusText(resp.StatusCode), strings.TrimSpace(string(data)))
 		}
 		_, err = fmt.Fprintln(cmd.OutOrStdout(), string(data))
 		return err
 	}}
 	cmd.Flags().StringVarP(&path, "file", "f", "", "definition file or directory")
 	cmd.Flags().StringVar(&server, "server", "http://127.0.0.1:8081", "admin server")
+	cmd.Flags().StringVar(&token, "token", "", "Bearer token (defaults to ENTITYBASE_TOKEN)")
 	cmd.Flags().BoolVar(&force, "force", false, "mark incompatible records")
 	_ = cmd.MarkFlagRequired("file")
 	return cmd

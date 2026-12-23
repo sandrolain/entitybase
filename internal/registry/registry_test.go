@@ -1,6 +1,8 @@
 package registry
 
 import (
+	"encoding/json"
+
 	"fmt"
 	"strings"
 	"testing"
@@ -17,9 +19,18 @@ func TestParseCases(t *testing.T) {
 		{"bad entity", `{"name":"Items","schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
 		{"reserved entity", `{"name":"admin","schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
 		{"unknown key", `{"name":"items","nope":true,"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
-		{"rules unsupported", `{"name":"items","rules":{},"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
+		{"unknown rule", `{"name":"items","rules":{"nope":"public"},"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
+		{"non string rule", `{"name":"items","rules":{"read":true},"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
 		{"relations unsupported", `{"name":"items","relations":{},"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
-		{"tests unsupported", `{"name":"items","tests":[],"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
+		{"valid tests", `{"name":"items","tests":[{"as":null,"record":{"title":"ok"},"expect":{"read":true}}],"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, false},
+		{"unknown test field", `{"name":"items","tests":[{"as":null,"record":{"title":"ok"},"expect":{"read":true},"nope":true}],"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
+		{"unknown identity field", `{"name":"items","tests":[{"as":{"sub":"a","nope":true},"record":{"title":"ok"},"expect":{"read":true}}],"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
+		{"unknown expect operation", `{"name":"items","tests":[{"as":null,"record":{"title":"ok"},"expect":{"nope":true}}],"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
+		{"empty expect", `{"name":"items","tests":[{"as":null,"record":{"title":"ok"},"expect":{}}],"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
+		{"missing subject", `{"name":"items","tests":[{"as":{"roles":[]},"record":{"title":"ok"},"expect":{"read":true}}],"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
+		{"invalid test record", `{"name":"items","tests":[{"as":null,"record":{"title":3},"expect":{"read":true}}],"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
+		{"invalid updated record accepted for rule test", `{"name":"items","tests":[{"as":null,"record":{"title":"ok"},"changes":{"title":3},"expect":{"update":true}}],"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, false},
+		{"too many tests", `{"name":"items","tests":[` + strings.Repeat(`{"as":null,"record":{"title":"ok"},"expect":{"read":true}},`, 50) + `{"as":null,"record":{"title":"ok"},"expect":{"read":true}}],"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
 		{"files unsupported", `{"name":"items","files":{},"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
 		{"webhooks unsupported", `{"name":"items","webhooks":[],"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
 		{"trailing", `{"name":"items","schema":{"type":"object","properties":{"title":{"type":"string"}}}} {}`, true},
@@ -27,7 +38,9 @@ func TestParseCases(t *testing.T) {
 		{"duplicate index", `{"name":"items","indexes":["title","title"],"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
 		{"missing index", `{"name":"items","indexes":["missing"],"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
 		{"invalid default", `{"name":"items","defaults":{"title":2},"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
-		{"auth default", `{"name":"items","defaults":{"title":"$auth.sub"},"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
+		{"auth default", `{"name":"items","defaults":{"title":"$auth.sub"},"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, false},
+		{"bad auth default", `{"name":"items","defaults":{"title":"$auth.roles"},"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
+		{"auth default wrong type", `{"name":"items","defaults":{"title":"$auth.sub"},"schema":{"type":"object","properties":{"title":{"type":"number"}}}}`, true},
 		{"remote ref", `{"name":"items","schema":{"type":"object","properties":{"title":{"$ref":"https://x"}}}}`, true},
 		{"schema type", `{"name":"items","schema":{"type":"string","properties":{"title":{"type":"string"}}}}`, true},
 		{"bad field name", `{"name":"items","schema":{"type":"object","properties":{"Bad":{"type":"string"}}}}`, true},
@@ -96,10 +109,10 @@ func TestAdditionalRegistryCases(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, v := e.PrepareCreate(map[string]any{"locked": "x"}); len(v) == 0 {
+	if _, v := e.PrepareCreate(map[string]any{"locked": "x"}, "", ""); len(v) == 0 {
 		t.Fatal("readOnly accepted")
 	}
-	doc, v := e.PrepareCreate(nil)
+	doc, v := e.PrepareCreate(nil, "", "")
 	if len(v) != 0 || doc["title"] != "default" {
 		t.Fatalf("default: %v %v", doc, v)
 	}
@@ -139,6 +152,33 @@ func TestFilterIntegration(t *testing.T) {
 	}
 }
 
+func TestArrayContainsFilterIntegration(t *testing.T) {
+	for _, unindexed := range []bool{false, true} {
+		flag := "false"
+		if unindexed {
+			flag = "true"
+		}
+		e, err := Parse([]byte(`{"name":"items","query":{"unindexed":` + flag + `},"schema":{"type":"object","properties":{"tags":{"type":"array","items":{"type":"string"}},"scores":{"type":"array","items":{"type":"integer"}},"objects":{"type":"array","items":{"type":"object"}},"name":{"type":"string"}}}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			field, op, value string
+			valid            bool
+		}{
+			{"tags", "contains", `"blue"`, unindexed}, {"scores", "contains", "2", unindexed}, {"tags", "eq", `"blue"`, false}, {"tags", "contains", "2", false}, {"tags", "contains", "null", false}, {"objects", "contains", `"x"`, false}, {"name", "contains", `"x"`, false},
+		} {
+			f, err := query.ParseFilter([]byte(`{"field":"` + tc.field + `","op":"` + tc.op + `","value":` + tc.value + `}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (f.Validate(e) == nil) != tc.valid {
+				t.Errorf("unindexed=%v filter=%s", unindexed, tc.field)
+			}
+		}
+	}
+}
+
 func TestUnsafeSchemaRejected(t *testing.T) {
 	for _, schema := range []string{
 		`{"type":"object","properties":{"a":{"$ref":"#/$defs/locked"}},"$defs":{"locked":{"type":"string","readOnly":true}}}`,
@@ -153,6 +193,64 @@ func TestUnsafeSchemaRejected(t *testing.T) {
 		}
 	}
 }
+
+func TestRules(t *testing.T) {
+	baseSchema := `"schema":{"type":"object","properties":{"owner":{"type":"string"},"status":{"type":"string"},"members":{"type":"array","items":{"type":"string"}},"meta":{"type":"object"}}}`
+	cases := []struct {
+		name, rules string
+		valid       bool
+	}{
+		{"public and null", `"rules":{"read":"public","create":null}`, true},
+		{"scalar refs", `"rules":{"read":"owner = $auth.sub","update":"$old.status = status"}`, true},
+		{"array contains", `"rules":{"read":"members contains $auth.sub"}`, true},
+		{"unknown field", `"rules":{"read":"missing = $auth.sub"}`, false},
+		{"object field", `"rules":{"read":"meta = null"}`, false},
+		{"array comparison", `"rules":{"read":"members = null"}`, false},
+		{"contains scalar", `"rules":{"read":"owner contains \"x\""}`, false},
+		{"old outside update", `"rules":{"read":"$old.status = \"draft\""}`, false},
+		{"invalid syntax", `"rules":{"read":"nonsense"}`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e, err := Parse([]byte(`{"name":"items",` + tc.rules + `,` + baseSchema + `}`))
+			if (err == nil) != tc.valid {
+				t.Fatalf("err=%v valid=%v", err, tc.valid)
+			}
+			if !tc.valid {
+				return
+			}
+			if tc.name == "public and null" {
+				if r, public, allowed := e.Rule("read"); r != nil || !public || !allowed {
+					t.Fatalf("Rule(read)=%v %v %v", r, public, allowed)
+				}
+			}
+			if tc.name == "scalar refs" {
+				if r, public, allowed := e.Rule("update"); r == nil || public || !allowed {
+					t.Fatalf("Rule(update)=%v %v %v", r, public, allowed)
+				}
+			}
+		})
+	}
+}
+
+func TestAuthDefaults(t *testing.T) {
+	e, err := Parse([]byte(`{"name":"items","defaults":{"owner":"$auth.sub","tenant":"$auth.tenant","fallback":"x"},"schema":{"type":"object","properties":{"owner":{"type":"string"},"tenant":{"type":"string"},"fallback":{"type":"string"}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, violations := e.PrepareCreate(map[string]any{"fallback": "client"}, "alice", "t1")
+	if len(violations) != 0 || doc["owner"] != "alice" || doc["tenant"] != "t1" || doc["fallback"] != "client" {
+		t.Fatalf("doc=%v violations=%v", doc, violations)
+	}
+	if doc, violations = e.PrepareCreate(map[string]any{"owner": "spoof"}, "alice", "t1"); doc != nil || len(violations) == 0 {
+		t.Fatalf("client auth value accepted: %v %v", doc, violations)
+	}
+	doc, violations = e.PrepareCreate(nil, "", "")
+	if len(violations) != 0 || doc["owner"] != nil || doc["tenant"] != nil {
+		t.Fatalf("empty auth claims set: %v %v", doc, violations)
+	}
+}
+
 func TestExpandedSchemaLimit(t *testing.T) {
 	defs := []string{`"a0":{"type":"string"}`}
 	for i := 1; i < 20; i++ {
@@ -162,5 +260,24 @@ func TestExpandedSchemaLimit(t *testing.T) {
 	raw := `{"name":"items","schema":{"type":"object","properties":{"a":{"$ref":"#/$defs/a19"}},"$defs":{` + strings.Join(defs, ",") + `}}}`
 	if _, err := Parse([]byte(raw)); err == nil || !strings.Contains(err.Error(), "complexity") {
 		t.Fatalf("expected complexity rejection: %v", err)
+	}
+}
+
+func TestValidateRejectsOutOfRangeNumbersAtAnyDepth(t *testing.T) {
+	entity, err := Parse([]byte(`{"name":"items","schema":{"type":"object","properties":{"value":{},"nested":{}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, number := range []json.Number{"9223372036854775808", "-9223372036854775808", "9.223372036854775808e18", "1e1000"} {
+		doc := map[string]any{"nested": []any{map[string]any{"value": number}}}
+		violations := entity.Validate(doc)
+		if len(violations) != 1 || violations[0].Path != "/nested/0/value" {
+			t.Fatalf("%s: %+v", number, violations)
+		}
+	}
+	for _, number := range []json.Number{"9223372036854775807", "-9223372036854775807", "1e-1000"} {
+		if violations := entity.Validate(map[string]any{"value": number}); len(violations) != 0 {
+			t.Fatalf("%s: %+v", number, violations)
+		}
 	}
 }

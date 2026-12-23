@@ -58,7 +58,7 @@ func encodeCursor(entity string, sort []query.SortKey, values []any, id string) 
 	}
 	return base64.RawURLEncoding.EncodeToString(b), err
 }
-func decodeCursor(ctx context.Context, tx *sql.Tx, tbl, encoded string, schema store.EntitySchema, sort []query.SortKey, keys []orderKey) ([]any, error) {
+func decodeCursor(ctx context.Context, tx *sql.Tx, tbl, encoded string, schema store.EntitySchema, sort []query.SortKey, keys []orderKey, accessWhere string, accessArgs []any) ([]any, error) {
 	if len(encoded) > maxCursorLength {
 		return nil, store.ErrInvalidCursor
 	}
@@ -84,7 +84,7 @@ func decodeCursor(ctx context.Context, tx *sql.Tx, tbl, encoded string, schema s
 			exprs[i] = key.expr
 			dest[i] = &values[i]
 		}
-		err = tx.QueryRowContext(ctx, "SELECT "+strings.Join(exprs, ",")+" FROM "+tbl+" WHERE id=?", c.ID).Scan(dest...)
+		err = tx.QueryRowContext(ctx, "SELECT "+strings.Join(exprs, ",")+" FROM "+tbl+" WHERE id=? AND ("+accessWhere+")", append([]any{c.ID}, accessArgs...)...).Scan(dest...)
 		if err == sql.ErrNoRows {
 			return nil, store.ErrInvalidCursor
 		}

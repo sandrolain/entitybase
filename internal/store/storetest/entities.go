@@ -25,7 +25,7 @@ func entityTests(t *testing.T, f Factory) {
 				t.Error(err)
 			}
 		})
-		schema := store.EntitySchema{Name: "items", Fields: []store.Field{{Name: "n", Kind: "integer"}, {Name: "label", Kind: "string"}, {Name: "flag", Kind: "boolean"}}, Indexes: []string{"n", "label"}}
+		schema := store.EntitySchema{Name: "items", Fields: []store.Field{{Name: "n", Kind: "integer"}, {Name: "label", Kind: "string"}, {Name: "flag", Kind: "boolean"}, {Name: "tags", Kind: "array"}, {Name: "scores", Kind: "array"}}, Indexes: []string{"n", "label"}}
 		tx := func(fn func(store.Tx) error) {
 			t.Helper()
 			if err := s.WithTx(ctx, fn); err != nil {
@@ -53,7 +53,7 @@ func entityTests(t *testing.T, f Factory) {
 			check(entity.Version, 1)
 			return nil
 		})
-		data := []string{`{"n":9007199254740993,"label":"a","flag":true}`, `{"n":9007199254740992,"label":"a","flag":false}`, `{"n":null,"label":"b"}`, `{"label":"b"}`, `{"n":1,"label":"x'; DROP TABLE items; --"}`, `{"n":true,"label":"a","flag":1}`, `{"n":1,"label":"a"}`}
+		data := []string{`{"n":9007199254740993,"label":"a","flag":true,"tags":["blue","red"],"scores":[2,4]}`, `{"n":9007199254740992,"label":"a","flag":false,"tags":["green"],"scores":[3]}`, `{"n":null,"label":"b"}`, `{"label":"b"}`, `{"n":1,"label":"x'; DROP TABLE items; --"}`, `{"n":true,"label":"a","flag":1}`, `{"n":1,"label":"a"}`}
 		now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 		tx(func(w store.Tx) error {
 			for i, d := range data {
@@ -107,6 +107,9 @@ func entityTests(t *testing.T, f Factory) {
 			{`{"field":"flag","op":"eq","value":true}`, []string{"0"}},
 			{`{"field":"flag","op":"eq","value":false}`, []string{"1"}},
 			{`{"field":"label","op":"eq","value":"x'; DROP TABLE items; --"}`, []string{"4"}},
+			{`{"field":"tags","op":"contains","value":"blue"}`, []string{"0"}},
+			{`{"field":"scores","op":"contains","value":3}`, []string{"1"}},
+			{`{"field":"scores","op":"contains","value":3.0}`, []string{"1"}},
 			{`{"and":[{"field":"label","op":"eq","value":"a"},{"or":[{"field":"n","op":"eq","value":1},{"field":"flag","op":"eq","value":true}]}]}`, []string{"0", "6"}},
 		} {
 			t.Run(tc.filter, func(t *testing.T) {

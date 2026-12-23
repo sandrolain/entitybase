@@ -4,18 +4,23 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/sandrolain/entitybase/internal/audit"
+	"github.com/sandrolain/entitybase/internal/auth"
 	"github.com/sandrolain/entitybase/internal/catalog"
 	"github.com/sandrolain/entitybase/internal/httpx"
 	"github.com/sandrolain/entitybase/internal/store"
 )
 
 // Handler returns the control plane handler.
-func Handler(s store.Store, maxBody int64, catalogs ...*catalog.Catalog) http.Handler {
+func Handler(s store.Store, maxBody int64, verifier *auth.Verifier, catalogs ...*catalog.Catalog) http.Handler {
+	return HandlerWithOptions(s, maxBody, verifier, nil, nil, catalogs...)
+}
+func HandlerWithOptions(s store.Store, maxBody int64, verifier *auth.Verifier, limiter *auth.Limiter, sink audit.Sink, catalogs ...*catalog.Catalog) http.Handler {
 	ok := func(w http.ResponseWriter) { w.WriteHeader(http.StatusNoContent) }
-	return httpx.New(httpx.Routes{
+	base := httpx.New(httpx.Routes{
 		Register: func(m *http.ServeMux) {
 			if len(catalogs) > 0 {
-				register(m, catalogs[0])
+				register(m, catalogs[0], verifier, sink)
 			}
 		},
 		Health: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { ok(w) }),
@@ -28,4 +33,13 @@ func Handler(s store.Store, maxBody int64, catalogs ...*catalog.Catalog) http.Ha
 			ok(w)
 		}),
 	}, maxBody)
+	denied := func(r *http.Request, actor string, status int) {
+		if sink != nil {
+			sink.Record(audit.Entry("access_denied", actor, r.Method, r.URL.Path, status))
+		}
+	}
+	if limiter != nil {
+		return limiter.MiddlewareAudit(verifier, base, true, denied)
+	}
+	return verifier.MiddlewareAudit(base, true, denied)
 }

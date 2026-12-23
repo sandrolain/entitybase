@@ -218,6 +218,13 @@ func (d *DB) ListAudit(ctx context.Context, limit int) ([]store.AuditEntry, erro
 	}
 	return out, nil
 }
+func (d *DB) AppendAudit(ctx context.Context, a store.AuditEntry) error {
+	if a.OccurredAt.IsZero() {
+		a.OccurredAt = time.Now().UTC()
+	}
+	_, err := d.writer.ExecContext(ctx, "INSERT INTO audit_logs(id,action,entity,entity_id,actor,occurred_at,details) VALUES(?,?,?,?,?,?,?)", a.ID, a.Action, a.Entity, a.EntityID, a.Actor, a.OccurredAt.UTC().Format(time.RFC3339Nano), a.Details)
+	return mapError(err)
+}
 func mapError(err error) error {
 	if err == nil {
 		return nil

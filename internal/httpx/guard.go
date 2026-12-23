@@ -12,6 +12,9 @@ import (
 
 // requireJSON rejects bodies a browser may send cross origin without a preflight.
 func requireJSON(r *http.Request) bool {
+	if bodylessAdminMutation(r) && r.ContentLength == 0 {
+		return true
+	}
 	if r.Method != http.MethodPost && r.Method != http.MethodPut && r.Method != http.MethodPatch {
 		return true
 	}
@@ -39,4 +42,32 @@ func LoopbackHost(listen net.Addr, next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// bodylessAdminMutation identifies the administrative routes exempt from JSON.
+func bodylessAdminMutation(r *http.Request) bool {
+	if r.Method == http.MethodPost && r.URL.Path == "/_admin/v1/jwks/reload" {
+		return true
+	}
+	name, ok := strings.CutPrefix(r.URL.Path, "/_admin/v1/entities/")
+	if !ok {
+		return false
+	}
+	if r.Method == http.MethodDelete {
+		return name != "" && !strings.Contains(name, "/")
+	}
+	entity, ok := strings.CutSuffix(name, "/enable")
+	return r.Method == http.MethodPost && ok && entity != "" && !strings.Contains(entity, "/")
+}
+
+func browserMutation(r *http.Request) bool {
+	if len(r.Header.Values("Origin")) != 0 {
+		return true
+	}
+	for _, site := range r.Header.Values("Sec-Fetch-Site") {
+		if site != "none" && site != "same-origin" {
+			return true
+		}
+	}
+	return false
 }

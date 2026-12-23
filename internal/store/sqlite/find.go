@@ -21,6 +21,12 @@ func (d *DB) Find(ctx context.Context, q store.FindQuery) (page store.Page, err 
 	if err != nil {
 		return page, err
 	}
+	access, accessArgs, err := compileAccess(q.Schema, q.Access, nil)
+	if err != nil {
+		return page, err
+	}
+	where = "(" + where + ") AND (" + access + ")"
+	args = append(args, accessArgs...)
 	sort, keys, err := orderKeys(q.Schema, q.Sort)
 	if err != nil {
 		return page, err
@@ -42,7 +48,7 @@ func (d *DB) Find(ctx context.Context, q store.FindQuery) (page store.Page, err 
 		page.Total = &total
 	}
 	if q.Cursor != "" {
-		values, e := decodeCursor(ctx, tx, tbl, q.Cursor, q.Schema, sort, keys)
+		values, e := decodeCursor(ctx, tx, tbl, q.Cursor, q.Schema, sort, keys, access, accessArgs)
 		if e != nil {
 			return page, e
 		}

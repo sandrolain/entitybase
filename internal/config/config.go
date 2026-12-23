@@ -2,7 +2,10 @@ package config
 
 import (
 	"fmt"
+	"net"
+	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +23,13 @@ type Config struct {
 	ShutdownTimeout time.Duration   `yaml:"shutdown_timeout"`
 	MaxBodySize     int64           `yaml:"max_body_size"`
 	Telemetry       TelemetryConfig `yaml:"telemetry"`
+	Auth            AuthConfig      `yaml:"auth"`
+	RateLimit       RateLimitConfig `yaml:"rate_limit"`
+}
+type RateLimitConfig struct {
+	Disabled          bool    `yaml:"disabled"`
+	RequestsPerSecond float64 `yaml:"requests_per_second"`
+	Burst             int     `yaml:"burst"`
 }
 type TelemetryConfig struct {
 	OTLPEndpoint string            `yaml:"otlp_endpoint"`
@@ -28,7 +38,7 @@ type TelemetryConfig struct {
 }
 
 func Defaults() Config {
-	return Config{DataAddress: "127.0.0.1:8080", AdminAddress: "127.0.0.1:8081", DataDir: "./data", BusyTimeout: 5 * time.Second, Synchronous: "NORMAL", ReadPoolSize: 4, ShutdownTimeout: 10 * time.Second, MaxBodySize: 10 << 20, Telemetry: TelemetryConfig{Headers: map[string]string{}}}
+	return Config{DataAddress: "127.0.0.1:8080", AdminAddress: "127.0.0.1:8081", DataDir: "./data", BusyTimeout: 5 * time.Second, Synchronous: "NORMAL", ReadPoolSize: 4, ShutdownTimeout: 10 * time.Second, MaxBodySize: 10 << 20, Telemetry: TelemetryConfig{Headers: map[string]string{}}, Auth: DefaultAuthConfig(), RateLimit: RateLimitConfig{RequestsPerSecond: 20, Burst: 40}}
 }
 
 // Load reads an optional YAML file, applies ENTITYBASE_* overrides, and validates the result.
@@ -53,7 +63,49 @@ func Load(path string) (Config, error) {
 	set("DATA_DIR", &c.DataDir)
 	set("SYNCHRONOUS", &c.Synchronous)
 	set("TELEMETRY_OTLP_ENDPOINT", &c.Telemetry.OTLPEndpoint)
-	for key, dst := range map[string]*time.Duration{"BUSY_TIMEOUT": &c.BusyTimeout, "SHUTDOWN_TIMEOUT": &c.ShutdownTimeout} {
+	if v, ok := os.LookupEnv("ENTITYBASE_RATE_LIMIT_DISABLED"); ok {
+		b, e := strconv.ParseBool(v)
+		if e != nil {
+			return Config{}, e
+		}
+		c.RateLimit.Disabled = b
+	}
+	if v, ok := os.LookupEnv("ENTITYBASE_RATE_LIMIT_REQUESTS_PER_SECOND"); ok {
+		n, e := strconv.ParseFloat(v, 64)
+		if e != nil {
+			return Config{}, e
+		}
+		c.RateLimit.RequestsPerSecond = n
+	}
+	if v, ok := os.LookupEnv("ENTITYBASE_RATE_LIMIT_BURST"); ok {
+		n, e := strconv.Atoi(v)
+		if e != nil {
+			return Config{}, e
+		}
+		c.RateLimit.Burst = n
+	}
+	for key, dst := range map[string]*string{
+		"AUTH_ISSUER": &c.Auth.Issuer, "AUTH_AUDIENCE": &c.Auth.Audience,
+		"AUTH_JWKS_URL": &c.Auth.JWKSURL, "AUTH_JWKS_FILE": &c.Auth.JWKSFile,
+		"AUTH_CLAIMS_SUBJECT": &c.Auth.Claims.Subject, "AUTH_CLAIMS_ROLES": &c.Auth.Claims.Roles,
+		"AUTH_CLAIMS_TENANT": &c.Auth.Claims.Tenant, "AUTH_ADMIN_ROLE": &c.Auth.AdminRole,
+	} {
+		set(key, dst)
+	}
+	if v, ok := os.LookupEnv("ENTITYBASE_AUTH_DISABLED"); ok {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("AUTH_DISABLED: %w", err)
+		}
+		c.Auth.Disabled = b
+	}
+	if v, ok := os.LookupEnv("ENTITYBASE_AUTH_ALGORITHMS"); ok {
+		c.Auth.Algorithms = strings.Split(v, ",")
+		for i := range c.Auth.Algorithms {
+			c.Auth.Algorithms[i] = strings.TrimSpace(c.Auth.Algorithms[i])
+		}
+	}
+	for key, dst := range map[string]*time.Duration{"BUSY_TIMEOUT": &c.BusyTimeout, "SHUTDOWN_TIMEOUT": &c.ShutdownTimeout, "AUTH_CLOCK_SKEW": &c.Auth.ClockSkew, "AUTH_REFRESH_INTERVAL": &c.Auth.RefreshInterval, "AUTH_MAX_STALE": &c.Auth.MaxStale} {
 		if v, ok := os.LookupEnv("ENTITYBASE_" + key); ok {
 			d, e := time.ParseDuration(v)
 			if e != nil {
@@ -105,5 +157,101 @@ func (c Config) Validate() error {
 	if c.Synchronous != "NORMAL" && c.Synchronous != "FULL" {
 		return fmt.Errorf("synchronous must be NORMAL or FULL")
 	}
+	if c.RateLimit.RequestsPerSecond <= 0 || c.RateLimit.Burst < 1 {
+		return fmt.Errorf("rate_limit requests_per_second and burst must be positive")
+	}
+	if c.Auth.Disabled {
+		for _, address := range []string{c.DataAddress, c.AdminAddress} {
+			host, _, err := net.SplitHostPort(address)
+			if err != nil || !IsLoopbackHost(host) {
+				return fmt.Errorf("auth.disabled requires loopback data_address and admin_address")
+			}
+		}
+	}
+	return c.Auth.Validate()
+}
+
+// AuthConfig defines JWT verification and claim mapping settings.
+type AuthConfig struct {
+	Disabled        bool          `yaml:"disabled"`
+	Issuer          string        `yaml:"issuer"`
+	Audience        string        `yaml:"audience"`
+	JWKSURL         string        `yaml:"jwks_url"`
+	JWKSFile        string        `yaml:"jwks_file"`
+	Algorithms      []string      `yaml:"algorithms"`
+	ClockSkew       time.Duration `yaml:"clock_skew"`
+	RefreshInterval time.Duration `yaml:"refresh_interval"`
+	MaxStale        time.Duration `yaml:"max_stale"`
+	Claims          ClaimsConfig  `yaml:"claims"`
+	AdminRole       string        `yaml:"admin_role"`
+}
+
+type ClaimsConfig struct {
+	Subject string `yaml:"subject"`
+	Roles   string `yaml:"roles"`
+	Tenant  string `yaml:"tenant"`
+}
+
+func DefaultAuthConfig() AuthConfig {
+	return AuthConfig{
+		Disabled:        false,
+		Algorithms:      []string{"RS256", "ES256", "EdDSA"},
+		ClockSkew:       30 * time.Second,
+		RefreshInterval: 15 * time.Minute,
+		MaxStale:        time.Hour,
+		Claims:          ClaimsConfig{Subject: "sub", Roles: "roles"},
+	}
+}
+
+func (c AuthConfig) Validate() error {
+	if !c.Disabled && (strings.TrimSpace(c.Issuer) == "" || strings.TrimSpace(c.Audience) == "" || strings.TrimSpace(c.AdminRole) == "" || (c.JWKSURL == "" && c.JWKSFile == "")) {
+		return fmt.Errorf("auth: issuer, audience, admin_role and a JWKS source are required")
+	}
+	if c.JWKSURL != "" && c.JWKSFile != "" {
+		return fmt.Errorf("auth: jwks_url and jwks_file are mutually exclusive")
+	}
+	if c.JWKSURL != "" {
+		u, err := url.Parse(c.JWKSURL)
+		if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+			return fmt.Errorf("auth: invalid jwks_url")
+		}
+		loopback := IsLoopbackHost(u.Hostname())
+		if u.Scheme != "https" && (u.Scheme != "http" || !loopback) {
+			return fmt.Errorf("auth: jwks_url requires HTTPS except on loopback")
+		}
+	}
+	if len(c.Algorithms) == 0 {
+		return fmt.Errorf("auth: algorithms must not be empty")
+	}
+	for _, alg := range c.Algorithms {
+		if !slices.Contains([]string{"RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA"}, alg) {
+			return fmt.Errorf("auth: unsupported signing algorithm")
+		}
+	}
+	if c.ClockSkew < 0 || c.ClockSkew > 2*time.Minute {
+		return fmt.Errorf("auth: clock_skew must be between zero and 2m")
+	}
+	if c.RefreshInterval <= 0 || c.MaxStale <= 0 {
+		return fmt.Errorf("auth: refresh_interval and max_stale must be positive")
+	}
+	for _, path := range []string{c.Claims.Subject, c.Claims.Roles, c.Claims.Tenant} {
+		if path == "" {
+			continue
+		}
+		for _, part := range strings.Split(path, ".") {
+			if strings.TrimSpace(part) == "" || strings.TrimSpace(part) != part {
+				return fmt.Errorf("auth: invalid claim path")
+			}
+		}
+	}
+	if c.Claims.Subject == "" || c.Claims.Roles == "" {
+		return fmt.Errorf("auth: subject and roles claim paths are required")
+	}
 	return nil
+}
+
+// IsLoopbackHost reports whether host is localhost or a loopback IP literal.
+func IsLoopbackHost(host string) bool {
+	ip := net.ParseIP(host)
+	return strings.EqualFold(host, "localhost") || (ip != nil && ip.IsLoopback())
 }

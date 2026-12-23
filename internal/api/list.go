@@ -22,6 +22,9 @@ type ListInput struct {
 }
 
 func (s service) list(w http.ResponseWriter, r *http.Request, e catalog.Entry) error {
+	if _, allowed := access(r, e, "read"); !allowed {
+		return s.denied(w, r)
+	}
 	var in ListInput
 	if r.Method == "POST" {
 		if err := httpx.Decode(r.Body, &in); err != nil {
@@ -62,7 +65,11 @@ func (s service) list(w http.ResponseWriter, r *http.Request, e catalog.Entry) e
 	if err != nil {
 		return err
 	}
-	fq := store.FindQuery{Schema: e.Schema, Limit: limit, Cursor: in.Cursor, Count: in.Count}
+	restriction, allowed := access(r, e, "read")
+	if !allowed {
+		return s.denied(w, r)
+	}
+	fq := store.FindQuery{Access: restriction, Schema: e.Schema, Limit: limit, Cursor: in.Cursor, Count: in.Count}
 	if len(in.Filter) > 0 {
 		fq.Filter, err = query.ParseFilter(in.Filter)
 		if err != nil {
@@ -110,6 +117,14 @@ func (s service) list(w http.ResponseWriter, r *http.Request, e catalog.Entry) e
 	return nil
 }
 func (s service) schema(w http.ResponseWriter, r *http.Request, e catalog.Entry) error {
+	defer s.c.Read()()
+	e, err := entry(s.c, e.Version.Name)
+	if err != nil {
+		return err
+	}
+	if !schemaAllowed(r, e) {
+		return s.denied(w, r)
+	}
 	if r.URL.Query().Has("version") {
 		v, err := strconv.Atoi(r.URL.Query().Get("version"))
 		if err != nil || v < 1 {

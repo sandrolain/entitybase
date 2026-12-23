@@ -95,6 +95,10 @@ func wrap(mux *http.ServeMux, maxBody int64) http.Handler {
 			WriteProblem(w, status, http.StatusText(status))
 			return
 		}
+		if bodylessAdminMutation(r) && browserMutation(r) {
+			WriteProblem(w, http.StatusForbidden, "Forbidden")
+			return
+		}
 		if !requireJSON(r) {
 			WriteProblem(w, http.StatusUnsupportedMediaType, "Unsupported Media Type")
 			return

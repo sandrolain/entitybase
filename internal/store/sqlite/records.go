@@ -9,15 +9,17 @@ import (
 	"github.com/sandrolain/entitybase/internal/store"
 )
 
-const recordColumns = "id,revision,schema_version,data,created_at,updated_at,invalid_since"
+const recordColumns = "id,revision,schema_version,data,created_at,updated_at,invalid_since,tenant_id"
 
 func recordScan(row scanner, extra ...any) (store.Record, error) {
 	var r store.Record
 	var created, updated string
-	args := []any{&r.ID, &r.Revision, &r.SchemaVersion, &r.Data, &created, &updated, &r.InvalidSince}
+	var tenant sql.NullString
+	args := []any{&r.ID, &r.Revision, &r.SchemaVersion, &r.Data, &created, &updated, &r.InvalidSince, &tenant}
 	if err := row.Scan(append(args, extra...)...); err != nil {
 		return r, readError(err)
 	}
+	r.TenantID = tenant.String
 	var err error
 	r.CreatedAt, err = time.Parse(time.RFC3339Nano, created)
 	if err != nil {
@@ -59,7 +61,7 @@ func (t *transaction) InsertRecord(ctx context.Context, entity string, r store.R
 	if r.UpdatedAt.IsZero() {
 		r.UpdatedAt = r.CreatedAt
 	}
-	_, err = t.conn.ExecContext(ctx, "INSERT INTO "+tbl+" ("+recordColumns+") VALUES(?,?,?,?,?,?,?)", r.ID, r.Revision, r.SchemaVersion, string(r.Data), stamp(r.CreatedAt), stamp(r.UpdatedAt), r.InvalidSince)
+	_, err = t.conn.ExecContext(ctx, "INSERT INTO "+tbl+" ("+recordColumns+") VALUES(?,?,?,?,?,?,?,NULLIF(?, ''))", r.ID, r.Revision, r.SchemaVersion, string(r.Data), stamp(r.CreatedAt), stamp(r.UpdatedAt), r.InvalidSince, r.TenantID)
 	return mapError(err)
 }
 func affected(result sql.Result, err error) error {
@@ -87,7 +89,7 @@ func (t *transaction) UpdateRecord(ctx context.Context, entity string, r store.R
 	if r.UpdatedAt.IsZero() {
 		r.UpdatedAt = time.Now()
 	}
-	result, err := t.conn.ExecContext(ctx, "UPDATE "+tbl+" SET revision=?,schema_version=?,data=?,updated_at=?,invalid_since=? WHERE id=?", expectedRevision+1, r.SchemaVersion, string(r.Data), stamp(r.UpdatedAt), r.InvalidSince, r.ID)
+	result, err := t.conn.ExecContext(ctx, "UPDATE "+tbl+" SET revision=?,schema_version=?,data=?,updated_at=?,invalid_since=?,tenant_id=NULLIF(?, '') WHERE id=?", expectedRevision+1, r.SchemaVersion, string(r.Data), stamp(r.UpdatedAt), r.InvalidSince, r.TenantID, r.ID)
 	return affected(result, err)
 }
 func (t *transaction) DeleteRecord(ctx context.Context, entity, id string, expectedRevision int) error {
@@ -181,4 +183,40 @@ func scanRecords(ctx context.Context, q querier, entity string, fn func(store.Re
 			return nil
 		}
 	}
+}
+
+// Match evaluates access against the record visible in the current transaction.
+func (t *transaction) Match(ctx context.Context, schema store.EntitySchema, id string, access *store.Access, old []byte) (bool, error) {
+	if err := validateSchema(schema); err != nil {
+		return false, err
+	}
+	tbl, _ := table(schema.Name)
+	where, args, err := compileAccess(schema, access, old)
+	if err != nil {
+		return false, err
+	}
+	if _, err = t.GetEntity(ctx, schema.Name); err != nil {
+		return false, err
+	}
+	var match bool
+	err = t.conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM "+tbl+" WHERE id=? AND ("+where+"))", append([]any{id}, args...)...).Scan(&match)
+	return match, mapError(err)
+}
+
+func getVisibleRecord(ctx context.Context, q querier, schema store.EntitySchema, id string, access *store.Access) (store.Record, error) {
+	if err := validateSchema(schema); err != nil {
+		return store.Record{}, err
+	}
+	tbl, _ := table(schema.Name)
+	where, args, err := compileAccess(schema, access, nil)
+	if err != nil {
+		return store.Record{}, err
+	}
+	return recordScan(q.QueryRowContext(ctx, "SELECT "+recordColumns+" FROM "+tbl+" WHERE id=? AND ("+where+")", append([]any{id}, args...)...))
+}
+func (d *DB) GetVisibleRecord(ctx context.Context, schema store.EntitySchema, id string, access *store.Access) (store.Record, error) {
+	return getVisibleRecord(ctx, d.reader, schema, id, access)
+}
+func (t *transaction) GetVisibleRecord(ctx context.Context, schema store.EntitySchema, id string, access *store.Access) (store.Record, error) {
+	return getVisibleRecord(ctx, t.conn, schema, id, access)
 }

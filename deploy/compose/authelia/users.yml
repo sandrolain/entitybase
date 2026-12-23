@@ -1,0 +1,12 @@
+# Development users only. Password for both: Dev-Passw0rd!local
+users:
+  anna:
+    displayname: Anna
+    email: anna@example.local
+    password: '$argon2id$v=19$m=65536,t=3,p=4$fY9aDN4szqCEDseKaSxc0g$C2+zaR9JzzRe8ua1ehK35bn0VYWf85Tk3nrfvuTaIvk'
+    groups: [admin]
+  luca:
+    displayname: Luca
+    email: luca@example.local
+    password: '$argon2id$v=19$m=65536,t=3,p=4$fY9aDN4szqCEDseKaSxc0g$C2+zaR9JzzRe8ua1ehK35bn0VYWf85Tk3nrfvuTaIvk'
+    groups: []
