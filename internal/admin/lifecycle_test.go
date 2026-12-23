@@ -1,0 +1,307 @@
+package admin_test
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sandrolain/entitybase/internal/admin"
+	"github.com/sandrolain/entitybase/internal/api"
+	"github.com/sandrolain/entitybase/internal/catalog"
+	"github.com/sandrolain/entitybase/internal/store"
+	"github.com/sandrolain/entitybase/internal/store/sqlite"
+)
+
+const initial = `{"name":"orders","schema":{"type":"object","required":["status"],"properties":{"status":{"type":"string"},"number":{"type":"integer"},"owner":{"type":"string","readOnly":true}}},"defaults":{"owner":"server"},"indexes":["status","number"]}`
+const changed = `{"name":"orders","schema":{"type":"object","required":["status"],"properties":{"status":{"enum":["paid"]},"number":{"type":"integer"},"owner":{"type":"string","readOnly":true}}},"defaults":{"owner":"server"},"indexes":["status","number"]}`
+
+func handlers(t *testing.T, wrappers ...func(store.Store) store.Store) (http.Handler, http.Handler) {
+	t.Helper()
+	db, err := sqlite.Open(context.Background(), filepath.Join(t.TempDir(), "db.sqlite"), sqlite.Options{ReadPoolSize: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	var st store.Store = db
+	for _, wrap := range wrappers {
+		st = wrap(st)
+	}
+	c, err := catalog.New(context.Background(), st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return admin.Handler(st, 1<<20, c), api.Handler(1<<20, c)
+}
+func request(h http.Handler, method, path, body, typ, match string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	r.Header.Set("Content-Type", typ)
+	if match != "" {
+		r.Header.Set("If-Match", match)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+func expect(t *testing.T, w *httptest.ResponseRecorder, code int) {
+	t.Helper()
+	if w.Code != code {
+		t.Fatalf("expected %d, got %d: %s", code, w.Code, w.Body.String())
+	}
+}
+func TestLifecycle(t *testing.T) {
+	a, d := handlers(t)
+	const ab = "/_admin/v1/entities"
+	const b = "/api/v1/entities/orders"
+	const js = "application/json"
+	expect(t, request(a, "POST", ab, initial, js, ""), 201)
+	expect(t, request(a, "POST", ab, initial, js, ""), 409)
+	rec := request(d, "POST", b, `{"status":"draft","number":9007199254740993}`, js, "")
+	expect(t, rec, 201)
+	path := rec.Header().Get("Location")
+	if rec.Header().Get("ETag") != `"1"` || path == "" {
+		t.Fatal(rec.Header())
+	}
+	expect(t, request(d, "PATCH", path, `{"status":"draft"}`, "text/plain", ""), 415)
+	expect(t, request(d, "PATCH", path, `{"owner":"x"}`, js, ""), 422)
+	expect(t, request(d, "PATCH", path, `{"status":"draft"}`, js, `"9"`), 412)
+	updated := request(d, "PATCH", path, `{"status":"draft"}`, "application/merge-patch+json", `"1"`)
+	expect(t, updated, 200)
+	if !strings.Contains(updated.Body.String(), "9007199254740993") {
+		t.Fatal(updated.Body.String())
+	}
+	expect(t, request(d, "POST", b, `{"status":"draft","number":2}`, js, ""), 201)
+	page := request(d, "GET", b+"?sort=number&limit=1&count=true", "", js, "")
+	expect(t, page, 200)
+	var result struct {
+		Next  string `json:"next_cursor"`
+		Total int    `json:"total"`
+	}
+	if err := json.Unmarshal(page.Body.Bytes(), &result); err != nil || result.Next == "" || result.Total != 2 {
+		t.Fatal(page.Body.String())
+	}
+	expect(t, request(d, "GET", b+"?sort=number&limit=1&cursor="+result.Next, "", js, ""), 200)
+	expect(t, request(a, "PUT", ab+"/orders", changed, js, ""), 409)
+	expect(t, request(a, "PUT", ab+"/orders?force=true", changed, js, ""), 200)
+	got := request(d, "GET", path, "", js, "")
+	expect(t, got, 200)
+	if !strings.Contains(got.Body.String(), "warnings") {
+		t.Fatal(got.Body.String())
+	}
+	expect(t, request(d, "PATCH", path, `{"number":1}`, js, ""), 422)
+	fixed := request(a, "PATCH", ab+"/orders/records/"+strings.TrimPrefix(path, b+"/"), `{"status":"paid","owner":"fixed"}`, js, "")
+	expect(t, fixed, 200)
+	if strings.Contains(fixed.Body.String(), "warnings") {
+		t.Fatal(fixed.Body.String())
+	}
+	expect(t, request(a, "POST", "/_admin/v1/apply", "["+changed+"]", js, ""), 200)
+	spec := request(a, "GET", "/openapi.json", "", js, "")
+	expect(t, spec, 200)
+	if !strings.Contains(spec.Body.String(), b) || !strings.Contains(spec.Body.String(), "Entity_orders") {
+		t.Fatal(spec.Body.String())
+	}
+	expect(t, request(d, "GET", "/openapi.json", "", js, ""), 404)
+	expect(t, request(d, "DELETE", path, "", js, `"3"`), 204)
+	expect(t, request(a, "DELETE", ab+"/orders", "", js, ""), 204)
+	expect(t, request(d, "GET", b, "", js, ""), 409)
+}
+
+type blockedStore struct {
+	store.Store
+	inserted, release chan struct{}
+	once              sync.Once
+}
+type blockedTx struct {
+	store.Tx
+	parent *blockedStore
+}
+
+func (s *blockedStore) WithTx(ctx context.Context, fn func(store.Tx) error) error {
+	return s.Store.WithTx(ctx, func(tx store.Tx) error { return fn(blockedTx{tx, s}) })
+}
+func (tx blockedTx) InsertRecord(ctx context.Context, name string, r store.Record) error {
+	if err := tx.Tx.InsertRecord(ctx, name, r); err != nil {
+		return err
+	}
+	tx.parent.once.Do(func() { close(tx.parent.inserted); <-tx.parent.release })
+	return nil
+}
+func TestConcurrentPublication(t *testing.T) {
+	gate := &blockedStore{inserted: make(chan struct{}), release: make(chan struct{})}
+	a, d := handlers(t, func(s store.Store) store.Store { gate.Store = s; return gate })
+	const ab = "/_admin/v1/entities"
+	const b = "/api/v1/entities/orders"
+	const js = "application/json"
+	expect(t, request(a, "POST", ab, initial, js, ""), 201)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			w := request(d, "POST", b, `{"status":"draft"}`, js, "")
+			if w.Code != 201 && w.Code != 422 {
+				t.Errorf("unexpected response %d: %s", w.Code, w.Body.String())
+			}
+		}()
+	}
+	close(start)
+	<-gate.inserted
+	published := make(chan *httptest.ResponseRecorder, 1)
+	go func() { published <- request(a, "PUT", ab+"/orders?force=true", changed, js, "") }()
+	close(gate.release)
+	expect(t, <-published, 200)
+	wg.Wait()
+	w := request(d, "GET", b+"?limit=200", "", js, "")
+	expect(t, w, 200)
+	var page struct {
+		Items []api.Record `json:"items"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
+		t.Fatal(err)
+	}
+	if len(page.Items) == 0 {
+		t.Fatal("expected at least one concurrent record")
+	}
+	for _, item := range page.Items {
+		if len(item.Warnings) == 0 {
+			t.Errorf("unmarked record %s", item.ID)
+		}
+	}
+}
+
+func TestApplyAtomicAndReferences(t *testing.T) {
+	a, d := handlers(t)
+	const js = "application/json"
+	const b = "/_admin/v1/apply"
+	const referenced = `{"name":"products","schema":{"type":"object","$defs":{"label":{"type":"string"}},"properties":{"name":{"$ref":"#/$defs/label"}}}}`
+	expect(t, request(a, "POST", b, "["+initial+"]", js, ""), 200)
+	expect(t, request(d, "POST", "/api/v1/entities/orders", `{"status":"draft"}`, js, ""), 201)
+	expect(t, request(a, "POST", b, "["+referenced+","+changed+"]", js, ""), 409)
+	expect(t, request(d, "GET", "/api/v1/entities/products", "", js, ""), 404)
+	expect(t, request(a, "POST", b+"?force=true", "["+referenced+","+changed+"]", js, ""), 200)
+	expect(t, request(a, "POST", b, "["+referenced+","+changed+"]", js, ""), 200)
+	expect(t, request(d, "GET", "/api/v1/entities/orders/schema?version=3", "", js, ""), 404)
+	expect(t, request(d, "POST", "/api/v1/entities/products", `{"name":"ok"}`, js, ""), 201)
+	spec := request(a, "GET", "/openapi.json", "", js, "")
+	expect(t, spec, 200)
+	if !strings.Contains(spec.Body.String(), "#/components/schemas/Entity_products/$defs/label") {
+		t.Fatal(spec.Body.String())
+	}
+	expect(t, request(a, "POST", "/_admin/v1/entities/orders/validate", changed, js, ""), 200)
+	invalid := request(a, "GET", "/_admin/v1/entities/orders/invalid?limit=1", "", js, "")
+	expect(t, invalid, 200)
+	if !strings.Contains(invalid.Body.String(), "warnings") {
+		t.Fatal(invalid.Body.String())
+	}
+	expect(t, request(d, "POST", "/api/v1/entities/orders/query", `{"filter":{"field":"status","op":"eq","value":"draft"},"count":true}`, js, ""), 200)
+	expect(t, request(d, "POST", "/api/v1/entities/orders/query", `{"filter":{"field":"owner","op":"eq","value":"server"}}`, js, ""), 400)
+	expect(t, request(d, "GET", "/api/v1/entities/orders?sort=owner", "", js, ""), 400)
+	expect(t, request(d, "GET", "/api/v1/entities/orders?cursor=invalid", "", js, ""), 400)
+	expect(t, request(d, "GET", "/api/v1/entities/orders?limit=0", "", js, ""), 400)
+}
+
+func TestSlowBodyDoesNotBlockPublication(t *testing.T) {
+	a, d := handlers(t)
+	const js = "application/json"
+	const ab = "/_admin/v1/entities"
+	const b = "/api/v1/entities/orders"
+	expect(t, request(a, "POST", ab, initial, js, ""), 201)
+	record := request(d, "POST", b, `{"status":"draft"}`, js, "")
+	expect(t, record, 201)
+	reader, writer := io.Pipe()
+	defer func() { _ = writer.Close() }()
+	started := make(chan struct{})
+	body := &signalReader{Reader: reader, started: started}
+	r := httptest.NewRequest("PATCH", record.Header().Get("Location"), body)
+	r.Header.Set("Content-Type", js)
+	response := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() { d.ServeHTTP(response, r); close(done) }()
+	<-started
+	published := make(chan *httptest.ResponseRecorder, 1)
+	go func() { published <- request(a, "PUT", ab+"/orders?force=true", changed, js, "") }()
+	select {
+	case w := <-published:
+		expect(t, w, 200)
+	case <-time.After(2 * time.Second):
+		t.Fatal("publication blocked by request body")
+	}
+	_, err := io.WriteString(writer, `{"status":"draft"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = writer.Close()
+	<-done
+	expect(t, response, 422)
+}
+
+type signalReader struct {
+	io.Reader
+	started chan struct{}
+	once    sync.Once
+}
+
+func (r *signalReader) Read(p []byte) (int, error) {
+	r.once.Do(func() { close(r.started) })
+	return r.Reader.Read(p)
+}
+func TestIntegerFilterDecimal(t *testing.T) {
+	a, d := handlers(t)
+	const b = "/api/v1/entities/orders"
+	const js = "application/json"
+	expect(t, request(a, "POST", "/_admin/v1/entities", initial, js, ""), 201)
+	expect(t, request(d, "POST", b, `{"status":"draft","number":1.0}`, js, ""), 201)
+	w := request(d, "POST", b+"/query", `{"filter":{"field":"number","op":"eq","value":1.0},"count":true}`, js, "")
+	expect(t, w, 200)
+	if !strings.Contains(w.Body.String(), `"total":1`) {
+		t.Fatal(w.Body.String())
+	}
+	expect(t, request(d, "POST", b+"/query", `{"filter":{"field":"number","op":"eq","value":1.5}}`, js, ""), 400)
+}
+
+type beforeWriteStore struct {
+	store.Store
+	pause            atomic.Bool
+	started, release chan struct{}
+}
+
+func (s *beforeWriteStore) WithTx(ctx context.Context, fn func(store.Tx) error) error {
+	if s.pause.CompareAndSwap(true, false) {
+		close(s.started)
+		<-s.release
+	}
+	return s.Store.WithTx(ctx, fn)
+}
+func TestPublicationBetweenValidationAndWrite(t *testing.T) {
+	gate := &beforeWriteStore{started: make(chan struct{}), release: make(chan struct{})}
+	a, d := handlers(t, func(s store.Store) store.Store { gate.Store = s; return gate })
+	const js = "application/json"
+	const ab = "/_admin/v1/entities"
+	const b = "/api/v1/entities/orders"
+	expect(t, request(a, "POST", ab, initial, js, ""), 201)
+	gate.pause.Store(true)
+	result := make(chan *httptest.ResponseRecorder, 1)
+	go func() { result <- request(d, "POST", b, `{"status":"draft"}`, js, "") }()
+	<-gate.started
+	expect(t, request(a, "PUT", ab+"/orders", changed, js, ""), 200)
+	close(gate.release)
+	expect(t, <-result, 422)
+	w := request(d, "GET", b+"?count=true", "", js, "")
+	expect(t, w, 200)
+	if !strings.Contains(w.Body.String(), `"total":0`) {
+		t.Fatal(w.Body.String())
+	}
+}

@@ -13,7 +13,9 @@ import (
 
 	"github.com/sandrolain/entitybase/internal/admin"
 	"github.com/sandrolain/entitybase/internal/api"
+	"github.com/sandrolain/entitybase/internal/catalog"
 	"github.com/sandrolain/entitybase/internal/config"
+	"github.com/sandrolain/entitybase/internal/httpx"
 	"github.com/sandrolain/entitybase/internal/store/sqlite"
 	"github.com/sandrolain/entitybase/internal/telemetry"
 )
@@ -57,6 +59,10 @@ func run(ctx context.Context, c config.Config, version string, ready func(data, 
 		}
 	}()
 
+	cat, err := catalog.New(ctx, s)
+	if err != nil {
+		return fmt.Errorf("load catalog: %w", err)
+	}
 	var listenConfig net.ListenConfig
 	dataListener, err := listenConfig.Listen(ctx, "tcp", c.DataAddress)
 	if err != nil {
@@ -68,8 +74,8 @@ func run(ctx context.Context, c config.Config, version string, ready func(data, 
 	}
 
 	servers := []*http.Server{
-		newServer(telemetry.Instrument(api.Handler(c.MaxBodySize), "data")),
-		newServer(telemetry.Instrument(admin.Handler(s, c.MaxBodySize), "admin")),
+		newServer(telemetry.Instrument(httpx.LoopbackHost(dataListener.Addr(), api.Handler(c.MaxBodySize, cat)), "data")),
+		newServer(telemetry.Instrument(httpx.LoopbackHost(adminListener.Addr(), admin.Handler(s, c.MaxBodySize, cat)), "admin")),
 	}
 	listeners := []net.Listener{dataListener, adminListener}
 	failures := make(chan error, len(servers))

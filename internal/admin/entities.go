@@ -1,0 +1,275 @@
+package admin
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/sandrolain/entitybase/internal/api"
+	"github.com/sandrolain/entitybase/internal/catalog"
+	"github.com/sandrolain/entitybase/internal/httpx"
+	"github.com/sandrolain/entitybase/internal/registry"
+	"github.com/sandrolain/entitybase/internal/store"
+)
+
+type service struct{ c *catalog.Catalog }
+type result struct {
+	Count    int             `json:"count"`
+	Examples []invalidRecord `json:"examples"`
+}
+type invalidRecord struct {
+	ID     string               `json:"id"`
+	Errors []registry.Violation `json:"errors"`
+}
+
+func scan(ctx context.Context, reader interface {
+	ScanRecords(context.Context, string, func(store.Record) error) error
+}, e *registry.Entity, version int, mark func(string, int) error) (result, error) {
+	out := result{Examples: []invalidRecord{}}
+	err := reader.ScanRecords(ctx, e.Name, func(r store.Record) error {
+		doc, err := api.Document(r)
+		if err != nil {
+			return err
+		}
+		v := e.Validate(doc)
+		invalid := 0
+		if len(v) > 0 {
+			invalid = version
+			out.Count++
+			if len(out.Examples) < 20 {
+				out.Examples = append(out.Examples, invalidRecord{r.ID, v})
+			}
+		}
+		if mark != nil && r.InvalidSince != invalid {
+			return mark(r.ID, invalid)
+		}
+		return nil
+	})
+	return out, err
+}
+func audit(ctx context.Context, tx store.Tx, name, action string, force bool) error {
+	details, _ := json.Marshal(map[string]bool{"force": force})
+	return tx.AppendAudit(ctx, store.AuditEntry{ID: uuid.NewString(), Entity: name, Action: action, OccurredAt: time.Now().UTC(), Details: string(details)})
+}
+func definition(raw json.RawMessage) (*registry.Entity, error) {
+	e, err := registry.Parse(raw)
+	if err != nil {
+		return nil, &httpx.Failure{Code: 422, Message: "Invalid definition", Details: map[string]any{"errors": []registry.Violation{{Message: err.Error()}}}}
+	}
+	return e, nil
+}
+func (s service) publish(w http.ResponseWriter, r *http.Request) error {
+	var raws []json.RawMessage
+	mode := r.Method
+	apply := r.URL.Path == "/_admin/v1/apply"
+	if apply {
+		if err := httpx.Decode(r.Body, &raws); err != nil {
+			return err
+		}
+	} else {
+		var raw json.RawMessage
+		if err := httpx.Decode(r.Body, &raw); err != nil {
+			return err
+		}
+		raws = []json.RawMessage{raw}
+	}
+	if raws == nil {
+		return httpx.Fail(400, "Expected definitions")
+	}
+	force := false
+	if r.URL.Query().Has("force") {
+		var err error
+		force, err = strconv.ParseBool(r.URL.Query().Get("force"))
+		if err != nil {
+			return httpx.Fail(400, "Invalid force")
+		}
+	}
+	entries := make([]*registry.Entity, 0, len(raws))
+	seen := map[string]bool{}
+	for _, raw := range raws {
+		e, err := definition(raw)
+		if err != nil {
+			return err
+		}
+		if name := r.PathValue("name"); name != "" && name != e.Name {
+			return httpx.Fail(400, "Entity name mismatch")
+		}
+		if seen[e.Name] {
+			return httpx.Fail(400, "Duplicate definition")
+		}
+		seen[e.Name] = true
+		entries = append(entries, e)
+	}
+	ctx := r.Context()
+	versions := make([]map[string]any, 0, len(entries))
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name)
+	}
+	err := s.c.Publish(ctx, names, func(tx store.Tx) error {
+		for i, e := range entries {
+			old, err := tx.GetEntity(ctx, e.Name)
+			exists := err == nil
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+			if !apply && mode == "POST" && exists {
+				return store.ErrConflict
+			}
+			if mode == "PUT" && !exists {
+				return store.ErrNotFound
+			}
+			if exists && apply && old.Hash == e.Hash() {
+				versions = append(versions, map[string]any{"name": e.Name, "version": old.Version})
+				continue
+			}
+			if exists {
+				mark := func(id string, version int) error { return tx.SetRecordInvalid(ctx, e.Name, id, version) }
+				// A rejected publication rolls back any marker changes as well.
+				out, err := scan(ctx, tx, e, old.Version+1, mark)
+				if err != nil {
+					return err
+				}
+				if out.Count > 0 && !force {
+					return &httpx.Failure{Code: 409, Message: "Incompatible records", Details: map[string]any{"count": out.Count, "examples": out.Examples}}
+				}
+			}
+			v, err := tx.PublishEntity(ctx, catalog.Schema(e), raws[i], e.Hash(), "")
+			if err != nil {
+				return err
+			}
+			action := "create"
+			if exists {
+				action = "publish"
+			}
+			if err = audit(ctx, tx, e.Name, action, force); err != nil {
+				return err
+			}
+			versions = append(versions, map[string]any{"name": e.Name, "version": v})
+		}
+		return nil
+	}, entries...)
+	if err != nil {
+		return err
+	}
+	if apply {
+		httpx.JSON(w, 200, versions)
+	} else {
+		code := 200
+		if mode == "POST" {
+			code = 201
+		}
+		httpx.JSON(w, code, versions[0])
+	}
+	return nil
+}
+func version(v store.EntityVersion) map[string]any {
+	return map[string]any{"name": v.Name, "version": v.Version, "status": v.Status, "definition": json.RawMessage(v.Definition), "hash": v.Hash, "created_at": v.CreatedAt}
+}
+func (s service) list(w http.ResponseWriter, _ *http.Request) error {
+	entries := s.c.Entries()
+	out := make([]map[string]any, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, version(e.Version))
+	}
+	httpx.JSON(w, 200, out)
+	return nil
+}
+func (s service) detail(w http.ResponseWriter, r *http.Request) error {
+	e, ok := s.c.Get(r.PathValue("name"))
+	if !ok {
+		return store.ErrNotFound
+	}
+	vs := make([]map[string]any, 0, e.Version.Version)
+	for i := 1; i <= e.Version.Version; i++ {
+		v, err := s.c.Store.GetEntityVersion(r.Context(), e.Version.Name, i)
+		if err != nil {
+			return err
+		}
+		vs = append(vs, version(v))
+	}
+	out := version(e.Version)
+	out["versions"] = vs
+	httpx.JSON(w, 200, out)
+	return nil
+}
+func (s service) disable(w http.ResponseWriter, r *http.Request) error {
+	ctx := r.Context()
+	name := r.PathValue("name")
+	err := s.c.Publish(ctx, []string{name}, func(tx store.Tx) error {
+		if err := tx.SetEntityStatus(ctx, name, "disabled"); err != nil {
+			return err
+		}
+		return audit(ctx, tx, name, "disable", false)
+	})
+	if err == nil {
+		w.WriteHeader(204)
+	}
+	return err
+}
+func (s service) validate(w http.ResponseWriter, r *http.Request) error {
+	var raw json.RawMessage
+	if err := httpx.Decode(r.Body, &raw); err != nil {
+		return err
+	}
+	e, err := definition(raw)
+	if err != nil {
+		return err
+	}
+	if e.Name != r.PathValue("name") {
+		return httpx.Fail(400, "Entity name mismatch")
+	}
+	out, err := scan(r.Context(), s.c.Store, e, 0, nil)
+	if err == nil {
+		httpx.JSON(w, 200, out)
+	}
+	return err
+}
+func (s service) invalid(w http.ResponseWriter, r *http.Request) error {
+	release := s.c.Read()
+	defer func() {
+		if release != nil {
+			release()
+		}
+	}()
+	e, ok := s.c.Get(r.PathValue("name"))
+	if !ok {
+		return store.ErrNotFound
+	}
+	limit := 20
+	if r.URL.Query().Has("limit") {
+		n, err := strconv.Atoi(r.URL.Query().Get("limit"))
+		if err != nil || n < 1 || n > 200 {
+			return httpx.Fail(400, "Invalid limit")
+		}
+		limit = n
+	}
+	cursor := r.URL.Query().Get("cursor")
+	page, err := s.c.Store.FindInvalid(r.Context(), e.Version.Name, limit, cursor)
+	release()
+	release = nil
+	if err != nil {
+		return err
+	}
+	items := make([]api.Record, 0, len(page.Records))
+	for _, rec := range page.Records {
+		out, err := api.Render(e, rec)
+		if err != nil {
+			return err
+		}
+		items = append(items, out)
+	}
+	httpx.JSON(w, 200, map[string]any{"items": items, "next_cursor": page.NextCursor})
+	return nil
+}
+func (s service) patch(w http.ResponseWriter, r *http.Request) error {
+	e, ok := s.c.Get(r.PathValue("name"))
+	if !ok {
+		return store.ErrNotFound
+	}
+	return api.Patch(s.c, w, r, e, true)
+}

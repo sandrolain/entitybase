@@ -11,7 +11,11 @@ import (
 
 func serve(h http.Handler, method, path string, body io.Reader) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
-	h.ServeHTTP(w, httptest.NewRequest(method, path, body))
+	r := httptest.NewRequest(method, path, body)
+	if method == "POST" {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	h.ServeHTTP(w, r)
 	return w
 }
 

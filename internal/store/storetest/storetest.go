@@ -13,6 +13,7 @@ type Factory func(*testing.T) store.Store
 
 func Run(t *testing.T, f Factory) {
 	t.Helper()
+	entityTests(t, f)
 	t.Run("ping and audit", func(t *testing.T) {
 		s := f(t)
 		defer func() {

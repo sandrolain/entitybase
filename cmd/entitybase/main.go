@@ -42,7 +42,7 @@ func root() *cobra.Command {
 	}
 	serve.Flags().StringVar(&configPath, "config", "", "configuration file")
 
-	cmd.AddCommand(serve, &cobra.Command{
+	cmd.AddCommand(applyCommand(), serve, &cobra.Command{
 		Use:   "version",
 		Short: "Print the version",
 		Args:  cobra.NoArgs,

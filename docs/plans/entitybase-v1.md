@@ -140,29 +140,29 @@ Obiettivo: un binario che si avvia, apre il database e applica le tabelle di sis
 
 Dipende da: fase 1. Fino alla fase 3 l'API non è protetta e ascolta solo su `localhost`.
 
-- [ ] Validazione dei nomi di entità e campi (`^[a-z][a-z0-9_]{0,62}$`, nomi riservati) prima di ogni DDL
-- [ ] Meta-validazione e compilazione con `santhosh-tekuri/jsonschema`; nessun `$ref` remoto, limiti di dimensione e profondità
-- [ ] `Store.ApplyEntity` nell'adattatore SQLite: creazione transazionale di `ent_<nome>` (`id`, `tenant_id`, `revision`, `schema_version`, `data`, `created_at`, `updated_at`) e degli indici
-- [ ] `RegistrySnapshot` immutabile in `atomic.Pointer`; pubblicazioni serializzate
-- [ ] API admin: elenco, creazione, dettaglio, nuova versione, disabilitazione, `validate` con conteggio ed elenco dei record non conformi
-- [ ] Pubblicazione di uno schema: validazione di tutti i record nella stessa transazione; se qualcuno non è conforme, rifiuto con il riepilogo, salvo `force`
-- [ ] Con `force`: i record non conformi vengono marcati (e smarcati se tornano conformi a una versione successiva); pubblicazione forzata registrata in audit
-- [ ] Lettura di un record marcato: dati invariati più un avviso con gli errori di validazione, anche in elenchi ed `expand`
-- [ ] Scrittura su un record marcato: accettata solo se il documento risultante è conforme (`422` altrimenti); la cancellazione resta consentita
-- [ ] API admin di correzione per i record con campi `readOnly` non conformi, che il client non può modificare
-- [ ] `GET /api/v1/entities/{entity}/schema[?version=n]`: JSON Schema corrente o di una versione precedente
-- [ ] Comando `entitybase apply -f <dir>`: applica più definizioni in blocco, risolvendo riferimenti reciproci
-- [ ] CRUD: `POST`, `GET`, `PATCH`, `DELETE` su `/api/v1/entities/{entity}[/{id}]`, con UUIDv7
-- [ ] `readOnly` e `defaults` applicati dal server
-- [ ] `revision`, `ETag`, `If-Match` (`412` se non corrisponde)
-- [ ] AST dei filtri (`and`, `or`, `field`, `op`, `value`) rappresentato in `internal/query` in forma neutra, con limiti di profondità, condizioni e `in`
-- [ ] Compilatore dell'AST in SQL parametrico dentro `internal/store/sqlite`
-- [ ] Semantica di ordinamento, `NULL`, confronto di stringhe e tipi documentata e verificata in `storetest`
-- [ ] `sort`, `fields`, `limit`, cursore opaco con valori di ordinamento e `id`, gestione dei `NULL`; `POST .../query`
-- [ ] Conteggio totale solo su richiesta
-- [ ] Endpoint fissi (admin, sistema) con `huma` su `net/http`
-- [ ] Prova tecnica: come integrare in `huma` le rotte delle entità, definite a runtime
-- [ ] Documento OpenAPI 3.1 rigenerato a ogni pubblicazione, con gli schemi delle entità; esposto sul solo listener admin finché non c'è autenticazione
+- [x] Validazione dei nomi di entità e campi (`^[a-z][a-z0-9_]{0,62}$`, nomi riservati) prima di ogni DDL
+- [x] Meta-validazione e compilazione con `santhosh-tekuri/jsonschema`; nessun `$ref` remoto, limiti di dimensione e profondità
+- [x] `Store.ApplyEntity` nell'adattatore SQLite: creazione transazionale di `ent_<nome>` (`id`, `tenant_id`, `revision`, `schema_version`, `data`, `created_at`, `updated_at`) e degli indici
+- [x] `RegistrySnapshot` immutabile in `atomic.Pointer`; pubblicazioni serializzate
+- [x] API admin: elenco, creazione, dettaglio, nuova versione, disabilitazione, `validate` con conteggio ed elenco dei record non conformi
+- [x] Pubblicazione di uno schema: validazione di tutti i record nella stessa transazione; se qualcuno non è conforme, rifiuto con il riepilogo, salvo `force`
+- [x] Con `force`: i record non conformi vengono marcati (e smarcati se tornano conformi a una versione successiva); pubblicazione forzata registrata in audit
+- [x] Lettura di un record marcato: dati invariati più un avviso con gli errori di validazione, anche in elenchi ed `expand`
+- [x] Scrittura su un record marcato: accettata solo se il documento risultante è conforme (`422` altrimenti); la cancellazione resta consentita
+- [x] API admin di correzione per i record con campi `readOnly` non conformi, che il client non può modificare
+- [x] `GET /api/v1/entities/{entity}/schema[?version=n]`: JSON Schema corrente o di una versione precedente
+- [x] Comando `entitybase apply -f <dir>`: client dell'API admin, applica più definizioni (`*.json`) in un'unica transazione, così il server in esecuzione resta allineato
+- [x] CRUD: `POST`, `GET`, `PATCH`, `DELETE` su `/api/v1/entities/{entity}[/{id}]`, con UUIDv7
+- [x] `readOnly` e `defaults` applicati dal server
+- [x] `revision`, `ETag`, `If-Match` (`412` se non corrisponde)
+- [x] AST dei filtri (`and`, `or`, `field`, `op`, `value`) rappresentato in `internal/query` in forma neutra, con limiti di profondità, condizioni e `in`
+- [x] Compilatore dell'AST in SQL parametrico dentro `internal/store/sqlite`
+- [x] Semantica di ordinamento, `NULL`, confronto di stringhe e tipi documentata e verificata in `storetest`
+- [x] `sort`, `fields`, `limit`, cursore opaco con valori di ordinamento e `id`, gestione dei `NULL`; `POST .../query`
+- [x] Conteggio totale solo su richiesta
+- [x] Endpoint fissi (admin, sistema) con `huma` su `net/http`
+- [x] Prova tecnica: come integrare in `huma` le rotte delle entità, definite a runtime
+- [x] Documento OpenAPI 3.1 rigenerato a ogni pubblicazione, con gli schemi delle entità; esposto sul solo listener admin finché non c'è autenticazione
 
 **Fatto quando:** i test di integrazione coprono il ciclo definizione → CRUD → nuova versione; la paginazione non salta né ripete record con ordinamenti multipli; il fuzzing del compiler non produce SQL non valido.
 

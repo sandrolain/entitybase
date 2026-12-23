@@ -1,0 +1,224 @@
+package admin
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
+	"github.com/sandrolain/entitybase/internal/catalog"
+	"github.com/sandrolain/entitybase/internal/httpx"
+)
+
+func register(m *http.ServeMux, c *catalog.Catalog) {
+	cfg := huma.DefaultConfig("Entitybase", "1.0")
+	cfg.OpenAPIPath = ""
+	cfg.DocsPath = ""
+	cfg.SchemasPath = ""
+	h := humago.New(m, cfg)
+	s := service{c}
+	base := "/_admin/v1/entities"
+	routes := []struct {
+		method, path, id string
+		fn               func(http.ResponseWriter, *http.Request) error
+	}{
+		{"GET", base, "listEntities", s.list},
+		{"POST", base, "createEntity", s.publish},
+		{"GET", base + "/{name}", "getEntity", s.detail},
+		{"PUT", base + "/{name}", "publishEntity", s.publish},
+		{"DELETE", base + "/{name}", "disableEntity", s.disable},
+		{"POST", base + "/{name}/validate", "validateEntity", s.validate},
+		{"GET", base + "/{name}/invalid", "listInvalid", s.invalid},
+		{"PATCH", base + "/{name}/records/{id}", "correctRecord", s.patch},
+		{"POST", "/_admin/v1/apply", "applyEntities", s.publish},
+	}
+	for _, route := range routes {
+		code := "200"
+		if route.id == "createEntity" {
+			code = "201"
+		}
+		if route.method == "DELETE" {
+			code = "204"
+		}
+		op := &huma.Operation{Method: route.method, Path: route.path, OperationID: route.id, Responses: map[string]*huma.Response{code: {Description: "Success"}, "default": {Description: "Problem details"}}}
+		if route.method == "POST" || route.method == "PUT" || route.method == "PATCH" {
+			schema := &huma.Schema{Type: "object"}
+			if route.id == "applyEntities" {
+				schema = &huma.Schema{Type: "array", Items: schema}
+			}
+			op.RequestBody = &huma.RequestBody{Required: true, Content: map[string]*huma.MediaType{"application/json": {Schema: schema}}}
+			if route.method == "PATCH" {
+				op.RequestBody.Content["application/merge-patch+json"] = &huma.MediaType{Schema: schema}
+			}
+		}
+		if route.id == "applyEntities" || route.id == "publishEntity" {
+			op.Parameters = append(op.Parameters, &huma.Param{Name: "force", In: "query", Schema: &huma.Schema{Type: "boolean"}})
+		}
+		if route.id == "listInvalid" {
+			op.Parameters = append(op.Parameters, &huma.Param{Name: "limit", In: "query", Schema: &huma.Schema{Type: "integer"}}, &huma.Param{Name: "cursor", In: "query", Schema: &huma.Schema{Type: "string"}})
+		}
+		for _, param := range []string{"name", "id"} {
+			if strings.Contains(route.path, "{"+param+"}") {
+				op.Parameters = append(op.Parameters, &huma.Param{Name: param, In: "path", Required: true, Schema: &huma.Schema{Type: "string"}})
+			}
+		}
+		h.OpenAPI().AddOperation(op)
+		h.Adapter().Handle(op, func(ctx huma.Context) {
+			r, w := humago.Unwrap(ctx)
+			if err := route.fn(w, r); err != nil {
+				httpx.Error(w, r, err)
+			}
+		})
+	}
+	m.HandleFunc("GET /openapi.json", func(w http.ResponseWriter, r *http.Request) {
+		raw, err := json.Marshal(h.OpenAPI())
+		if err != nil {
+			httpx.Error(w, r, err)
+			return
+		}
+		var doc map[string]any
+		if err = json.Unmarshal(raw, &doc); err != nil {
+			httpx.Error(w, r, err)
+			return
+		}
+		paths := doc["paths"].(map[string]any)
+		components, ok := doc["components"].(map[string]any)
+		if !ok {
+			components = map[string]any{}
+			doc["components"] = components
+		}
+		schemas, ok := components["schemas"].(map[string]any)
+		if !ok {
+			schemas = map[string]any{}
+			components["schemas"] = schemas
+		}
+		for _, e := range c.Entries() {
+			if e.Version.Status != "active" {
+				continue
+			}
+			name := e.Version.Name
+			component := "Entity_" + name
+			var schema any
+			if err = httpx.Decode(strings.NewReader(string(e.Entity.Schema)), &schema); err != nil {
+				httpx.Error(w, r, err)
+				return
+			}
+			// JSON pointer references need to resolve against the embedded schema.
+			root := schema.(map[string]any)
+			if _, hasID := root["$id"]; !hasID {
+				if hasAnchor(schema) {
+					root["$id"] = "https://entitybase.invalid/schemas/" + name
+				} else {
+					rewriteRefs(schema, "#/components/schemas/"+component)
+				}
+			}
+			schemas[component] = schema
+			b := "/api/v1/entities/" + name
+			ref := map[string]any{"$ref": "#/components/schemas/" + component}
+			for _, route := range []struct {
+				path, method, code string
+				body               bool
+			}{
+				{b, "get", "200", false}, {b, "post", "201", true}, {b + "/query", "post", "200", false},
+				{b + "/{id}", "get", "200", false}, {b + "/{id}", "patch", "200", true}, {b + "/{id}", "delete", "204", false}, {b + "/schema", "get", "200", false},
+			} {
+				item, ok := paths[route.path].(map[string]any)
+				if !ok {
+					item = map[string]any{}
+					paths[route.path] = item
+				}
+				response := map[string]any{"description": "Success"}
+				op := map[string]any{"responses": map[string]any{route.code: response}}
+				record := map[string]any{"type": "object", "properties": map[string]any{
+					"id":             map[string]any{"type": "string", "format": "uuid"},
+					"revision":       map[string]any{"type": "integer"},
+					"schema_version": map[string]any{"type": "integer"},
+					"created_at":     map[string]any{"type": "string", "format": "date-time"},
+					"updated_at":     map[string]any{"type": "string", "format": "date-time"},
+					"data":           ref,
+					"warnings":       map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string"}, "message": map[string]any{"type": "string"}}}},
+				}}
+				isList := route.path == b+"/query" || (route.method == "get" && route.path == b)
+				if route.code != "204" {
+					var responseSchema any = record
+					if isList {
+						responseSchema = map[string]any{"type": "object", "properties": map[string]any{"items": map[string]any{"type": "array", "items": record}, "next_cursor": map[string]any{"type": "string"}, "total": map[string]any{"type": "integer"}}}
+					}
+					if route.path == b+"/schema" {
+						responseSchema = map[string]any{"type": "object"}
+					}
+					response["content"] = map[string]any{"application/json": map[string]any{"schema": responseSchema}}
+				}
+				if isList {
+					props := map[string]any{"filter": map[string]any{"type": "object"}, "sort": map[string]any{"type": "string"}, "fields": map[string]any{"type": "string"}, "limit": map[string]any{"type": "integer"}, "cursor": map[string]any{"type": "string"}, "count": map[string]any{"type": "boolean"}}
+					if route.method == "post" {
+						op["requestBody"] = map[string]any{"required": true, "content": map[string]any{"application/json": map[string]any{"schema": map[string]any{"type": "object", "properties": props}}}}
+					} else {
+						params := []any{}
+						for _, key := range []string{"filter", "sort", "fields", "limit", "cursor", "count"} {
+							schema := props[key]
+							if key == "filter" {
+								schema = map[string]any{"type": "string"}
+							}
+							params = append(params, map[string]any{"name": key, "in": "query", "schema": schema})
+						}
+						op["parameters"] = params
+					}
+				}
+				if strings.Contains(route.path, "{id}") {
+					op["parameters"] = []any{map[string]any{"name": "id", "in": "path", "required": true, "schema": map[string]any{"type": "string"}}}
+				}
+				if route.body {
+					content := map[string]any{"application/json": map[string]any{"schema": ref}}
+					if route.method == "patch" {
+						patch := map[string]any{"schema": map[string]any{"type": "object"}}
+						content["application/json"] = patch
+						content["application/merge-patch+json"] = patch
+					}
+					op["requestBody"] = map[string]any{"required": true, "content": content}
+				}
+				item[route.method] = op
+			}
+		}
+		httpx.JSON(w, 200, doc)
+	})
+}
+func rewriteRefs(v any, prefix string) {
+	switch x := v.(type) {
+	case map[string]any:
+		if _, ok := x["$id"]; ok {
+			return
+		}
+		for k, v := range x {
+			if k == "$ref" || k == "$dynamicRef" || k == "$recursiveRef" {
+				if s, ok := v.(string); ok && (s == "#" || strings.HasPrefix(s, "#/")) {
+					x[k] = prefix + strings.TrimPrefix(s, "#")
+				}
+			}
+			rewriteRefs(v, prefix)
+		}
+	case []any:
+		for _, v := range x {
+			rewriteRefs(v, prefix)
+		}
+	}
+}
+
+func hasAnchor(v any) bool {
+	switch x := v.(type) {
+	case map[string]any:
+		for k, v := range x {
+			if k == "$anchor" || k == "$dynamicAnchor" || k == "$recursiveAnchor" || hasAnchor(v) {
+				return true
+			}
+		}
+	case []any:
+		for _, v := range x {
+			if hasAnchor(v) {
+				return true
+			}
+		}
+	}
+	return false
+}

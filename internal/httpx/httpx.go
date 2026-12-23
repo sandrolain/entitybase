@@ -20,8 +20,9 @@ type Problem struct {
 
 // Routes are the handlers of a listener. A nil Ready leaves /readyz unregistered.
 type Routes struct {
-	Health http.Handler
-	Ready  http.Handler
+	Health   http.Handler
+	Ready    http.Handler
+	Register func(*http.ServeMux)
 }
 
 // WriteProblem writes a problem+json response.
@@ -50,6 +51,9 @@ func New(routes Routes, maxBody int64) http.Handler {
 	mux.Handle("GET /healthz", routes.Health)
 	if routes.Ready != nil {
 		mux.Handle("GET /readyz", routes.Ready)
+	}
+	if routes.Register != nil {
+		routes.Register(mux)
 	}
 	return wrap(mux, maxBody)
 }
@@ -89,6 +93,10 @@ func wrap(mux *http.ServeMux, maxBody int64) http.Handler {
 				status = http.StatusMethodNotAllowed
 			}
 			WriteProblem(w, status, http.StatusText(status))
+			return
+		}
+		if !requireJSON(r) {
+			WriteProblem(w, http.StatusUnsupportedMediaType, "Unsupported Media Type")
 			return
 		}
 		// ServeHTTP, not the handler returned above, so that path values are set.
