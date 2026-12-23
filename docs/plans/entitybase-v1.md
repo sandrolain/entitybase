@@ -1,0 +1,316 @@
+# entitybase v1: piano di lavoro
+
+## Obiettivo
+
+Un backend in un singolo binario Go con SQLite, alternativa a PocketBase per chi ha già un Identity Provider: entità definite a caldo, REST CRUD, permessi per record, relazioni, file, webhook e un server MCP per i dati.
+
+## Contesto
+
+Deriva da [tmp/microbase.md](../../tmp/microbase.md) e dalle decisioni prese in discussione. **Dove differiscono, vale questo piano.**
+
+| Tema | Decisione | Rispetto al documento |
+| :--- | :--- | :--- |
+| Storage | Una tabella per entità, documento JSON e indici su espressione | `storage_mode`/`typed_json` rimossi |
+| Utenti | Gestiti dall'IdP, JWT verificati via JWKS | invariato |
+| Permessi | Regole per record come espressioni a stringa, convertite in AST; negate di default, valore `"public"`; test nella definizione | claim `perms` rimosso |
+| Claim | Mappatura in configurazione (`subject`, `roles`, `tenant`, `admin_role`) | nuovo |
+| Tenant | Filtro automatico; token senza tenant rifiutato se il tenant è configurato | più rigido |
+| Schema | Uno solo per entità, validato sul documento risultante | `create_schema`/`update_schema` uniti |
+| Versioni | L'intera definizione è versionata; pubblicazione rifiutata se i dati non sono compatibili, salvo forzatura | esteso |
+| Scritture | `PATCH` con JSON Merge Patch (RFC 7386), `revision`/`ETag` | niente `PUT` |
+| Query | `filter`/`sort` sui campi indicizzati, apribili per entità (`query.unindexed`) | configurabile |
+| Relazioni | `one`/`many`, `onDelete` `restrict`/`cascade`, `expand` diretto e inverso | esteso |
+| File | Su disco, metadati in SQLite | nuovo |
+| Estensioni | Webhook con outbox; niente script né hook Go | nuovo |
+| MCP | Server per i soli dati, in sola lettura di default | nuovo |
+| OpenAPI | 3.1; `huma` per gli endpoint fissi, sezione delle entità generata dal registry | nuovo |
+| Redis | Non usato | rimosso |
+| Database | SQLite dietro un'interfaccia `Store` neutra | nuovo |
+
+Ambiente: Go 1.27.5 (`.tool-versions`).
+
+### Dipendenze
+
+| Scopo | Libreria | Versione (23/12/2026) | Confinata in |
+| :--- | :--- | :--- | :--- |
+| SQLite senza CGO | `modernc.org/sqlite` | v1.64.0 | `store/sqlite` |
+| JSON Schema | `santhosh-tekuri/jsonschema/v6` | v6.0.3 | `registry` |
+| JWT e JWKS | `lestrrat-go/jwx/v3` | v3.5.2 | `auth` |
+| API e OpenAPI | `danielgtaylor/huma/v2` | v2.41.0 | `api`, `admin` |
+| MCP | `modelcontextprotocol/go-sdk` | v1.9.1 | `mcp` |
+| UUIDv7 | `google/uuid` | v1.6.0 | |
+| Merge patch | `evanphx/json-patch/v5` | v5.9.11 | |
+| YAML | `goccy/go-yaml` | v1.19.2 | |
+| CLI | `spf13/cobra` | v1.10.2 | `cmd` |
+| Telemetria | `go.opentelemetry.io/otel`, esportatori OTLP gRPC, bridge `otelslog` | da fissare in fase 1 | `telemetry` |
+| Rate limit, single-flight | `golang.org/x/time`, `golang.org/x/sync` | v0.16.0, v0.25.0 | |
+
+### Ambiente di sviluppo
+
+- **mise** gestisce gli strumenti tramite `.tool-versions` (Go, Task, golangci-lint, govulncheck), con versioni fissate.
+- **Taskfile** è il punto d'ingresso per i comandi, in locale e in CI.
+- **Test:** unitari senza Docker; integrazione con build tag `integration` e `testcontainers-go`.
+- **Container:** `Dockerfile` alla radice; `deploy/compose/` come esempio e per le prove locali.
+
+Libreria standard per router, log (`slog`), HMAC e test. Parser delle regole scritto nel progetto. Niente CGO, ORM o query builder.
+
+### Definizione di riferimento di un'entità
+
+```json
+{
+  "name": "orders",
+  "schema": {
+    "type": "object",
+    "required": ["status"],
+    "properties": {
+      "status":      { "enum": ["draft", "paid"] },
+      "owner_id":    { "type": "string", "readOnly": true },
+      "customer_id": { "type": "string" }
+    }
+  },
+  "defaults": { "owner_id": "$auth.sub" },
+  "indexes": ["status", "owner_id"],
+  "query": { "unindexed": false },
+  "relations": { "customer_id": { "entity": "customers", "kind": "one", "onDelete": "restrict" } },
+  "files": { "attachments": { "multiple": true, "maxSize": "100MB", "types": ["application/pdf"] } },
+  "rules": {
+    "read":   "owner_id = $auth.sub || $auth.roles contains \"manager\"",
+    "create": "owner_id = $auth.sub",
+    "update": "owner_id = $auth.sub && $old.status = \"draft\"",
+    "delete": null
+  },
+  "tests": [
+    { "as": { "sub": "anna" }, "record": { "owner_id": "luca", "status": "draft" }, "expect": { "read": false, "update": false } }
+  ],
+  "webhooks": [{ "events": ["create", "update", "delete"], "url": "https://example.com/hook", "secretEnv": "ORDERS_HOOK_SECRET" }]
+}
+```
+
+## Fuori ambito
+
+- UI web, realtime, script incorporati, libreria Go estendibile.
+- Gestione utenti, login, password, email.
+- Migrazioni dei dati tra versioni di schema.
+- Alta disponibilità, repliche in scrittura, S3.
+- Adattatori PostgreSQL e MongoDB (l'interfaccia li deve permettere, ma non si implementano).
+- Amministrazione via MCP (definizioni, regole, configurazione).
+- Creazione annidata padre/figli in una richiesta ed endpoint batch.
+
+## Traguardi
+
+| Traguardo | Fasi | Risultato |
+| :--- | :--- | :--- |
+| **v0.1** | 1-4 | Backend protetto e usabile: storage, CRUD, regole, relazioni |
+| **v1.0** | 5-8 | Prodotto completo: MCP, file, webhook, esercizio |
+| **Successivo** | 9 | CLI di controllo remota |
+
+La v0.1 va provata su un caso reale prima di iniziare la fase 5: il formato di definizioni e regole è la parte più difficile da cambiare dopo. In v0.1 le sezioni `files` e `webhooks` delle definizioni sono rifiutate.
+
+## Fasi
+
+### Fase 1: scheletro e storage
+
+Vincolo valido per tutte le fasi: fuori da `internal/store/sqlite` non compaiono SQL, tipi o errori del driver; ogni nuova operazione (relazioni, file, outbox, backup) passa dall'interfaccia e ha il suo test in `storetest`.
+
+Obiettivo: un binario che si avvia, apre il database e applica le tabelle di sistema.
+
+- [x] `git init`, `go mod init`, struttura `cmd/entitybase`, `internal/{config,store,store/sqlite,store/storetest,registry,query,auth,api,admin,files,webhook,mcp,telemetry}`
+- [x] `internal/config`: file YAML con override da ambiente (indirizzi, directory dati, limiti)
+- [x] `internal/store`: interfaccia `Store`/`Tx` a livello di operazioni, con tipi ed errori neutri (`ErrNotFound`, `ErrConflict`, `ErrReferenced`); nessun SQL nelle firme
+- [x] `internal/store/sqlite`: `modernc.org/sqlite`, WAL, `foreign_keys`, `busy_timeout`, una connessione in scrittura e un pool in lettura
+- [x] Migrazioni delle tabelle di sistema: `entities`, `entity_versions`, `audit_logs`
+- [x] `internal/store/storetest`: suite di conformità eseguibile contro qualsiasi implementazione
+- [x] Due listener (dati, admin su `localhost`), log strutturati, chiusura ordinata
+- [x] Errori `application/problem+json`
+- [x] Comandi del binario con `cobra`
+- [x] `internal/telemetry`: tracce, metriche e log OpenTelemetry via OTLP gRPC; disattivata se non è configurato un endpoint; un collector irraggiungibile non blocca il servizio
+- [x] Nessun token, segreto o contenuto dei record negli attributi di telemetria
+- [x] `.tool-versions`: aggiungere Task, golangci-lint e govulncheck
+- [x] `Taskfile.yml`: `build`, `run`, `test`, `test:integration`, `lint`, `vuln`, `docker:build`, `compose:up`, `compose:down`
+- [ ] Test di integrazione con `//go:build integration` e `testcontainers-go`: immagine di entitybase, Authelia (dalla fase 3), collector OTLP
+- [ ] Emittente di test nel codice di prova, con JWKS proprio: token per utenti, ruoli e tenant diversi, compresi scaduti e firmati male
+- [x] `Dockerfile` multi-stage: `CGO_ENABLED=0`, immagine finale minima, utente non root, volume per database e file; `.dockerignore`
+- [x] `deploy/compose/compose.yaml`: entitybase e OpenObserve (versioni fissate, porte pubblicate solo su `127.0.0.1`, credenziali di sviluppo in `.env` non versionato, con `.env.example`); verificare porta e header dell'ingestione gRPC
+- [x] Nel container il listener admin ascolta sulla rete interna, per scelta esplicita di configurazione
+- [x] Controllo di licenze, compatibilità delle dipendenze e `govulncheck`
+
+**Fatto quando:** l'adattatore SQLite passa la suite di conformità; i test avviano il server su un database vuoto, verificano i PRAGMA su ogni connessione e lo chiudono senza errori.
+
+### Fase 2: registry delle entità e CRUD
+
+Dipende da: fase 1. Fino alla fase 3 l'API non è protetta e ascolta solo su `localhost`.
+
+- [ ] Validazione dei nomi di entità e campi (`^[a-z][a-z0-9_]{0,62}$`, nomi riservati) prima di ogni DDL
+- [ ] Meta-validazione e compilazione con `santhosh-tekuri/jsonschema`; nessun `$ref` remoto, limiti di dimensione e profondità
+- [ ] `Store.ApplyEntity` nell'adattatore SQLite: creazione transazionale di `ent_<nome>` (`id`, `tenant_id`, `revision`, `schema_version`, `data`, `created_at`, `updated_at`) e degli indici
+- [ ] `RegistrySnapshot` immutabile in `atomic.Pointer`; pubblicazioni serializzate
+- [ ] API admin: elenco, creazione, dettaglio, nuova versione, disabilitazione, `validate` con conteggio ed elenco dei record non conformi
+- [ ] Pubblicazione di uno schema: validazione di tutti i record nella stessa transazione; se qualcuno non è conforme, rifiuto con il riepilogo, salvo `force`
+- [ ] Con `force`: i record non conformi vengono marcati (e smarcati se tornano conformi a una versione successiva); pubblicazione forzata registrata in audit
+- [ ] Lettura di un record marcato: dati invariati più un avviso con gli errori di validazione, anche in elenchi ed `expand`
+- [ ] Scrittura su un record marcato: accettata solo se il documento risultante è conforme (`422` altrimenti); la cancellazione resta consentita
+- [ ] API admin di correzione per i record con campi `readOnly` non conformi, che il client non può modificare
+- [ ] `GET /api/v1/entities/{entity}/schema[?version=n]`: JSON Schema corrente o di una versione precedente
+- [ ] Comando `entitybase apply -f <dir>`: applica più definizioni in blocco, risolvendo riferimenti reciproci
+- [ ] CRUD: `POST`, `GET`, `PATCH`, `DELETE` su `/api/v1/entities/{entity}[/{id}]`, con UUIDv7
+- [ ] `readOnly` e `defaults` applicati dal server
+- [ ] `revision`, `ETag`, `If-Match` (`412` se non corrisponde)
+- [ ] AST dei filtri (`and`, `or`, `field`, `op`, `value`) rappresentato in `internal/query` in forma neutra, con limiti di profondità, condizioni e `in`
+- [ ] Compilatore dell'AST in SQL parametrico dentro `internal/store/sqlite`
+- [ ] Semantica di ordinamento, `NULL`, confronto di stringhe e tipi documentata e verificata in `storetest`
+- [ ] `sort`, `fields`, `limit`, cursore opaco con valori di ordinamento e `id`, gestione dei `NULL`; `POST .../query`
+- [ ] Conteggio totale solo su richiesta
+- [ ] Endpoint fissi (admin, sistema) con `huma` su `net/http`
+- [ ] Prova tecnica: come integrare in `huma` le rotte delle entità, definite a runtime
+- [ ] Documento OpenAPI 3.1 rigenerato a ogni pubblicazione, con gli schemi delle entità; esposto sul solo listener admin finché non c'è autenticazione
+
+**Fatto quando:** i test di integrazione coprono il ciclo definizione → CRUD → nuova versione; la paginazione non salta né ripete record con ordinamenti multipli; il fuzzing del compiler non produce SQL non valido.
+
+### Fase 3: autenticazione e regole
+
+Dipende da: fase 2.
+
+- [ ] JWKS da URL (cache, refresh single-flight su `kid` sconosciuto, stale-if-error) e da file (reload da API e `SIGHUP`) con `lestrrat-go/jwx`
+- [ ] Verifica di algoritmo, `iss`, `aud`, `exp`, `nbf`, con clock skew
+- [ ] Mappatura dei claim verso `$auth.sub`, `$auth.roles`, `$auth.tenant`
+- [ ] API admin riservata ad `admin_role`; sul data plane l'admin segue le regole
+- [ ] Grammatica delle regole documentata: confronti, `contains`, `&&`, `||`, parentesi, letterali, campi, `$auth.*`, `$old.*`; nessuna funzione
+- [ ] Parser da stringa allo stesso AST dei filtri, con limiti di lunghezza e profondità, errori con posizione e fuzzing
+- [ ] Test nella definizione (`tests`: `as`, `record`, `expect`, con eventuali record collegati di prova), eseguiti con lo stesso compilatore delle richieste reali su dati temporanei
+- [ ] `apply` e API admin rifiutano la pubblicazione se un test fallisce
+- [ ] Regole `read`/`create`/`update`/`delete`: assente o `null` negato, `"public"` per anonimi
+- [ ] Token presente ma non valido: sempre `401`
+- [ ] Condizioni su claim (`$auth.roles contains`) e su `$old.<campo>` in `update`; `update` valutata su stato vecchio e nuovo
+- [ ] Operatore `contains` sui campi array del documento (es. `members` contiene `$auth.sub`), in filtri e regole, verificato in `storetest`
+- [ ] Verifica preliminare di Authelia (provider OIDC dichiarato beta): access token JWT abilitati, `aud` configurabile, gruppi nell'access token, requisiti HTTPS in locale; se non soddisfatti, usare Pocket ID
+- [ ] Aggiungere Authelia al Compose: utenti, gruppi e client in file versionati (solo credenziali di sviluppo), storage SQLite, chiavi e certificati generati da un task e non versionati
+- [ ] Mappatura dei claim di esempio (`roles` dai gruppi) e client `client_credentials` per il servizio dei promemoria
+- [ ] Test di compatibilità con Authelia in testcontainers, con token `client_credentials`
+- [ ] Comando di sviluppo per ottenere il token di un utente con login da browser
+- [ ] Filtro tenant automatico; `"public"` rifiutata sulle entità con tenant
+- [ ] Record non leggibile: `404`
+- [ ] Endpoint dello schema accessibile a chi ha almeno un'operazione consentita sull'entità (anonimi solo se c'è una regola `"public"`); non espone le regole
+- [ ] Audit di modifiche alle definizioni, reload JWKS e accessi negati
+- [ ] Rate limit in memoria per `sub`/IP (`429`)
+- [ ] OpenAPI: schema di sicurezza JWT e risposte `401`/`403`; accesso al documento riservato ad `admin_role`
+
+**Fatto quando:** una matrice di test (anonimo, proprietario, altro utente, altro tenant, admin) passa per ogni operazione, compresi token scaduti, `alg: none` e chiavi errate.
+
+### Fase 4: relazioni
+
+Dipende da: fase 3.
+
+- [ ] Relazioni `one` e `many` nel registry, con controllo delle entità di destinazione
+- [ ] In scrittura: il record collegato esiste ed è leggibile da chi scrive
+- [ ] Condizioni a un salto nelle regole (`order_id.owner_id`), solo relazioni `one`, compreso `contains` (`project_id.members`), espresse in forma neutra e compilate in `EXISTS` dall'adattatore SQLite
+- [ ] Pubblicazione rifiutata se rimuove campi o entità usati da altre definizioni
+- [ ] `expand` diretto, batch, massimo due livelli, con regole e tenant dell'entità di destinazione
+- [ ] Senza permesso di lettura sul record espanso, il record viene omesso
+- [ ] `expand` inverso con limite di figli (default 100) e indice sul campo di riferimento
+- [ ] `onDelete`: `restrict` e `cascade` transazionale, con protezione dai cicli; la cascata non valuta le regole `delete` dei figli
+
+**Fatto quando:** i test dimostrano che `expand` non espone record non autorizzati, che `restrict` blocca la cancellazione e che una cascata fallita non lascia modifiche.
+
+#### Chiusura della v0.1
+
+- [ ] Comando `entitybase backup` minimo (`VACUUM INTO`) con procedura di ripristino
+- [ ] README essenziale: avvio, IdP di sviluppo, definizione di un'entità
+- [ ] Esempio "gestione progetti" in `deploy/compose/entities/`, caricato nell'ambiente di prova
+- [ ] CI tramite `task`: test, `-race`, integrazione, `govulncheck`, build dell'immagine
+- [ ] Prova sul caso "gestione progetti" (vedi sotto) e revisione del formato delle definizioni
+  - `projects`: `name`, `owner_id`, `members[]`, `status`; lettura per proprietario e membri, modifica e cancellazione solo del proprietario
+  - `tasks`: `project_id` (cascade), `title`, `status`, `assignee_id`, `due_at`; lettura, creazione e modifica per proprietario e membri del progetto, cancellazione solo del proprietario
+  - `reminders`: `task_id` (cascade), `owner_id`, `remind_at`; solo del proprietario
+
+**Fatto quando:** seguendo il README si ottiene un'entità protetta e funzionante, un backup ripristinato supera i test e le correzioni emerse dalla prova sono nel piano.
+
+### Fase 5: server MCP (dati)
+
+Dipende da: fase 4.
+
+- [ ] `internal/mcp` con l'SDK Go ufficiale di MCP (verificarne versione e supporto ad autorizzazione), nello stesso binario
+- [ ] Trasporto Streamable HTTP; `stdio` per lo sviluppo locale, con token letto dall'ambiente
+- [ ] Stesso servizio interno delle API REST: nessun accesso diretto a `Store`, stessi JWT, tenant, regole, audit e rate limit
+- [ ] Accettati solo token con `aud` dell'endpoint MCP
+- [ ] Strumenti generici di lettura: `list_entities`, `describe_entity`, `query`, `get`; solo ciò che le regole consentono al chiamante
+- [ ] Strumenti `create`, `update`, `delete` registrati solo se abilitati in configurazione (default: disabilitati)
+- [ ] Limiti su dimensione dei risultati, `limit` ed `expand`
+- [ ] Nessuno strumento di amministrazione
+
+**Fatto quando:** un client MCP interroga le entità ottenendo gli stessi record dell'API REST per lo stesso token; in configurazione predefinita nessuno strumento di scrittura è esposto; le scritture abilitate rispettano le regole.
+
+### Fase 6: file
+
+Dipende da: fase 3 (la pulizia dopo cascata anche dalla fase 4).
+
+- [ ] Tabella `ent_<nome>_files` (metadati, hash, percorso), con cascata dal record
+- [ ] `files` nella definizione: `multiple`, `maxSize`, `types`, tetto globale
+- [ ] Upload `multipart/form-data` in streaming: file temporaneo, `fsync`, rinomina, poi commit dei metadati
+- [ ] Percorsi generati dal server, mai dal nome fornito dal client
+- [ ] Permessi: lettura per il download, modifica per upload e rimozione; l'upload incrementa `revision`
+- [ ] Download in streaming con range, tipo rilevato dal contenuto, `Content-Disposition: attachment`, `nosniff`
+- [ ] Pulizia periodica dei file orfani, con periodo di grazia
+
+**Fatto quando:** un file grande viene caricato e scaricato con memoria costante; un upload interrotto non lascia metadati; i file di record cancellati vengono rimossi.
+
+### Fase 7: webhook
+
+Dipende da: fasi 4 e 6.
+
+- [ ] Tabella `outbox` scritta nella stessa transazione della modifica, cascate comprese
+- [ ] Worker con ritentativi a backoff, stato finale di fallimento e ripresa dopo riavvio
+- [ ] Firma HMAC, ID evento per la deduplica, segreto letto dall'ambiente
+- [ ] API admin per elencare e ripetere le consegne fallite
+- [ ] Webhook pianificati: nella definizione, campo data indicizzato, filtro facoltativo, nome evento e destinazione (es. `remind` quando `remind_at` è passato)
+- [ ] Scheduler che scrive in `outbox` gli eventi scaduti, una sola volta per record e valore del campo; la modifica della data ripianifica, la cancellazione annulla
+- [ ] Recupero al riavvio degli eventi scaduti mentre il processo era fermo
+
+**Fatto quando:** uccidendo il processo tra commit e invio, l'evento viene consegnato al riavvio; un promemoria scaduto a processo fermo viene emesso una sola volta alla ripartenza.
+
+### Fase 8: esercizio e rilascio
+
+Dipende da: fasi 1-7.
+
+- [ ] Estensione di `entitybase backup` alla copia dei file, con procedura di ripristino
+- [ ] Metriche OpenTelemetry: latenza query, refresh per `kid` sconosciuto, `403` per entità e operazione, tempo di swap del registry
+- [ ] README completato con riferimento di API, definizioni, file, webhook e MCP
+- [ ] CI estesa con lint e build multipiattaforma
+
+**Fatto quando:** seguendo solo il README si passa da zero a un'entità protetta e funzionante, e un backup ripristinato supera i test.
+
+### Fase 9 (successiva alla v1.0): CLI `entitybasectl`
+
+Dipende da: v1.0.
+
+- [ ] Binario separato con `cobra`, client della sola API admin (nessun accesso diretto al database)
+- [ ] Autenticazione tramite IdP e profili per più ambienti
+- [ ] Comandi per entità (elenco, dettaglio, `validate`, `apply`), consegne webhook, reload JWKS e audit
+
+**Fatto quando:** un ambiente remoto si amministra interamente da CLI con un token `admin_role`.
+
+## Rischi e punti aperti
+
+Da confermare (proposti qui, non discussi a fondo):
+
+- `onDelete` predefinito `restrict`.
+- Un record espanso non leggibile viene omesso; il documento originale prevedeva `403`, qui riservato al caso in cui l'intera entità di destinazione è negata.
+- Il segreto dei webhook arriva da variabili d'ambiente.
+- Nome del progetto `entitybase`.
+
+Rischi:
+
+- La compilazione delle regole è il punto più delicato per la sicurezza: un solo compiler, test a matrice.
+- `modernc.org/sqlite` potrebbe non bastare come prestazioni; l'accesso resta dietro `internal/store`.
+- Con una sola implementazione, l'interfaccia `Store` può restare sbilanciata su SQLite. MongoDB richiederebbe integrità referenziale applicativa e un replica set per le transazioni.
+- Il testo nei record può ingannare un agente collegato via MCP, che agisce con i permessi del suo token: per questo le scritture sono disabilitate di default.
+- Un futuro PostgreSQL non basterebbe per avere più istanze: file, rate limit e ricarica delle definizioni andrebbero rivisti.
+- Con `query.unindexed` attivo un client può causare scansioni complete; servono timeout sulle query.
+- Database e file non condividono una transazione: il backup va fatto prima del database e poi dei file, sospendendo la pulizia.
+- I file obbligatori non sono imponibili, perché vengono caricati dopo la creazione del record.
+- I webhook possono arrivare più di una volta.
+
+## Criteri di completamento
+
+- Tutte le fasi soddisfano il proprio "Fatto quando".
+- `go test -race ./...` e lint passano.
+- Binario unico compilato senza CGO.

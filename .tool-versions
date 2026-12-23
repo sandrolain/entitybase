@@ -1,0 +1,4 @@
+golang 1.27.5
+task 3.55.0
+golangci-lint 2.16.0
+go:golang.org/x/vuln/cmd/govulncheck 1.11.0

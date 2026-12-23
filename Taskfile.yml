@@ -1,0 +1,41 @@
+version: '3'
+
+tasks:
+  build:
+    cmds:
+      - mkdir -p bin
+      - |
+        CGO_ENABLED=0 go build -trimpath -ldflags "-X main.version={{.VERSION | default "dev"}}" -o bin/entitybase ./cmd/entitybase
+  run:
+    cmds:
+      - go run ./cmd/entitybase serve
+  test:
+    cmds:
+      - go test -race ./...
+  test:integration:
+    # testcontainers does not read the Docker CLI context (Colima, rootless).
+    env:
+      DOCKER_HOST:
+        sh: echo "${DOCKER_HOST:-$(docker context inspect --format '{{"{{"}}.Endpoints.docker.Host{{"}}"}}')}"
+      TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE:
+        sh: echo "${TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE:-/var/run/docker.sock}"
+    cmds:
+      - go test -tags=integration -count=1 ./test/integration/...
+  lint:
+    cmds:
+      - go vet -tags=integration ./...
+      - golangci-lint run --build-tags=integration
+  vuln:
+    cmds:
+      - govulncheck ./...
+  docker:build:
+    cmds:
+      - docker build -t entitybase:dev .
+  compose:up:
+    cmds:
+      - docker compose --env-file deploy/compose/.env -f deploy/compose/compose.yaml up --build -d
+  compose:down:
+    cmds:
+      - docker compose --env-file deploy/compose/.env -f deploy/compose/compose.yaml down
+  check:
+    deps: [lint, test, vuln]

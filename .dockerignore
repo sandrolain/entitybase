@@ -1,0 +1,7 @@
+.git
+bin
+data
+tmp
+.codex-logs
+.env
+**/.env
