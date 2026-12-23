@@ -17,7 +17,7 @@ Deriva da [tmp/microbase.md](../../tmp/microbase.md) e dalle decisioni prese in 
 | Tenant | Filtro automatico; token senza tenant rifiutato se il tenant è configurato | più rigido |
 | Schema | Uno solo per entità, validato sul documento risultante | `create_schema`/`update_schema` uniti |
 | Versioni | L'intera definizione è versionata; pubblicazione rifiutata se i dati non sono compatibili, salvo forzatura | esteso |
-| Scritture | `PATCH` con JSON Merge Patch (RFC 7386), `revision`/`ETag` | niente `PUT` |
+| Scritture | `PATCH` con JSON Merge Patch (RFC 7386), `revision`/`ETag`; `PUT` solo per creare con ID scelto dal client | nessuna sostituzione con `PUT` |
 | Query | `filter`/`sort` sui campi indicizzati, apribili per entità (`query.unindexed`) | configurabile |
 | Relazioni | `one`/`many`, `onDelete` `restrict`/`cascade`, `expand` diretto e inverso | esteso |
 | File | Su disco, metadati in SQLite | nuovo |
@@ -94,13 +94,15 @@ Libreria standard per router, log (`slog`), HMAC e test. Parser delle regole scr
 - Alta disponibilità, repliche in scrittura, S3.
 - Adattatori PostgreSQL e MongoDB (l'interfaccia li deve permettere, ma non si implementano).
 - Amministrazione via MCP (definizioni, regole, configurazione).
-- Creazione annidata padre/figli in una richiesta ed endpoint batch.
+- Creazione annidata padre/figli in una richiesta.
+- API key e token statici emessi da entitybase: per gli script c'è `client_credentials`; senza IdP si può usare un file JWKS con token firmati da sé.
+- Endpoint batch e import/export: rimandati a dopo la v0.1 (vedi sotto).
 
 ## Traguardi
 
 | Traguardo | Fasi | Risultato |
 | :--- | :--- | :--- |
-| **v0.1** | 1-4 | Backend protetto e usabile: storage, CRUD, regole, relazioni |
+| **v0.1** | 1-4b | Backend protetto e usabile da un client web: storage, CRUD, regole, relazioni, sincronizzazione |
 | **v1.0** | 5-8 | Prodotto completo: MCP, file, webhook, esercizio |
 | **Successivo** | 9 | CLI di controllo remota |
 
@@ -204,9 +206,50 @@ Scelte fatte durante l'implementazione:
 
 **Fatto quando:** una matrice di test (anonimo, proprietario, altro utente, altro tenant, admin) passa per ogni operazione, compresi token scaduti, `alg: none` e chiavi errate.
 
+### Fase 3b: basi per i client
+
+Dipende da: fase 3. Va prima delle relazioni: la cascata deve già registrare le cancellazioni e usare gli stessi percorsi di scrittura.
+
+ID scelti dal client:
+
+- [ ] `PUT /api/v1/entities/{entity}/{id}` solo per creare, con UUIDv7 validato; regole `create` e default invariati
+- [ ] Ritentativo riconosciuto dall'impronta della richiesta originale, anche se il record è cambiato nel frattempo: stessa impronta `200`, contenuto diverso `409`
+- [ ] Il `409` non rivela il contenuto né il tenant del record esistente
+- [ ] Un ritentativo non ricrea un record cancellato
+
+Indici (prima di `unique`, che usa lo stesso meccanismo):
+
+Oggi il filtro dei client usa l'indice; le regole (es. `owner_id = $auth.sub`) e l'ordinamento su un campo indicizzato scorrono l'intera tabella.
+
+- [ ] Regole semplici (campo confrontato con `$auth.*` o un letterale) compilate in condizioni che usano l'indice, con la stessa semantica di tipi, `null` e valori assenti
+- [ ] Ordinamenti compatibili con l'indice, anche per `created_at` insieme a un filtro
+- [ ] Indici composti nella definizione (es. `["project_id", "status"]`), accanto a quelli su un campo
+- [ ] Con il tenant configurato, `tenant_id` in testa agli indici
+- [ ] Test con `EXPLAIN QUERY PLAN` per filtri, regole, ordinamenti e tenant, che falliscono se un indice smette di essere usato
+- [ ] Migrazione degli indici delle entità esistenti
+
+Vincoli di unicità:
+
+- [ ] `unique` nella definizione, su uno o più campi scalari, valido per tenant; semantica di `null` e campi assenti documentata
+- [ ] Pubblicazione rifiutata se esistono duplicati, anche con `force`, con l'elenco dei record coinvolti
+- [ ] Violazione in scrittura: `409` con i campi del vincolo; documentare che rivela l'esistenza del valore anche in record non leggibili
+
+Registro delle modifiche (senza endpoint):
+
+- [ ] Numero di sequenza assegnato nella transazione di scrittura, quindi monotono nell'ordine dei commit
+- [ ] Cancellazioni registrate nella stessa transazione, con quanto serve a valutare le regole di lettura
+- [ ] Migrazione delle tabelle `ent_<nome>` esistenti e test di conformità in `storetest`
+
+Uso da browser:
+
+- [ ] CORS sul solo listener dati, con elenco di origini in configurazione (nessuna per default) ed esposizione di `ETag`, `Location` e `Retry-After`
+- [ ] Login da SPA con Authorization Code e PKCE documentato e provato dal browser: client pubblico, CORS di Authelia, refresh token
+
+**Fatto quando:** un client web su un'altra origine accede con PKCE, crea un record con ID proprio e ripete la richiesta senza duplicarlo; un duplicato su un campo `unique` è rifiutato; i test sui piani di esecuzione confermano l'uso degli indici; ogni scrittura e cancellazione ha il suo numero di sequenza.
+
 ### Fase 4: relazioni
 
-Dipende da: fase 3.
+Dipende da: fase 3b.
 
 - [ ] Relazioni `one` e `many` nel registry, con controllo delle entità di destinazione
 - [ ] In scrittura: il record collegato esiste ed è leggibile da chi scrive
@@ -215,9 +258,20 @@ Dipende da: fase 3.
 - [ ] `expand` diretto, batch, massimo due livelli, con regole e tenant dell'entità di destinazione
 - [ ] Senza permesso di lettura sul record espanso, il record viene omesso
 - [ ] `expand` inverso con limite di figli (default 100) e indice sul campo di riferimento
-- [ ] `onDelete`: `restrict` e `cascade` transazionale, con protezione dai cicli; la cascata non valuta le regole `delete` dei figli
+- [ ] `onDelete`: `restrict` e `cascade` transazionale, con protezione dai cicli; la cascata non valuta le regole `delete` dei figli e registra ogni cancellazione
 
 **Fatto quando:** i test dimostrano che `expand` non espone record non autorizzati, che `restrict` blocca la cancellazione e che una cascata fallita non lascia modifiche.
+
+### Fase 4b: sincronizzazione incrementale
+
+Dipende da: fase 4.
+
+- [ ] Disegno approvato prima del codice, in particolare per la **perdita di visibilità**: chi viene tolto da un progetto non vede più i suoi task, che però non sono né modificati né cancellati (per esempio risincronizzazione completa quando cambiano i permessi)
+- [ ] `GET /api/v1/entities/{entity}/changes?since=`, paginato, con modifiche e cancellazioni filtrate da regole e tenant
+- [ ] Conservazione limitata delle cancellazioni; con un `since` troppo vecchio `410` e risincronizzazione completa
+- [ ] Protocollo lato client documentato
+
+**Fatto quando:** un client che applica le modifiche in sequenza arriva allo stesso insieme di record di una lettura completa, anche con scritture concorrenti, cancellazioni a cascata e permessi cambiati.
 
 #### Chiusura della v0.1
 
@@ -296,6 +350,14 @@ Dipende da: v1.0.
 
 **Fatto quando:** un ambiente remoto si amministra interamente da CLI con un token `admin_role`.
 
+### Dopo la v0.1, da valutare con la prova
+
+Non assegnati a una fase.
+
+- [ ] Endpoint batch transazionale (sincronizzazione offline, operazioni di massa)
+- [ ] Import ed export JSON dei record, per esempio per caricare un catalogo iniziale
+- [ ] Comando per generare token firmati per chi non ha un IdP
+
 ## Rischi e punti aperti
 
 Da confermare (proposti qui, non discussi a fondo):
@@ -310,6 +372,7 @@ Rischi:
 - La compilazione delle regole è il punto più delicato per la sicurezza: un solo compiler, test a matrice.
 - `modernc.org/sqlite` potrebbe non bastare come prestazioni; l'accesso resta dietro `internal/store`.
 - Con una sola implementazione, l'interfaccia `Store` può restare sbilanciata su SQLite. MongoDB richiederebbe integrità referenziale applicativa e un replica set per le transazioni.
+- La sincronizzazione con permessi che cambiano è il punto aperto più difficile: un errore lascia sul client dati che non dovrebbe più vedere.
 - Il testo nei record può ingannare un agente collegato via MCP, che agisce con i permessi del suo token: per questo le scritture sono disabilitate di default.
 - Un futuro PostgreSQL non basterebbe per avere più istanze: file, rate limit e ricarica delle definizioni andrebbero rivisti.
 - Con `query.unindexed` attivo un client può causare scansioni complete; servono timeout sulle query.
