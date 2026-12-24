@@ -78,6 +78,23 @@ func TestSchemaIncludesScalarArrays(t *testing.T) {
 	}
 }
 
+func TestRelationFieldIsIndexedAutomatically(t *testing.T) {
+	e, err := registry.Parse([]byte(`{"name":"orders","relations":{"customer_id":{"entity":"customers","kind":"one"},"tag_ids":{"entity":"tags","kind":"many"}},"schema":{"type":"object","properties":{"customer_id":{"type":["string","null"]},"tag_ids":{"type":"array","items":{"type":"string"}}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := catalog.Schema(e)
+	got := map[string]bool{}
+	for _, index := range s.Indexes {
+		if len(index) == 1 {
+			got[index[0]] = true
+		}
+	}
+	if !got["customer_id"] || !got["tag_ids"] {
+		t.Fatalf("relation indexes missing: %v", s.Indexes)
+	}
+}
+
 func TestEntityDefinitionsCanBeReadFromSyncTransaction(t *testing.T) {
 	ctx := context.Background()
 	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "db.sqlite"), sqlite.Options{ReadPoolSize: 2})
@@ -114,5 +131,53 @@ func TestEntityDefinitionsCanBeReadFromSyncTransaction(t *testing.T) {
 	versions, err := db.ListEntities(ctx)
 	if err != nil || len(versions) != 0 {
 		t.Fatalf("rolled back definitions: %+v err=%v", versions, err)
+	}
+}
+
+func TestRelatedRulesUseTransactionalDefinitions(t *testing.T) {
+	ctx := context.Background()
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "db.sqlite"), sqlite.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	first, err := catalog.New(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := catalog.New(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publish := func(c *catalog.Catalog, raw string) error {
+		e, err := registry.Parse([]byte(raw))
+		if err != nil {
+			return err
+		}
+		return c.Publish(ctx, []string{e.Name}, func(tx store.Tx) error {
+			_, err := tx.PublishEntity(ctx, c.Schema(e), []byte(raw), e.Hash(), "")
+			return err
+		}, e)
+	}
+	const target = `{"name":"projects","schema":{"type":"object","properties":{"scores":{"type":"array","items":{"type":"integer"}}}}}`
+	const source = `{"name":"tasks","schema":{"type":"object","properties":{"project":{"type":"string"}}},"relations":{"project":{"entity":"projects","kind":"one"}},"rules":{"read":"project.scores contains 1"}}`
+	if err := publish(first, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := publish(first, source); err != nil {
+		t.Fatal(err)
+	}
+	// The second catalog's cached snapshot predates the source publication.
+	const widened = `{"name":"projects","schema":{"type":"object","properties":{"scores":{"type":"array","items":{"type":"number"}}}}}`
+	if err := publish(second, widened); !errors.Is(err, catalog.ErrRuleTarget) {
+		t.Fatalf("changed array item type with active dependency: %v", err)
+	}
+	version, err := db.GetEntity(ctx, "projects")
+	if err != nil || version.Version != 1 {
+		t.Fatalf("rolled-back target version: %d, %v", version.Version, err)
 	}
 }

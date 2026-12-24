@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sandrolain/entitybase/internal/query"
 	"github.com/sandrolain/entitybase/internal/store"
 	"github.com/sandrolain/entitybase/internal/store/storetest"
 )
@@ -273,7 +274,7 @@ func TestChangeMigrationAndReopen(t *testing.T) {
 	storetest.CheckChangeMigration(t, d)
 	var deletedSeq int64
 	if err = d.WithTx(ctx, func(tx store.Tx) error {
-		if err := tx.DeleteRecord(ctx, "items", "b", 1); err != nil {
+		if err := tx.DeleteRecord(ctx, store.EntitySchema{Name: "items"}, "b", 1); err != nil {
 			return err
 		}
 		tombs, err := tx.ListTombstones(ctx, "items", 4)
@@ -310,7 +311,7 @@ func TestChangeProcessRollback(t *testing.T) {
 			t.Fatal(err)
 		}
 		err = d.WithTx(ctx, func(tx store.Tx) error {
-			if err := tx.DeleteRecord(ctx, "items", "remaining", 1); err != nil {
+			if err := tx.DeleteRecord(ctx, store.EntitySchema{Name: "items"}, "remaining", 1); err != nil {
 				return err
 			}
 			os.Exit(77)
@@ -332,7 +333,7 @@ func TestChangeProcessRollback(t *testing.T) {
 				return err
 			}
 		}
-		return tx.DeleteRecord(ctx, "items", "b", 1)
+		return tx.DeleteRecord(ctx, store.EntitySchema{Name: "items"}, "b", 1)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -386,7 +387,7 @@ func TestFingerprintMigrationAndReopen(t *testing.T) {
 		for _, id := range []string{"existing", "deleted"} {
 			must(tx.InsertRecord(ctx, "items", store.Record{ID: id, TenantID: "tenant", Data: []byte(`{}`)}))
 		}
-		return tx.DeleteRecord(ctx, "items", "deleted", 1)
+		return tx.DeleteRecord(ctx, store.EntitySchema{Name: "items"}, "deleted", 1)
 	}))
 	// Reconstruct v2 with both live records and deletion history.
 	_, err := d.writer.ExecContext(ctx, `DROP TABLE create_fingerprints; DROP INDEX idx_tombstones_entity_record; DELETE FROM schema_migrations WHERE version=3`)
@@ -412,7 +413,7 @@ func TestFingerprintMigrationAndReopen(t *testing.T) {
 		if got.ID != "put" || got.TenantID != "tenant" {
 			t.Fatal(got)
 		}
-		must(tx.DeleteRecord(ctx, "items", "put", 1))
+		must(tx.DeleteRecord(ctx, store.EntitySchema{Name: "items"}, "put", 1))
 		return nil
 	}))
 	must(d.WithTx(ctx, func(tx store.Tx) error {
@@ -421,4 +422,63 @@ func TestFingerprintMigrationAndReopen(t *testing.T) {
 		}
 		return nil
 	}))
+}
+
+type countedQueries struct {
+	querier
+	count int
+}
+
+func (q *countedQueries) QueryContext(ctx context.Context, sql string, args ...any) (*sql.Rows, error) {
+	q.count++
+	return q.querier.QueryContext(ctx, sql, args...)
+}
+
+func (q *countedQueries) QueryRowContext(ctx context.Context, sql string, args ...any) *sql.Row {
+	q.count++
+	return q.querier.QueryRowContext(ctx, sql, args...)
+}
+
+func TestVisibleRecordsUsesOneStatement(t *testing.T) {
+	db := factory(t)
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	ctx := context.Background()
+	schema := store.EntitySchema{
+		Name: "customers", TenantScoped: true, Fields: []store.Field{{Name: "owner", Kind: "string"}},
+	}
+	if err := db.WithTx(ctx, func(tx store.Tx) error {
+		if _, err := tx.PublishEntity(ctx, schema, []byte(`{}`), "hash", ""); err != nil {
+			return err
+		}
+		for _, record := range []struct{ id, tenant, owner string }{
+			{"visible-1", "a", "alice"}, {"visible-2", "a", "alice"},
+			{"other-user", "a", "bob"}, {"other-tenant", "b", "alice"},
+		} {
+			if err := tx.InsertRecord(ctx, schema.Name, store.Record{
+				ID: record.id, TenantID: record.tenant, SchemaVersion: 1, Data: fmt.Appendf(nil, `{"owner":%q}`, record.owner),
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rule, err := query.ParseRule("owner = $auth.sub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := &countedQueries{querier: db.reader}
+	ids := []string{"visible-1", "other-user", "missing", "other-tenant", "visible-2"}
+	got, err := visibleRecords(ctx, q, schema, ids, &store.Access{Tenant: "a", Subject: "alice", Rule: rule})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q.count != 1 || len(got) != 2 || got["visible-1"].ID != "visible-1" || got["visible-2"].ID != "visible-2" {
+		t.Fatalf("expected one statement and two visible records, got %d statements and %v", q.count, got)
+	}
 }

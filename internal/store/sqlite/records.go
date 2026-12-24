@@ -65,9 +65,15 @@ func (t *transaction) InsertRecord(ctx context.Context, entity string, r store.R
 	if r.UpdatedAt.IsZero() {
 		r.UpdatedAt = r.CreatedAt
 	}
-	seq, err := t.nextChangeSeq(ctx)
-	if err != nil {
-		return err
+	seq := r.Seq
+	if seq != -1 {
+		seq, err = t.nextChangeSeq(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	if seq == -1 {
+		seq = 1
 	}
 	_, err = t.conn.ExecContext(ctx, "INSERT INTO "+tbl+" ("+recordColumns+") VALUES(?,?,?,?,?,?,?,NULLIF(?, ''),?)", r.ID, r.Revision, r.SchemaVersion, string(r.Data), stamp(r.CreatedAt), stamp(r.UpdatedAt), r.InvalidSince, r.TenantID, seq)
 	return t.writeError(ctx, entity, err)
@@ -145,25 +151,6 @@ func (t *transaction) writeError(ctx context.Context, entity string, err error) 
 		return mapped
 	}
 	return &store.UniqueViolation{Fields: append([]string(nil), def.Unique[idx]...)}
-}
-func (t *transaction) DeleteRecord(ctx context.Context, entity, id string, expectedRevision int) error {
-	old, err := t.GetRecord(ctx, entity, id)
-	if err != nil {
-		return err
-	}
-	if expectedRevision != 0 && old.Revision != expectedRevision {
-		return store.ErrConflict
-	}
-	seq, err := t.nextChangeSeq(ctx)
-	if err != nil {
-		return err
-	}
-	if _, err = t.conn.ExecContext(ctx, "INSERT INTO tombstones(seq,entity,record_id,tenant_id,data,deleted_at) VALUES(?,?,?,NULLIF(?, ''),?,?)", seq, entity, id, old.TenantID, string(old.Data), stamp(time.Now())); err != nil {
-		return mapError(err)
-	}
-	tbl, _ := table(entity)
-	result, err := t.conn.ExecContext(ctx, "DELETE FROM "+tbl+" WHERE id=?", id)
-	return affected(result, err)
 }
 
 // nextChangeSeq runs under BEGIN IMMEDIATE. The counter and its changes
@@ -289,6 +276,18 @@ func scanRecords(ctx context.Context, q querier, entity string, fn func(store.Re
 
 // Match evaluates access against the record visible in the current transaction.
 func (t *transaction) Match(ctx context.Context, schema store.EntitySchema, id string, access *store.Access, old []byte) (bool, error) {
+	return t.matchRecord(ctx, schema, id, access, old, nil)
+}
+
+func (t *transaction) MatchReference(ctx context.Context, schema store.EntitySchema, id string, tenant *string, access *store.Access) (bool, error) {
+	matched, err := t.matchRecord(ctx, schema, id, access, nil, tenant)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	return matched, err
+}
+
+func (t *transaction) matchRecord(ctx context.Context, schema store.EntitySchema, id string, access *store.Access, old []byte, tenant *string) (bool, error) {
 	if err := validateSchema(schema); err != nil {
 		return false, err
 	}
@@ -299,6 +298,10 @@ func (t *transaction) Match(ctx context.Context, schema store.EntitySchema, id s
 	}
 	if _, err = t.GetEntity(ctx, schema.Name); err != nil {
 		return false, err
+	}
+	if tenant != nil {
+		where = "(" + where + ") AND tenant_id IS NULLIF(?, '')"
+		args = append(args, *tenant)
 	}
 	var match bool
 	err = t.conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM "+tbl+" WHERE id=? AND ("+where+"))", append([]any{id}, args...)...).Scan(&match)
@@ -321,6 +324,52 @@ func (d *DB) GetVisibleRecord(ctx context.Context, schema store.EntitySchema, id
 }
 func (t *transaction) GetVisibleRecord(ctx context.Context, schema store.EntitySchema, id string, access *store.Access) (store.Record, error) {
 	return getVisibleRecord(ctx, t.conn, schema, id, access)
+}
+
+func visibleRecords(ctx context.Context, q querier, schema store.EntitySchema, ids []string, access *store.Access) (map[string]store.Record, error) {
+	out := make(map[string]store.Record, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	if len(ids) > 1000 {
+		return nil, fmt.Errorf("too many related records")
+	}
+	if err := validateSchema(schema); err != nil {
+		return nil, err
+	}
+	tbl, _ := table(schema.Name)
+	where, accessArgs, err := compileAccess(schema, access, nil)
+	if err != nil {
+		return nil, err
+	}
+	args := make([]any, 0, len(ids)+len(accessArgs))
+	marks := make([]string, len(ids))
+	for i, id := range ids {
+		marks[i] = "?"
+		args = append(args, id)
+	}
+	rows, err := q.QueryContext(ctx, "SELECT "+recordColumns+" FROM "+tbl+" WHERE id IN ("+strings.Join(marks, ",")+") AND ("+where+")", append(args, accessArgs...)...)
+	if err != nil {
+		return nil, mapError(err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		rec, e := recordScan(rows)
+		if e != nil {
+			return nil, e
+		}
+		out[rec.ID] = rec
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapError(err)
+	}
+	return out, mapError(rows.Close())
+}
+func (d *DB) GetVisibleRecords(ctx context.Context, schema store.EntitySchema, ids []string, access *store.Access) (map[string]store.Record, error) {
+	return visibleRecords(ctx, d.reader, schema, ids, access)
+}
+func (t *transaction) GetVisibleRecords(ctx context.Context, schema store.EntitySchema, ids []string, access *store.Access) (map[string]store.Record, error) {
+	return visibleRecords(ctx, t.conn, schema, ids, access)
 }
 
 // CheckCreate runs inside the same writer transaction as the subsequent insert.
@@ -369,7 +418,8 @@ func (t *transaction) MatchProposed(ctx context.Context, schema store.EntitySche
 	if err != nil {
 		return false, err
 	}
+	tbl, _ := table(schema.Name)
 	var matched bool
-	err = t.conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM (SELECT ? AS data, NULLIF(?, '') AS tenant_id) WHERE ("+where+"))", append([]any{string(data), tenant}, args...)...).Scan(&matched)
+	err = t.conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM (SELECT ? AS data, NULLIF(?, '') AS tenant_id) AS "+tbl+" WHERE ("+where+"))", append([]any{string(data), tenant}, args...)...).Scan(&matched)
 	return matched, mapError(err)
 }

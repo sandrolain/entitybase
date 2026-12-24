@@ -60,6 +60,46 @@ func TestEntityIndexes(t *testing.T) {
 	index(indexName("items", "second"), 1)
 }
 
+func TestRelationChangesValidateResultingSetAndProtectUsedFields(t *testing.T) {
+	db := factory(t)
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	ctx := context.Background()
+	orders := store.EntitySchema{Name: "orders", Fields: []store.Field{{Name: "customer_id", Kind: "string"}}, Relations: map[string]store.Relation{"customer_id": {Entity: "customers", Kind: "one", OnDelete: "restrict"}}}
+	customers := store.EntitySchema{Name: "customers", Fields: []store.Field{{Name: "name", Kind: "string"}}}
+	if err := db.WithTx(ctx, func(tx store.Tx) error {
+		if _, err := tx.PublishEntity(ctx, orders, []byte(`{"relations":{"customer_id":{"entity":"customers","kind":"one"}}}`), "o1", ""); err != nil {
+			return err
+		}
+		if _, err := tx.PublishEntity(ctx, customers, []byte(`{"name":"customers"}`), "c1", ""); err != nil {
+			return err
+		}
+		return tx.ValidateEntityChanges(ctx, []store.EntitySchema{orders, customers})
+	}); err != nil {
+		t.Fatalf("mutual batch resolution: %v", err)
+	}
+	if err := db.WithTx(ctx, func(tx store.Tx) error {
+		if err := tx.SetEntityStatus(ctx, "customers", "disabled"); err != nil {
+			return err
+		}
+		return tx.ValidateEntityChanges(ctx, []store.EntitySchema{customers})
+	}); !errors.Is(err, store.ErrReferenced) {
+		t.Fatalf("disable referenced entity: %v", err)
+	}
+	changed := store.EntitySchema{Name: "orders", Fields: []store.Field{{Name: "customer_id", Kind: "number"}}}
+	if err := db.WithTx(ctx, func(tx store.Tx) error {
+		if _, err := tx.PublishEntity(ctx, changed, []byte(`{"schema":"changed"}`), "o2", ""); err != nil {
+			return err
+		}
+		return tx.ValidateEntityChanges(ctx, []store.EntitySchema{changed})
+	}); err == nil {
+		t.Fatal("accepted changed relation field type")
+	}
+}
+
 func TestUniqueDuplicateCheckIncludesWrongTypeLegacyValues(t *testing.T) {
 	db := factory(t)
 	t.Cleanup(func() {

@@ -26,14 +26,21 @@ const maxDefinitionSize = 256 << 10
 var validName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
 
 type Definition struct {
-	Name     string          `json:"name"`
-	Schema   json.RawMessage `json:"schema"`
-	Defaults map[string]any  `json:"defaults,omitempty"`
-	Indexes  []Index         `json:"indexes,omitempty"`
-	Unique   [][]string      `json:"unique,omitempty"`
-	Query    Query           `json:"query,omitempty"`
-	Rules    Rules           `json:"rules,omitempty"`
-	Tests    []RuleTest      `json:"tests,omitempty"`
+	Name      string              `json:"name"`
+	Schema    json.RawMessage     `json:"schema"`
+	Defaults  map[string]any      `json:"defaults,omitempty"`
+	Indexes   []Index             `json:"indexes,omitempty"`
+	Relations map[string]Relation `json:"relations,omitempty"`
+	Unique    [][]string          `json:"unique,omitempty"`
+	Query     Query               `json:"query,omitempty"`
+	Rules     Rules               `json:"rules,omitempty"`
+	Tests     []RuleTest          `json:"tests,omitempty"`
+}
+
+type Relation struct {
+	Entity   string `json:"entity"`
+	Kind     string `json:"kind"`
+	OnDelete string `json:"onDelete,omitempty"`
 }
 
 // Index accepts either a single field name or a compound field list.
@@ -56,12 +63,13 @@ func (i *Index) UnmarshalJSON(b []byte) error {
 }
 
 type RuleTest struct {
-	Name         string          `json:"name,omitempty"`
-	As           *TestIdentity   `json:"as"`
-	Record       map[string]any  `json:"record"`
-	RecordTenant *string         `json:"record_tenant,omitempty"`
-	Changes      map[string]any  `json:"changes,omitempty"`
-	Expect       TestExpectation `json:"expect"`
+	Name         string                    `json:"name,omitempty"`
+	As           *TestIdentity             `json:"as"`
+	Record       map[string]any            `json:"record"`
+	Related      map[string]map[string]any `json:"related,omitempty"`
+	RecordTenant *string                   `json:"record_tenant,omitempty"`
+	Changes      map[string]any            `json:"changes,omitempty"`
+	Expect       TestExpectation           `json:"expect"`
 }
 type TestIdentity struct {
 	Subject string   `json:"sub"`
@@ -105,6 +113,9 @@ func Parse(data []byte) (*Entity, error) {
 	if len(data) > maxDefinitionSize {
 		return nil, fmt.Errorf("definition exceeds 256 KiB")
 	}
+	if err := rejectDuplicateKeys(data); err != nil {
+		return nil, err
+	}
 	var raw map[string]json.RawMessage
 	dec := json.NewDecoder(bytes.NewReader(data))
 	if err := dec.Decode(&raw); err != nil {
@@ -118,9 +129,9 @@ func Parse(data []byte) (*Entity, error) {
 	}
 	for k := range raw {
 		switch k {
-		case "relations", "files", "webhooks":
+		case "files", "webhooks":
 			return nil, fmt.Errorf("%s is not supported yet", k)
-		case "name", "schema", "defaults", "indexes", "unique", "query", "rules", "tests":
+		case "name", "schema", "defaults", "indexes", "relations", "unique", "query", "rules", "tests":
 		default:
 			return nil, fmt.Errorf("unknown field %q", k)
 		}
@@ -153,6 +164,27 @@ func Parse(data []byte) (*Entity, error) {
 	}
 	if len(d.Schema) == 0 {
 		return nil, fmt.Errorf("schema is required")
+	}
+	for field, relation := range d.Relations {
+		if !validName.MatchString(field) {
+			return nil, fmt.Errorf("invalid relation field %q", field)
+		}
+		if !validName.MatchString(relation.Entity) {
+			return nil, fmt.Errorf("invalid relation entity %q", relation.Entity)
+		}
+		if relation.Kind != "one" && relation.Kind != "many" {
+			return nil, fmt.Errorf("relation %q kind must be one or many", field)
+		}
+		if relation.OnDelete == "" {
+			relation.OnDelete = "restrict"
+			d.Relations[field] = relation
+		}
+		if relation.OnDelete != "restrict" && relation.OnDelete != "cascade" {
+			return nil, fmt.Errorf("relation %q onDelete must be restrict or cascade", field)
+		}
+		if relation.Kind == "many" && relation.OnDelete == "cascade" {
+			return nil, fmt.Errorf("relation %q cascade requires kind one", field)
+		}
 	}
 	if err := checkDepth(data, 32); err != nil {
 		return nil, err
@@ -225,6 +257,18 @@ func Parse(data []byte) (*Entity, error) {
 		}
 		fields[n] = FieldInfo{Kind: kind, ItemsKind: itemsKind, ReadOnly: pmap["readOnly"] == true}
 	}
+	for name, relation := range d.Relations {
+		field, ok := fields[name]
+		if !ok {
+			return nil, fmt.Errorf("relation field %q does not exist", name)
+		}
+		if relation.Kind == "one" && field.Kind != "string" {
+			return nil, fmt.Errorf("relation field %q must be a string", name)
+		}
+		if relation.Kind == "many" && (field.Kind != "array" || field.ItemsKind != "string") {
+			return nil, fmt.Errorf("relation field %q must be an array of strings", name)
+		}
+	}
 	indexed := map[string]bool{}
 	for i, index := range d.Indexes {
 		if len(index.Fields) < 1 || len(index.Fields) > 5 || (index.Array && len(index.Fields) < 2) {
@@ -251,6 +295,11 @@ func Parse(data []byte) (*Entity, error) {
 		f := fields[index.Fields[0]]
 		f.Indexed = true
 		fields[index.Fields[0]] = f
+	}
+	for name := range d.Relations {
+		f := fields[name]
+		f.Indexed = true
+		fields[name] = f
 	}
 	if len(d.Unique) > 10 {
 		return nil, fmt.Errorf("at most 10 unique constraints are allowed")
@@ -314,7 +363,7 @@ func Parse(data []byte) (*Entity, error) {
 		if err != nil {
 			return nil, fmt.Errorf("invalid %s rule: %w", op, err)
 		}
-		validationErr := validateRule(rule, op, fields)
+		validationErr := validateRule(rule, op, fields, d.Relations)
 		if validationErr != nil {
 			return nil, fmt.Errorf("invalid %s rule: %w", op, validationErr)
 		}
@@ -329,6 +378,12 @@ func Parse(data []byte) (*Entity, error) {
 		}
 		if test.As != nil && test.As.Subject == "" {
 			return nil, fmt.Errorf("tests[%d].as.sub is required", i)
+		}
+		for field := range test.Related {
+			relation, ok := d.Relations[field]
+			if !ok || relation.Kind != "one" {
+				return nil, fmt.Errorf("tests[%d].related.%s must name a one relation", i, field)
+			}
 		}
 		if test.Expect.Read == nil && test.Expect.Create == nil && test.Expect.Update == nil && test.Expect.Delete == nil {
 			return nil, fmt.Errorf("tests[%d].expect must not be empty", i)
@@ -351,6 +406,64 @@ func Parse(data []byte) (*Entity, error) {
 	}
 	sum := sha256.Sum256(canonical)
 	return &Entity{Definition: d, hash: hex.EncodeToString(sum[:]), schema: compiled, fields: fields, rules: rules, public: public}, nil
+}
+
+// rejectDuplicateKeys walks the token stream so duplicate keys are caught in
+// nested objects too, before decoding into maps can discard them.
+func rejectDuplicateKeys(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var value func() error
+	value = func() error {
+		tok, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		delim, ok := tok.(json.Delim)
+		if !ok {
+			return nil
+		}
+		switch delim {
+		case '{':
+			seen := map[string]bool{}
+			for dec.More() {
+				keyToken, err := dec.Token()
+				if err != nil {
+					return err
+				}
+				key := keyToken.(string)
+				if seen[key] {
+					return fmt.Errorf("duplicate JSON key %q", key)
+				}
+				seen[key] = true
+				if err := value(); err != nil {
+					return err
+				}
+			}
+			_, err = dec.Token()
+			return err
+		case '[':
+			for dec.More() {
+				if err := value(); err != nil {
+					return err
+				}
+			}
+			_, err = dec.Token()
+			return err
+		default:
+			return fmt.Errorf("invalid JSON delimiter")
+		}
+	}
+	if err := value(); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		if err == nil {
+			return fmt.Errorf("trailing JSON value")
+		}
+		return err
+	}
+	return nil
 }
 
 func scalarKind(p map[string]any) string {
@@ -408,17 +521,17 @@ func enumScalarKind(value any) string {
 	}
 }
 
-func validateRule(r *query.Rule, op string, fields map[string]FieldInfo) error {
+func validateRule(r *query.Rule, op string, fields map[string]FieldInfo, relations map[string]Relation) error {
 	if r == nil {
 		return nil
 	}
 	for _, child := range r.And {
-		if err := validateRule(child, op, fields); err != nil {
+		if err := validateRule(child, op, fields, relations); err != nil {
 			return err
 		}
 	}
 	for _, child := range r.Or {
-		if err := validateRule(child, op, fields); err != nil {
+		if err := validateRule(child, op, fields, relations); err != nil {
 			return err
 		}
 	}
@@ -426,6 +539,12 @@ func validateRule(r *query.Rule, op string, fields map[string]FieldInfo) error {
 	for _, ref := range refs {
 		if ref.Kind == query.RuleOld && op != "update" {
 			return fmt.Errorf("$old is only allowed in update rules")
+		}
+		if ref.Kind == query.RuleRelated {
+			if relations[ref.Relation].Kind != "one" {
+				return relatedRuleError(ref, "requires a relation of kind one")
+			}
+			continue
 		}
 		if ref.Kind != query.RuleField && ref.Kind != query.RuleOld {
 			continue

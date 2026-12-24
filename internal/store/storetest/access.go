@@ -44,6 +44,53 @@ func accessTests(t *testing.T, f Factory) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("transactional reference match", func(t *testing.T) {
+		rule, err := query.ParseRule(`owner = $auth.sub`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		alice := &store.Access{Rule: rule, Subject: "alice"}
+		tenant, unscoped := "t1", ""
+		if err := s.WithTx(ctx, func(tx store.Tx) error {
+			for _, tc := range []struct {
+				id     string
+				tenant *string
+				access *store.Access
+				want   bool
+			}{
+				{"a", &tenant, alice, true},
+				{"b", &tenant, alice, false},
+				{"c", &tenant, alice, false},
+				{"missing", &tenant, alice, false},
+				{"b", &tenant, nil, true},
+				{"c", &unscoped, nil, false},
+				{"e", &unscoped, nil, true},
+				{"c", nil, nil, true},
+			} {
+				got, err := tx.MatchReference(ctx, schema, tc.id, tc.tenant, tc.access)
+				if err != nil {
+					return err
+				}
+				if got != tc.want {
+					t.Errorf("reference %q matched %v, want %v", tc.id, got, tc.want)
+				}
+			}
+			if err := tx.InsertRecord(ctx, schema.Name, store.Record{ID: "new", TenantID: tenant, Data: []byte(`{"owner":"alice"}`)}); err != nil {
+				return err
+			}
+			got, err := tx.MatchReference(ctx, schema, "new", &tenant, alice)
+			if err == nil && !got {
+				t.Error("record inserted in the transaction did not match")
+			}
+			if err != nil {
+				return err
+			}
+			return tx.DeleteRecord(ctx, schema, "new", 1)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+
 	for _, r := range records {
 		got, err := s.GetRecord(ctx, schema.Name, r.ID)
 		if err != nil || got.TenantID != r.TenantID {

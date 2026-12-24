@@ -58,6 +58,56 @@ func scan(ctx context.Context, reader interface {
 	})
 	return out, err
 }
+
+func scanRelations(ctx context.Context, tx store.Tx, e *registry.Entity, version int, force bool) (result, error) {
+	out := result{Examples: []invalidRecord{}}
+	if len(e.Relations) == 0 {
+		return out, nil
+	}
+	err := tx.ScanRecords(ctx, e.Name, func(r store.Record) error {
+		var doc map[string]any
+		if err := json.Unmarshal(r.Data, &doc); err != nil {
+			return err
+		}
+		var violations []registry.Violation
+		for field, relation := range e.Relations {
+			values := []string{}
+			if relation.Kind == "one" {
+				if value, ok := doc[field].(string); ok {
+					values = append(values, value)
+				}
+			} else if items, ok := doc[field].([]any); ok {
+				for _, item := range items {
+					if value, ok := item.(string); ok {
+						values = append(values, value)
+					}
+				}
+			}
+			for _, id := range values {
+				matched, err := tx.MatchReference(ctx, store.EntitySchema{Name: relation.Entity}, id, &r.TenantID, nil)
+				if err != nil {
+					return err
+				}
+				if !matched {
+					violations = append(violations, registry.Violation{Path: "/" + field, Message: "referenced record does not exist"})
+					break
+				}
+			}
+		}
+		if len(violations) == 0 {
+			return nil
+		}
+		out.Count++
+		if len(out.Examples) < 20 {
+			out.Examples = append(out.Examples, invalidRecord{r.ID, violations})
+		}
+		if force && r.InvalidSince != version {
+			return tx.SetRecordInvalid(ctx, e.Name, r.ID, version)
+		}
+		return nil
+	})
+	return out, err
+}
 func definition(raw json.RawMessage) (*registry.Entity, error) {
 	e, err := registry.Parse(raw)
 	if err != nil {
@@ -115,7 +165,12 @@ func (s service) publish(w http.ResponseWriter, r *http.Request) error {
 		entries = append(entries, e)
 	}
 	for _, e := range entries {
-		failures, err := ruletest.Run(r.Context(), e, auth.TenantRequired(r.Context()))
+		testDefinitions := make([]*registry.Entity, 0, len(s.c.Entries())+len(entries))
+		for _, current := range s.c.Entries() {
+			testDefinitions = append(testDefinitions, current.Entity)
+		}
+		testDefinitions = append(testDefinitions, entries...)
+		failures, err := ruletest.Run(r.Context(), e, auth.TenantRequired(r.Context()), testDefinitions...)
 		if err != nil {
 			return err
 		}
@@ -180,8 +235,29 @@ func (s service) publish(w http.ResponseWriter, r *http.Request) error {
 			}
 			versions = append(versions, map[string]any{"name": e.Name, "version": v})
 		}
+		// Run relation data checks after every definition in an apply has been
+		// written, so references to a later definition in the same batch resolve.
+		for _, e := range entries {
+			if len(e.Relations) == 0 {
+				continue
+			}
+			current, err := tx.GetEntity(ctx, e.Name)
+			if err != nil {
+				return err
+			}
+			out, err := scanRelations(ctx, tx, e, current.Version, force)
+			if err != nil {
+				return err
+			}
+			if out.Count > 0 && !force {
+				return &httpx.Failure{Code: 409, Message: "Incompatible records", Details: map[string]any{"count": out.Count, "examples": out.Examples}}
+			}
+		}
 		return nil
 	}, entries...)
+	if errors.Is(err, catalog.ErrRuleTarget) {
+		return httpx.Fail(422, err.Error())
+	}
 	if err != nil {
 		return err
 	}
@@ -274,7 +350,20 @@ func (s service) validate(w http.ResponseWriter, r *http.Request) error {
 	if e.Name != r.PathValue("name") {
 		return httpx.Fail(400, "Entity name mismatch")
 	}
-	failures, err := ruletest.Run(r.Context(), e, auth.TenantRequired(r.Context()))
+	testDefinitions := make([]*registry.Entity, 0, len(s.c.Entries()))
+	replaced := false
+	for _, current := range s.c.Entries() {
+		if current.Version.Name == e.Name {
+			testDefinitions = append(testDefinitions, e)
+			replaced = true
+		} else {
+			testDefinitions = append(testDefinitions, current.Entity)
+		}
+	}
+	if !replaced {
+		testDefinitions = append(testDefinitions, e)
+	}
+	failures, err := ruletest.Run(r.Context(), e, auth.TenantRequired(r.Context()), testDefinitions...)
 	if err != nil {
 		return err
 	}
@@ -285,6 +374,20 @@ func (s service) validate(w http.ResponseWriter, r *http.Request) error {
 	if err == nil {
 		err = s.c.Store.WithTx(r.Context(), func(tx store.Tx) error {
 			out.Duplicates, err = tx.FindUniqueDuplicates(r.Context(), s.c.Schema(e), 20)
+			if err != nil {
+				return err
+			}
+			relations, err := scanRelations(r.Context(), tx, e, 0, false)
+			if err != nil {
+				return err
+			}
+			out.Count += relations.Count
+			for _, example := range relations.Examples {
+				if len(out.Examples) == 20 {
+					break
+				}
+				out.Examples = append(out.Examples, example)
+			}
 			return err
 		})
 	}

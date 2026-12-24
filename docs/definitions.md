@@ -6,6 +6,25 @@
 "indexes": ["created_by", ["state", "priority"]]
 ```
 
+`relations` dichiara riferimenti tra entità. `one` richiede un campo stringa (anche nullable); `many` un array di stringhe. `onDelete` può essere `restrict` (predefinito) o `cascade`; `cascade` è ammesso solo con `one`. Il campo relazione viene indicizzato automaticamente.
+
+Le letture di record e le liste accettano `?expand=campo,campo.secondo`; `POST /query` accetta `"expand":["campo","campo.secondo"]`. Sono ammessi al massimo 10 percorsi e due livelli. Un percorso diretto segue le relazioni del record, ad esempio `customer.profiles`. Un percorso inverso ha forma `entità.campo_relazione` e restituisce i record figli che puntano al record corrente, ad esempio `tasks.project_id`; è ammesso a un solo livello. Se il primo segmento è sia una relazione diretta sia il nome di un’entità, prevale il percorso diretto e il secondo segmento viene interpretato come relazione del record collegato. I percorsi non dichiarati restituiscono `400`.
+
+Le espansioni dirette mantengono la forma del record collegato; le relazioni `many` restituiscono un array. Ogni espansione inversa restituisce `{"items":[...],"truncated":false}`. Gli elementi inversi sono ordinati per `created_at` decrescente e poi `id`; al massimo 100 per record padre. `truncated` è `true` solo se esiste almeno un altro record leggibile oltre il limite. Le regole `read` e il tenant del figlio si applicano prima del limite. Record mancanti, non leggibili o di entità disabilitate sono omessi. L’espansione restituisce al massimo 1000 record e 10 MiB complessivi di documenti espansi per richiesta; superare uno dei limiti restituisce `400`. Il limite in byte conta i documenti inclusi nell’espansione, ogni volta che vengono inclusi.
+
+```json
+"relations": {
+  "customer_id": { "entity": "customers", "kind": "one", "onDelete": "restrict" },
+  "tag_ids": { "entity": "tags", "kind": "many" }
+}
+```
+
+Le entità destinazione devono essere attive dopo la pubblicazione. Un `apply` può pubblicare insieme entità che si riferiscono reciprocamente. La pubblicazione viene rifiutata se i dati esistenti contengono riferimenti mancanti; `?force=true` pubblica e marca i record non conformi.
+
+La cancellazione usa le definizioni correnti, comprese quelle delle entità disabilitate. `cascade` include ricorsivamente i record referenti, anche in presenza di cicli o auto-riferimenti. `restrict` blocca la cancellazione se un record che resterebbe nel database contiene un riferimento `one` o `many` a uno dei record da cancellare. Se è configurato un tenant, contano solo i riferimenti tra record dello stesso tenant.
+
+La cancellazione è atomica. Le regole `delete` e `If-Match` si applicano al solo record richiesto. Ogni record cancellato produce una tombstone con un proprio `change_seq`. Un riferimento che blocca la cancellazione o un insieme di oltre 10.000 record (incluso quello richiesto) produce un `409 Conflict` generico, senza modifiche.
+
 I campi di ciascun indice devono essere distinti e dichiarati nello schema. Filtri e ordinamenti possono usare il primo campo di ogni indice. Gli indici ordinano i risultati per i campi dichiarati, poi per `created_at` decrescente e `id`.
 
 `unique` dichiara fino a 10 vincoli, ciascuno con da 1 a 5 campi scalari distinti:

@@ -251,14 +251,16 @@ Uso da browser:
 
 Dipende da: fase 3b.
 
-- [ ] Relazioni `one` e `many` nel registry, con controllo delle entità di destinazione
-- [ ] In scrittura: il record collegato esiste ed è leggibile da chi scrive
-- [ ] Condizioni a un salto nelle regole (`order_id.owner_id`), solo relazioni `one`, compreso `contains` (`project_id.members`), espresse in forma neutra e compilate in `EXISTS` dall'adattatore SQLite
-- [ ] Pubblicazione rifiutata se rimuove campi o entità usati da altre definizioni
-- [ ] `expand` diretto, batch, massimo due livelli, con regole e tenant dell'entità di destinazione
-- [ ] Senza permesso di lettura sul record espanso, il record viene omesso
-- [ ] `expand` inverso con limite di figli (default 100) e indice sul campo di riferimento
-- [ ] `onDelete`: `restrict` e `cascade` transazionale, con protezione dai cicli; la cascata non valuta le regole `delete` dei figli e registra ogni cancellazione
+- [x] Relazioni `one` e `many` nel registry, con controllo delle entità di destinazione
+- [x] In scrittura: il record collegato esiste ed è leggibile da chi scrive
+- [x] Condizioni a un salto nelle regole (`order_id.owner_id`), solo relazioni `one`, compreso `contains` (`project_id.members`), espresse in forma neutra e compilate in `EXISTS` dall'adattatore SQLite
+- [x] Pubblicazione rifiutata se rimuove campi o entità usati da altre definizioni
+- [x] `expand` diretto, batch, massimo due livelli, con regole e tenant dell'entità di destinazione
+- [x] Senza permesso di lettura sul record espanso, il record viene omesso
+- [x] `expand` inverso con limite di figli (default 100) e indice sul campo di riferimento
+- [x] `onDelete`: `restrict` e `cascade` transazionale, con protezione dai cicli; la cascata non valuta le regole `delete` dei figli e registra ogni cancellazione
+
+Scelte fatte durante l'implementazione: `many` ammette solo `restrict`; `expand` inverso si scrive `entità.campo`; la ricerca dei referenti `many` scorre la tabella; una richiesta espande al massimo 1000 record e 10 MiB.
 
 **Fatto quando:** i test dimostrano che `expand` non espone record non autorizzati, che `restrict` blocca la cancellazione e che una cascata fallita non lascia modifiche.
 

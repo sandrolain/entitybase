@@ -19,12 +19,10 @@ type ListInput struct {
 	Limit  *int            `json:"limit"`
 	Cursor string          `json:"cursor"`
 	Count  bool            `json:"count"`
+	Expand []string        `json:"expand"`
 }
 
 func (s service) list(w http.ResponseWriter, r *http.Request, e catalog.Entry) error {
-	if _, allowed := access(r, e, "read"); !allowed {
-		return s.denied(w, r)
-	}
 	var in ListInput
 	if r.Method == "POST" {
 		if err := httpx.Decode(r.Body, &in); err != nil {
@@ -32,7 +30,10 @@ func (s service) list(w http.ResponseWriter, r *http.Request, e catalog.Entry) e
 		}
 	} else {
 		q := r.URL.Query()
-		in = ListInput{Filter: json.RawMessage(q.Get("filter")), Sort: q.Get("sort"), Fields: q.Get("fields"), Cursor: q.Get("cursor")}
+		in = ListInput{Filter: json.RawMessage(q.Get("filter")), Sort: q.Get("sort"), Fields: q.Get("fields"), Cursor: q.Get("cursor"), Expand: q["expand"]}
+		if len(in.Expand) == 1 {
+			in.Expand = strings.Split(in.Expand[0], ",")
+		}
 		if q.Has("limit") {
 			n, err := strconv.Atoi(q.Get("limit"))
 			if err != nil || n < 1 {
@@ -56,58 +57,86 @@ func (s service) list(w http.ResponseWriter, r *http.Request, e catalog.Entry) e
 		}
 	}
 	release := s.c.Read()
-	defer func() {
-		if release != nil {
-			release()
-		}
-	}()
 	e, err := entry(s.c, e.Version.Name)
 	if err != nil {
+		release()
 		return err
 	}
-	restriction, allowed := access(r, e, "read")
-	if !allowed {
-		return s.denied(w, r)
-	}
-	fq := store.FindQuery{Access: restriction, Schema: e.Schema, Limit: limit, Cursor: in.Cursor, Count: in.Count}
-	if len(in.Filter) > 0 {
-		fq.Filter, err = query.ParseFilter(in.Filter)
-		if err != nil {
-			return err
-		}
-		if err = fq.Filter.Validate(e.Entity); err != nil {
-			return err
-		}
-	}
-	fq.Sort, err = query.ParseSort(in.Sort)
-	if err != nil {
-		return err
-	}
-	if err = query.ValidateSort(fq.Sort, e.Entity); err != nil {
-		return err
-	}
-	p, err := s.c.Store.Find(r.Context(), fq)
-	release()
-	release = nil
-	if err != nil {
-		return err
-	}
-	items := make([]Record, 0, len(p.Records))
-	for _, rec := range p.Records {
-		out, err := Render(e, rec)
-		if err != nil {
-			return err
-		}
-		if in.Fields != "" {
-			selected := map[string]any{}
-			for _, k := range strings.Split(in.Fields, ",") {
-				if v, ok := out.Data[k]; ok {
-					selected[k] = v
-				}
+	ctx := r.Context()
+	var p store.Page
+	var items []Record
+	read := func(view store.ReadSnapshot) error {
+		root := e
+		var paths [][]string
+		var expander *recordExpander
+		if len(in.Expand) > 0 {
+			expander = newRecordExpander(r, view, e.Schema.TenantScoped)
+			root, err = expander.root(ctx, e.Version.Name)
+			if err != nil {
+				return err
 			}
-			out.Data = selected
 		}
-		items = append(items, out)
+		restriction, allowed := access(r, root, "read")
+		if !allowed {
+			return s.denied(w, r)
+		}
+		if expander != nil {
+			paths, err = expander.parse(ctx, in.Expand, root)
+			if err != nil {
+				return err
+			}
+		}
+		fq := store.FindQuery{Access: restriction, Schema: root.Schema, Limit: limit, Cursor: in.Cursor, Count: in.Count}
+		if len(in.Filter) > 0 {
+			fq.Filter, err = query.ParseFilter(in.Filter)
+			if err != nil {
+				return err
+			}
+			if err = fq.Filter.Validate(root.Entity); err != nil {
+				return err
+			}
+		}
+		fq.Sort, err = query.ParseSort(in.Sort)
+		if err != nil {
+			return err
+		}
+		if err = query.ValidateSort(fq.Sort, root.Entity); err != nil {
+			return err
+		}
+		p, err = view.Find(ctx, fq)
+		if err != nil {
+			return err
+		}
+		items = make([]Record, 0, len(p.Records))
+		for _, rec := range p.Records {
+			out, x := Render(root, rec)
+			if x != nil {
+				return x
+			}
+			if in.Fields != "" {
+				selected := map[string]any{}
+				for _, k := range strings.Split(in.Fields, ",") {
+					if v, ok := out.Data[k]; ok {
+						selected[k] = v
+					}
+				}
+				out.Data = selected
+			}
+			items = append(items, out)
+		}
+		if expander != nil {
+			return expander.records(ctx, root, items, p.Records, paths)
+		}
+		return nil
+	}
+	if len(in.Expand) > 0 {
+		err = s.c.Store.ReadSnapshot(ctx, read)
+	} else {
+		err = read(s.c.Store)
+	}
+	release()
+	if err != nil {
+		return err
 	}
 	result := map[string]any{"items": items, "next_cursor": p.NextCursor}
 	if p.Total != nil {

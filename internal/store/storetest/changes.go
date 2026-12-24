@@ -108,7 +108,7 @@ func changeTests(t *testing.T, f Factory) {
 	}
 	rollback := errors.New("rollback changes")
 	if err := s.WithTx(ctx, func(tx store.Tx) error {
-		must(tx.DeleteRecord(ctx, entity, before.ID, before.Revision))
+		must(tx.DeleteRecord(ctx, store.EntitySchema{Name: entity}, before.ID, before.Revision))
 		must(tx.InsertRecord(ctx, entity, store.Record{ID: "rolled_back", Data: []byte(`{}`)}))
 		return rollback
 	}); !errors.Is(err, rollback) {
@@ -128,9 +128,9 @@ func changeTests(t *testing.T, f Factory) {
 		if len(tombs) != 0 {
 			t.Fatalf("rolled back tombstones: %+v", tombs)
 		}
-		must(tx.DeleteRecord(ctx, entity, before.ID, before.Revision))
-		must(tx.DeleteRecord(ctx, other, "1", 0))
-		must(tx.DeleteRecord(ctx, entity, "2", 0))
+		must(tx.DeleteRecord(ctx, store.EntitySchema{Name: entity}, before.ID, before.Revision))
+		must(tx.DeleteRecord(ctx, store.EntitySchema{Name: other}, "1", 0))
+		must(tx.DeleteRecord(ctx, store.EntitySchema{Name: entity}, "2", 0))
 		tombs, err = tx.ListTombstones(ctx, entity, last)
 		must(err)
 		if len(tombs) != 2 || tombs[0].Seq <= last || tombs[1].Seq <= tombs[0].Seq {

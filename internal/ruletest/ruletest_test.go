@@ -22,6 +22,36 @@ func TestRunUsesRulesOldNewAndTenant(t *testing.T) {
 	}
 }
 
+func TestRunRelatedRecordsRespectTenantAndMissingReference(t *testing.T) {
+	project, err := registry.Parse([]byte(`{"name":"projects","schema":{"type":"object","properties":{"members":{"type":"array","items":{"type":"string"}},"title":{"type":"string"}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	orders, err := registry.Parse([]byte(`{"name":"orders","schema":{"type":"object","properties":{"project_id":{"type":"string"}}},"relations":{"project_id":{"entity":"projects","kind":"one"}},"rules":{"read":"project_id.members contains $auth.sub"},"tests":[{"name":"same tenant","as":{"sub":"anna","tenant":"t1"},"record":{"project_id":"p1"},"related":{"project_id":{"members":["anna"],"title":3}},"expect":{"read":true}},{"name":"other tenant","as":{"sub":"anna","tenant":"t1"},"record_tenant":"t2","record":{"project_id":"p1"},"related":{"project_id":{"members":["anna"]}},"expect":{"read":false}},{"name":"missing related","as":{"sub":"anna","tenant":"t1"},"record":{"project_id":"p1"},"expect":{"read":false}}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	failures, err := Run(context.Background(), orders, true, project, orders)
+	if err != nil || len(failures) != 0 {
+		t.Fatalf("failures: %+v, error: %v", failures, err)
+	}
+}
+
+func TestRunUpdateKeepsRelatedRecordReference(t *testing.T) {
+	project, err := registry.Parse([]byte(`{"name":"projects","schema":{"type":"object","properties":{"members":{"type":"array","items":{"type":"string"}}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	orders, err := registry.Parse([]byte(`{"name":"orders","schema":{"type":"object","properties":{"project_id":{"type":"string"},"title":{"type":"string"}}},"relations":{"project_id":{"entity":"projects","kind":"one"}},"rules":{"read":"project_id.members contains $auth.sub","update":"project_id.members contains $auth.sub"},"tests":[{"as":{"sub":"anna"},"record":{"project_id":"temporary","title":"before"},"related":{"project_id":{"members":["anna"]}},"changes":{"title":"after"},"expect":{"update":true}}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	failures, err := Run(context.Background(), orders, false, project, orders)
+	if err != nil || len(failures) != 0 {
+		t.Fatalf("failures: %+v, error: %v", failures, err)
+	}
+}
+
 func TestRunReportsMismatch(t *testing.T) {
 	entity, err := registry.Parse([]byte(`{"name":"items","schema":{"type":"object","properties":{"owner":{"type":"string"}}},"rules":{"read":"owner = $auth.sub"},"tests":[{"name":"broken","as":{"sub":"alice"},"record":{"owner":"bob"},"expect":{"read":true}}]}`))
 	if err != nil {

@@ -13,6 +13,19 @@ import (
 const pageDataLimit = 8 << 20
 
 func (d *DB) Find(ctx context.Context, q store.FindQuery) (page store.Page, err error) {
+	tx, err := d.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return page, mapError(err)
+	}
+	page, err = findIn(ctx, tx, q)
+	if err != nil {
+		_ = tx.Rollback()
+		return page, err
+	}
+	return page, mapError(tx.Commit())
+}
+
+func findIn(ctx context.Context, tx querier, q store.FindQuery) (page store.Page, err error) {
 	if err = validateSchema(q.Schema); err != nil {
 		return page, err
 	}
@@ -31,12 +44,6 @@ func (d *DB) Find(ctx context.Context, q store.FindQuery) (page store.Page, err 
 	if err != nil {
 		return page, err
 	}
-	// Count and page use the same read snapshot.
-	tx, err := d.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return page, mapError(err)
-	}
-	defer func() { _ = tx.Rollback() }()
 	if _, err = getEntity(ctx, tx, q.Schema.Name); err != nil {
 		return page, err
 	}
@@ -106,7 +113,7 @@ func (d *DB) Find(ctx context.Context, q store.FindQuery) (page store.Page, err 
 	if err = rows.Close(); err != nil {
 		return page, mapError(err)
 	}
-	return page, mapError(tx.Commit())
+	return page, nil
 }
 
 // FindInvalid reads a bounded page in ID order using the read pool.

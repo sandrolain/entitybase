@@ -9,20 +9,23 @@ import (
 )
 
 const (
-	RuleField  = "field"
-	RuleOld    = "old"
-	RuleAuth   = "auth"
-	RuleString = "string"
-	RuleNumber = "number"
-	RuleBool   = "bool"
-	RuleNull   = "null"
+	RuleRelated = "related"
+	RuleField   = "field"
+	RuleOld     = "old"
+	RuleAuth    = "auth"
+	RuleString  = "string"
+	RuleNumber  = "number"
+	RuleBool    = "bool"
+	RuleNull    = "null"
 )
 
 // Operand is one side of a rule condition. Value is set for literal operands.
 type Operand struct {
-	Kind  string
-	Name  string
-	Value any
+	Kind     string
+	Name     string
+	Relation string // Source field for RuleRelated.
+	Value    any
+	Position int // Byte offset of the operand.
 }
 
 // Rule is either a condition or a logical group.
@@ -51,10 +54,10 @@ func (r *Rule) Walk(visit func(Operand)) {
 		}
 		return
 	}
-	if r.Left.Kind == RuleField || r.Left.Kind == RuleOld || r.Left.Kind == RuleAuth {
+	if isReference(r.Left) || r.Left.Kind == RuleAuth {
 		visit(r.Left)
 	}
-	if r.Right.Kind == RuleField || r.Right.Kind == RuleOld || r.Right.Kind == RuleAuth {
+	if isReference(r.Right) || r.Right.Kind == RuleAuth {
 		visit(r.Right)
 	}
 }
@@ -312,6 +315,12 @@ func (p *ruleParser) parseCondition() (*Rule, error) {
 	if err != nil {
 		return nil, err
 	}
+	if left.Kind == RuleRelated && right.Kind == RuleOld {
+		return nil, ruleError(left.Position, "related fields cannot be compared with $old")
+	}
+	if right.Kind == RuleRelated && left.Kind == RuleOld {
+		return nil, ruleError(right.Position, "related fields cannot be compared with $old")
+	}
 	if op == "contains" {
 		if !containsLeft(left) {
 			return nil, ruleError(p.current.pos, "contains requires a field or $auth.roles on the left")
@@ -331,7 +340,9 @@ func (p *ruleParser) parseCondition() (*Rule, error) {
 	return &Rule{Left: left, Op: op, Right: right}, nil
 }
 
-func isReference(o Operand) bool { return o.Kind == RuleField || o.Kind == RuleOld }
+func isReference(o Operand) bool {
+	return o.Kind == RuleField || o.Kind == RuleOld || o.Kind == RuleRelated
+}
 
 // isIdentityCheck matches rules naming a caller, such as a service account:
 // $auth.sub or $auth.tenant compared for (in)equality with a string literal.
@@ -346,7 +357,7 @@ func isIdentityCheck(left Operand, op string, right Operand) bool {
 }
 
 func containsLeft(o Operand) bool {
-	return o.Kind == RuleField || o.Kind == RuleAuth && o.Name == "roles"
+	return o.Kind == RuleField || o.Kind == RuleRelated || o.Kind == RuleAuth && o.Name == "roles"
 }
 
 func containsRight(o Operand) bool {
@@ -388,6 +399,12 @@ func (p *ruleParser) parseOperand() (Operand, error) {
 				return Operand{}, ruleError(t.pos, "unknown auth reference")
 			}
 			return Operand{Kind: RuleAuth, Name: name}, nil
+		}
+		if relation, name, dotted := strings.Cut(text, "."); dotted {
+			if !validFieldName(relation) || !validFieldName(name) {
+				return Operand{}, ruleError(t.pos, "expected a single relation.field path")
+			}
+			return Operand{Kind: RuleRelated, Relation: relation, Name: name, Position: t.pos}, nil
 		}
 		if !validFieldName(text) {
 			return Operand{}, ruleError(t.pos, "invalid field name")

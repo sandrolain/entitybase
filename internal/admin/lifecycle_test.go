@@ -292,6 +292,30 @@ func TestRuleTestsRejectPublishApplyAndValidate(t *testing.T) {
 	expect(t, request(d, "GET", "/api/v1/entities/guarded", "", js, ""), 404)
 }
 
+func TestApplyRuleTestsCanUseRelatedRecords(t *testing.T) {
+	a, _ := handlers(t)
+	const js = "application/json"
+	projects := `{"name":"projects","schema":{"type":"object","properties":{"members":{"type":"array","items":{"type":"string"}}}}}`
+	orders := `{"name":"orders","schema":{"type":"object","properties":{"project_id":{"type":"string"}}},"relations":{"project_id":{"entity":"projects","kind":"one"}},"rules":{"read":"project_id.members contains $auth.sub"},"tests":[{"as":{"sub":"anna","tenant":"one"},"record":{"project_id":"p1"},"related":{"project_id":{"members":["anna"]}},"expect":{"read":true}},{"as":{"sub":"bob","tenant":"two"},"record":{"project_id":"p1"},"related":{"project_id":{"members":["anna"]}},"expect":{"read":false}}]}`
+	expect(t, request(a, "POST", "/_admin/v1/apply", "["+projects+","+orders+"]", js, ""), 200)
+}
+
+func TestValidateUsesPublishedRelatedDefinitionsAndFindsMissingReferences(t *testing.T) {
+	a, d := handlers(t)
+	const js = "application/json"
+	projects := `{"name":"projects","schema":{"type":"object","properties":{"members":{"type":"array","items":{"type":"string"}}}}}`
+	expect(t, request(a, "POST", "/_admin/v1/entities", projects, js, ""), 201)
+	base := `{"name":"orders","schema":{"type":"object","properties":{"project_id":{"type":"string"},"title":{"type":"string"}}}}`
+	expect(t, request(a, "POST", "/_admin/v1/entities", base, js, ""), 201)
+	expect(t, request(d, "POST", "/api/v1/entities/orders", `{"project_id":"missing","title":"before"}`, js, ""), 201)
+	definition := `{"name":"orders","schema":{"type":"object","properties":{"project_id":{"type":"string"},"title":{"type":"string"}}},"relations":{"project_id":{"entity":"projects","kind":"one"}},"rules":{"read":"project_id.members contains $auth.sub"},"tests":[{"as":{"sub":"anna"},"record":{"project_id":"p1","title":"before"},"related":{"project_id":{"members":["anna"]}},"expect":{"read":true}}]}`
+	w := request(a, "POST", "/_admin/v1/entities/orders/validate", definition, js, "")
+	expect(t, w, 200)
+	if !strings.Contains(w.Body.String(), `"count":1`) || !strings.Contains(w.Body.String(), "referenced record does not exist") {
+		t.Fatalf("missing reference was not reported: %s", w.Body.String())
+	}
+}
+
 func TestUniqueConstraintsPublishAndWrite(t *testing.T) {
 	a, d := handlers(t)
 	const js = "application/json"

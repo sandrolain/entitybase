@@ -306,3 +306,30 @@ func mapError(err error) error {
 	}
 	return err
 }
+
+type readSnapshot struct{ tx *sql.Tx }
+
+func (d *DB) ReadSnapshot(ctx context.Context, fn func(store.ReadSnapshot) error) error {
+	tx, err := d.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return mapError(err)
+	}
+	view := readSnapshot{tx: tx}
+	if err := fn(view); err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	return mapError(tx.Commit())
+}
+func (v readSnapshot) GetEntity(ctx context.Context, name string) (store.EntityVersion, error) {
+	return getEntity(ctx, v.tx, name)
+}
+func (v readSnapshot) GetVisibleRecord(ctx context.Context, schema store.EntitySchema, id string, access *store.Access) (store.Record, error) {
+	return getVisibleRecord(ctx, v.tx, schema, id, access)
+}
+func (v readSnapshot) GetVisibleRecords(ctx context.Context, schema store.EntitySchema, ids []string, access *store.Access) (map[string]store.Record, error) {
+	return visibleRecords(ctx, v.tx, schema, ids, access)
+}
+func (v readSnapshot) Find(ctx context.Context, q store.FindQuery) (store.Page, error) {
+	return findIn(ctx, v.tx, q)
+}

@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -53,7 +54,7 @@ func validateSchema(s store.EntitySchema) error {
 			if !fields[n] {
 				return fmt.Errorf("unknown index field %q", n)
 			}
-			if kinds[n] == "array" {
+			if kinds[n] == "array" && s.Relations[n].Kind != "many" {
 				return fmt.Errorf("index field %q must be scalar", n)
 			}
 			if seen[n] {
@@ -101,6 +102,9 @@ func (d *DB) GetEntity(ctx context.Context, name string) (store.EntityVersion, e
 }
 func (t *transaction) GetEntity(ctx context.Context, name string) (store.EntityVersion, error) {
 	return getEntity(ctx, t.conn, name)
+}
+func (t *transaction) GetEntityVersion(ctx context.Context, name string, version int) (store.EntityVersion, error) {
+	return scanEntity(t.conn.QueryRowContext(ctx, entitySelect+" WHERE e.name=? AND v.version=?", name, version))
 }
 func (d *DB) GetEntityVersion(ctx context.Context, name string, version int) (store.EntityVersion, error) {
 	return scanEntity(d.reader.QueryRowContext(ctx, entitySelect+" WHERE e.name=? AND v.version=?", name, version))
@@ -252,6 +256,104 @@ func (t *transaction) SyncIndexes(ctx context.Context, s store.EntitySchema) err
 	for _, sql := range desired {
 		if _, err = t.conn.ExecContext(ctx, sql); err != nil {
 			return mapError(err)
+		}
+	}
+	return nil
+}
+
+// ValidateEntityChanges checks the resulting entity set while the publication write
+// transaction is held, so another process cannot invalidate the check before commit.
+func (t *transaction) ValidateEntityChanges(ctx context.Context, changed []store.EntitySchema) error {
+	versions, err := t.ListEntities(ctx)
+	if err != nil {
+		return err
+	}
+	byName := make(map[string]store.EntityVersion, len(versions))
+	for _, v := range versions {
+		byName[v.Name] = v
+	}
+	changedByName := make(map[string]store.EntitySchema, len(changed))
+	for _, s := range changed {
+		changedByName[s.Name] = s
+	}
+	for name, s := range changedByName {
+		v, ok := byName[name]
+		if !ok {
+			continue
+		}
+		if v.Version > 1 {
+			previous, err := t.GetEntityVersion(ctx, name, v.Version-1)
+			if err != nil {
+				return err
+			}
+			var old struct {
+				Relations map[string]store.Relation `json:"relations"`
+			}
+			if err := json.Unmarshal(previous.Definition, &old); err != nil {
+				return err
+			}
+			for field, rel := range old.Relations {
+				found := false
+				for _, f := range s.Fields {
+					if f.Name == field && ((f.Kind == "string" && rel.Kind == "one") || (f.Kind == "array" && rel.Kind == "many")) {
+						found = true
+						break
+					}
+				}
+				if !found {
+					return fmt.Errorf("entity %s field %s is used by relation %s.%s", name, field, name, field)
+				}
+			}
+		}
+		if v.Status != "active" {
+			for _, source := range versions {
+				var def struct {
+					Relations map[string]store.Relation `json:"relations"`
+				}
+				if json.Unmarshal(source.Definition, &def) == nil {
+					for _, rel := range def.Relations {
+						if rel.Entity == name {
+							return store.ErrReferenced
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, source := range versions {
+		var def struct {
+			Relations map[string]store.Relation `json:"relations"`
+		}
+		if err := json.Unmarshal(source.Definition, &def); err != nil {
+			return err
+		}
+		for field, rel := range def.Relations {
+			target, ok := byName[rel.Entity]
+			if !ok || target.Status != "active" {
+				return fmt.Errorf("relation %s.%s references missing or disabled entity %s", source.Name, field, rel.Entity)
+			}
+			if candidate, changedSource := changedByName[source.Name]; changedSource {
+				found := false
+				for _, f := range candidate.Fields {
+					if f.Name == field && ((f.Kind == "string" && rel.Kind == "one") || (f.Kind == "array" && rel.Kind == "many")) {
+						found = true
+						break
+					}
+				}
+				if !found {
+					return fmt.Errorf("entity %s field %s is used by relation %s.%s", source.Name, field, source.Name, field)
+				}
+			}
+		}
+	}
+	// Check relation definitions in the resulting changed sources as well. This permits
+	// mutually referencing entities created by one apply, while rejecting missing targets.
+	for _, source := range changed {
+		for field, rel := range source.Relations {
+			target, ok := byName[rel.Entity]
+			if !ok || target.Status != "active" {
+				return fmt.Errorf("relation %s.%s references missing or disabled entity %s", source.Name, field, rel.Entity)
+			}
 		}
 	}
 	return nil

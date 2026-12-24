@@ -12,6 +12,14 @@ func TestParseRule(t *testing.T) {
 		in   string
 		ok   bool
 	}{
+		{"related field", `order_id.owner_id = $auth.sub`, true},
+		{"related contains", `project_id.members contains $auth.sub`, true},
+		{"related right", `name = order_id.owner_id`, true},
+		{"two hops", `order_id.project.owner_id = $auth.sub`, false},
+		{"old hop", `$old.order_id.owner_id = $auth.sub`, false},
+		{"old and hop comparison", `$old.owner = order_id.owner_id`, false},
+		{"old and hop group", `$old.owner = owner && order_id.owner_id = owner`, true},
+		{"empty path segment", `order_id..owner_id = $auth.sub`, false},
 		{"field string", `name = "Ada"`, true},
 		{"old value", `$old.status != "closed"`, true},
 		{"auth subject", `owner = $auth.sub`, true},
@@ -120,4 +128,23 @@ func FuzzParseRule(f *testing.F) {
 		}
 		_, _ = ParseRule(input)
 	})
+}
+
+func TestRelatedRuleOperand(t *testing.T) {
+	rule, err := ParseRule(`$auth.sub = order_id.owner_id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var related Operand
+	rule.Walk(func(ref Operand) {
+		if ref.Kind == RuleRelated {
+			related = ref
+		}
+	})
+	if related.Relation != "order_id" || related.Name != "owner_id" || related.Position != 12 {
+		t.Fatalf("related operand: %+v", related)
+	}
+	if _, err := ParseFilter([]byte(`{"field":"order_id.owner_id","op":"eq","value":"alice"}`)); err == nil {
+		t.Fatal("filter accepted a related field")
+	}
 }

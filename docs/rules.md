@@ -9,7 +9,7 @@ regola     = and { "||" and }
 and        = termine { "&&" termine }
 termine    = "(" regola ")" | confronto
 confronto  = operando ( "=" | "!=" | "<" | "<=" | ">" | ">=" | "contains" ) operando
-operando   = campo | "$old." campo | "$auth.sub" | "$auth.tenant" | "$auth.roles"
+operando   = campo | campo "." campo | "$old." campo | "$auth.sub" | "$auth.tenant" | "$auth.roles"
            | stringa | numero | true | false | null
 ```
 
@@ -53,6 +53,13 @@ I test vengono eseguiti a ogni pubblicazione; se uno fallisce, la definizione è
     "as": { "sub": "luca" },
     "record": { "owner": "anna" },
     "expect": { "read": false, "delete": false }
+  },
+  {
+    "name": "membro del progetto collegato",
+    "as": { "sub": "anna", "tenant": "t1" },
+    "record": { "project_id": "p1" },
+    "related": { "project_id": { "members": ["anna"] } },
+    "expect": { "read": true }
   }
 ]
 ```
@@ -61,3 +68,34 @@ I test vengono eseguiti a ogni pubblicazione; se uno fallisce, la definizione è
 - `record`: per `create` è ciò che invierebbe il client, per le altre operazioni il record esistente.
 - `changes`: la modifica applicata nel test di `update`.
 - `record_tenant`: il tenant del record, se diverso da quello di `as`.
+- `related`: record collegati usati dalle regole a un salto. Le chiavi devono
+  essere relazioni `one`; ogni record di prova eredita il tenant di `record`.
+  Sono validati solo i campi della destinazione letti dalle regole. Se manca
+  una voce `related`, il riferimento non viene risolto e il confronto è falso.
+
+## Campi collegati
+
+Una regola può leggere un campo del record collegato con `relazione.campo`,
+per esempio `order_id.owner_id = $auth.sub` o
+`project_id.members contains $auth.sub`. La relazione deve avere `kind: "one"`.
+Ogni operando può fare un solo salto. I percorsi collegati sono riservati alle
+regole. `$old` accede ai campi locali e si usa in confronti separati dai salti.
+Nei test, i record collegati si descrivono in `related` usando il nome della
+relazione come chiave, per esempio `{"project_id":{"members":["anna"]}}`.
+Sono temporanei: non restano nel database e non avanzano la sequenza delle
+modifiche.
+
+Il record collegato deve avere l'ID indicato e appartenere allo stesso tenant
+del record valutato. Se il riferimento è assente, ha un tipo errato o non trova
+un record nello stesso tenant, il confronto è falso anche con `!=` o
+`= null`. Quando il record collegato esiste, i suoi valori seguono le stesse
+regole di confronto JSON dei campi locali. La lettura del campo nella regola
+non richiede che il chiamante possa leggere il record collegato.
+
+In pubblicazione il campo collegato deve esistere e avere un tipo compatibile
+con il confronto. Finché una regola usa quel campo, il campo deve conservare il
+suo tipo, incluso quello degli elementi di un array. Un unico `apply` può
+pubblicare insieme le entità coinvolte o rimuovere una dipendenza nello stesso
+blocco in cui modifica il campo. Le versioni successive compatibili della
+destinazione sono usate automaticamente. Nei test incorporati nella definizione
+le altre entità partono senza record.

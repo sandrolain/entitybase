@@ -15,6 +15,7 @@ import (
 )
 
 func entityTests(t *testing.T, f Factory) {
+	t.Run("delete relations", func(t *testing.T) { deleteRelationTests(t, f) })
 	t.Run("pagination regressions", func(t *testing.T) { paginationRegressions(t, f) })
 	t.Run("compound and unique indexes", func(t *testing.T) { uniqueIndexTests(t, f) })
 	t.Helper()
@@ -64,8 +65,8 @@ func entityTests(t *testing.T, f Factory) {
 			must(e)
 			check(string(r.Data), data[0])
 			check(errors.Is(w.UpdateRecord(ctx, schema.Name, r, 2), store.ErrConflict), true)
-			check(errors.Is(w.DeleteRecord(ctx, schema.Name, "0", 2), store.ErrConflict), true)
-			check(errors.Is(w.DeleteRecord(ctx, schema.Name, "missing", 0), store.ErrNotFound), true)
+			check(errors.Is(w.DeleteRecord(ctx, schema, "0", 2), store.ErrConflict), true)
+			check(errors.Is(w.DeleteRecord(ctx, schema, "missing", 0), store.ErrNotFound), true)
 			must(w.SetRecordInvalid(ctx, schema.Name, "0", 2))
 			r, e = w.GetRecord(ctx, schema.Name, "0")
 			must(e)
@@ -175,7 +176,7 @@ func entityTests(t *testing.T, f Factory) {
 			must(e)
 			check(v, 2)
 			must(w.SetEntityStatus(ctx, schema.Name, "disabled"))
-			return w.DeleteRecord(ctx, schema.Name, "0", 0)
+			return w.DeleteRecord(ctx, schema, "0", 0)
 		})
 		_, e = s.GetRecord(ctx, schema.Name, "0")
 		check(errors.Is(e, store.ErrNotFound), true)

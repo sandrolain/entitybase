@@ -15,7 +15,8 @@ type Identity struct {
 }
 
 // Decide returns the record restriction and whether the operation is available.
-// Record level predicates are evaluated by store.Match using the returned access.
+// The store evaluates the rule, including related operands, against the record
+// visible to the operation.
 func Decide(entity *registry.Entity, operation string, identity Identity, tenantRequired, disabled bool) (*store.Access, bool) {
 	if disabled {
 		return nil, true

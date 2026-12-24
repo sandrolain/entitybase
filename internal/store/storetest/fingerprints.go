@@ -65,8 +65,8 @@ func fingerprintTests(t *testing.T, f Factory) {
 	}))
 	must(s.WithTx(ctx, func(tx store.Tx) error {
 		check(tx, "items", fingerprint, nil)
-		must(tx.DeleteRecord(ctx, "items", record.ID, 1))
-		must(tx.DeleteRecord(ctx, "others", record.ID, 1))
+		must(tx.DeleteRecord(ctx, store.EntitySchema{Name: "items"}, record.ID, 1))
+		must(tx.DeleteRecord(ctx, store.EntitySchema{Name: "others"}, record.ID, 1))
 		check(tx, "items", fingerprint, store.ErrGone)
 		check(tx, "items", other, store.ErrConflict)
 		check(tx, "others", fingerprint, store.ErrConflict)

@@ -3,6 +3,8 @@ package catalog
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -39,9 +41,15 @@ func Compile(v store.EntityVersion) (Entry, error) {
 	return Entry{e, v, Schema(e)}, nil
 }
 func Schema(e *registry.Entity) store.EntitySchema {
-	s := store.EntitySchema{Name: e.Name, Unique: cloneConstraints(e.Unique)}
+	s := store.EntitySchema{Name: e.Name, Unique: cloneConstraints(e.Unique), Relations: map[string]store.Relation{}}
+	for field, relation := range e.Relations {
+		s.Relations[field] = store.Relation{Entity: relation.Entity, Kind: relation.Kind, OnDelete: relation.OnDelete}
+	}
 	for _, index := range e.Indexes {
 		s.Indexes = append(s.Indexes, append([]string(nil), index.Fields...))
+	}
+	for field := range e.Relations {
+		s.Indexes = append(s.Indexes, []string{field})
 	}
 	var root struct{ Properties map[string]json.RawMessage }
 	_ = json.Unmarshal(e.Schema, &root)
@@ -72,21 +80,46 @@ func (c *Catalog) Schema(e *registry.Entity) store.EntitySchema {
 	return s
 }
 
+func (c *Catalog) load(ctx context.Context, tx store.Tx, cached snapshot, prepared ...*registry.Entity) (snapshot, error) {
+	versions, err := tx.ListEntities(ctx)
+	if err != nil {
+		return nil, err
+	}
+	next := make(snapshot, len(versions))
+	for _, v := range versions {
+		entry, ok := cached[v.Name]
+		if !ok || entry.Version.Hash != v.Hash {
+			entry = Entry{}
+			for _, e := range prepared {
+				if e.Name == v.Name && e.Hash() == v.Hash {
+					entry = Entry{Entity: e, Schema: Schema(e)}
+					break
+				}
+			}
+			if entry.Entity == nil {
+				entry, err = Compile(v)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+		entry.Schema.TenantScoped = c.tenantScoped
+		entry.Version = v
+		next[v.Name] = entry
+	}
+	return next, nil
+}
+
 func (c *Catalog) reload(ctx context.Context) error {
 	var next snapshot
 	if err := c.Store.WithTx(ctx, func(tx store.Tx) error {
-		versions, err := tx.ListEntities(ctx)
+		var err error
+		next, err = c.load(ctx, tx, nil)
 		if err != nil {
 			return err
 		}
-		next = make(snapshot, len(versions))
-		for _, v := range versions {
-			e, err := Compile(v)
-			if err != nil {
-				return err
-			}
-			e.Schema.TenantScoped = c.tenantScoped
-			next[v.Name] = e
+		if err := validateRuleTargets(nil, next); err != nil {
+			return err
 		}
 		return syncIndexes(ctx, tx, next)
 	}); err != nil {
@@ -110,45 +143,72 @@ func (c *Catalog) Read() func() { c.mu.RLock(); return c.mu.RUnlock }
 func (c *Catalog) Publish(ctx context.Context, names []string, fn func(store.Tx) error, prepared ...*registry.Entity) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	next := make(snapshot, len(*c.current.Load())+len(names))
-	for name, entry := range *c.current.Load() {
-		next[name] = entry
-	}
+	var next snapshot
 	if err := c.Store.WithTx(ctx, func(tx store.Tx) error {
+		previous, err := c.load(ctx, tx, *c.current.Load())
+		if err != nil {
+			return err
+		}
 		if err := fn(tx); err != nil {
 			return err
 		}
+		next, err = c.load(ctx, tx, previous, prepared...)
+		if err != nil {
+			return err
+		}
+		if err := validateRuleTargets(previous, next); err != nil {
+			return err
+		}
+		changed := make([]store.EntitySchema, 0, len(names))
 		for _, name := range names {
-			v, err := tx.GetEntity(ctx, name)
-			if err != nil {
-				return err
-			}
 			entry, ok := next[name]
-			if !ok || entry.Version.Hash != v.Hash {
-				ok = false
-				for _, e := range prepared {
-					if e.Name == name && e.Hash() == v.Hash {
-						entry = Entry{Entity: e, Schema: Schema(e)}
-						ok = true
-						break
-					}
-				}
-				if !ok {
-					entry, err = Compile(v)
-					if err != nil {
-						return err
-					}
-				}
+			if !ok {
+				return store.ErrNotFound
 			}
-			entry.Schema.TenantScoped = c.tenantScoped
-			entry.Version = v
-			next[name] = entry
+			changed = append(changed, entry.Schema)
+		}
+		if err := tx.ValidateEntityChanges(ctx, changed); err != nil {
+			return err
 		}
 		return syncIndexes(ctx, tx, next)
 	}); err != nil {
 		return err
 	}
 	c.current.Store(&next)
+	return nil
+}
+
+// ErrRuleTarget identifies a publication rejected by a cross-entity rule.
+var ErrRuleTarget = errors.New("invalid related rule field")
+
+func validateRuleTargets(previous, next snapshot) error {
+	resolve := func(name string) *registry.Entity {
+		return next[name].Entity
+	}
+	for name, source := range next {
+		if err := source.Entity.ValidateRuleTargets(resolve); err != nil {
+			return fmt.Errorf("%w: %w", ErrRuleTarget, err)
+		}
+		priorSource, ok := previous[name]
+		if !ok {
+			continue
+		}
+		priorTargets := priorSource.Entity.RuleTargets()
+		for target := range source.Entity.RuleTargets() {
+			if _, retained := priorTargets[target]; !retained {
+				continue
+			}
+			priorEntry := previous[target.Entity]
+			if priorEntry.Version.Version == next[target.Entity].Version.Version || priorEntry.Entity == nil {
+				continue
+			}
+			before, ok := priorEntry.Entity.Field(target.Field)
+			after, _ := next[target.Entity].Entity.Field(target.Field)
+			if ok && (before.Kind != after.Kind || before.ItemsKind != after.ItemsKind) {
+				return fmt.Errorf("%w: %s.%s changes type while used by %s", ErrRuleTarget, target.Entity, target.Field, name)
+			}
+		}
+	}
 	return nil
 }
 

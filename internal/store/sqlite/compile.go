@@ -298,11 +298,19 @@ func compileRule(s store.EntitySchema, access *store.Access, rule *query.Rule, o
 		}
 		return "0", nil, nil
 	}
-	left, err := ruleOperand(s, access, rule.Left, old)
+	var outer string
+	if rule.Left.Kind == query.RuleRelated || rule.Right.Kind == query.RuleRelated {
+		var err error
+		outer, err = table(s.Name)
+		if err != nil {
+			return "", nil, err
+		}
+	}
+	left, leftRelation, err := scopedRuleOperand(s, access, rule.Left, old, outer, "related_left")
 	if err != nil {
 		return "", nil, err
 	}
-	right, err := ruleOperand(s, access, rule.Right, old)
+	right, rightRelation, err := scopedRuleOperand(s, access, rule.Right, old, outer, "related_right")
 	if err != nil {
 		return "", nil, err
 	}
@@ -317,6 +325,15 @@ func compileRule(s store.EntitySchema, access *store.Access, rule *query.Rule, o
 	// booleans with numbers, or strings with their numeric representations.
 	legacy := "(SELECT " + predicate + " FROM (SELECT " + left.expr + " AS lhs, " + right.expr + " AS rhs))"
 	args := append(left.args, right.args...)
+	for _, relation := range []ruleRelation{rightRelation, leftRelation} {
+		if relation.from != "" {
+			legacy = "EXISTS (SELECT 1 FROM " + relation.from + " WHERE " + relation.link + " AND " + legacy + ")"
+			args = append([]any{relation.path, relation.path}, args...)
+		}
+	}
+	if leftRelation.from != "" || rightRelation.from != "" {
+		return legacy, args, nil
+	}
 	return indexedRule(s, rule, left, right, legacy, args)
 }
 
@@ -388,6 +405,41 @@ type ruleValue struct {
 	expr   string
 	args   []any
 	absent bool
+}
+
+type ruleRelation struct {
+	from string
+	link string
+	path string
+}
+
+func scopedRuleOperand(s store.EntitySchema, access *store.Access, operand query.Operand, old []byte, outer, alias string) (ruleValue, ruleRelation, error) {
+	if operand.Kind != query.RuleRelated {
+		value, err := ruleOperand(s, access, operand, old)
+		if err == nil && outer != "" && (operand.Kind == query.RuleField || operand.Kind == query.RuleOld && old == nil) {
+			value.expr = "(" + outer + ".data -> ?)"
+		}
+		return value, ruleRelation{}, err
+	}
+	relation := s.Relations[operand.Relation]
+	if relation.Kind != "one" {
+		return ruleValue{}, ruleRelation{}, fmt.Errorf("unknown to-one relation %q", operand.Relation)
+	}
+	target, err := table(relation.Entity)
+	if err != nil {
+		return ruleValue{}, ruleRelation{}, err
+	}
+	// The target field uses the same JSON comparison as a local field. Its
+	// declared type is checked on publication, never pinned to a schema version.
+	value := ruleValue{expr: "(" + alias + ".data -> ?)", args: []any{"$." + operand.Name}}
+	join := ruleRelation{
+		from: target + " AS " + alias,
+		link: "json_type(" + outer + ".data, ?) = 'text' AND " +
+			alias + ".id = json_extract(" + outer + ".data, ?) AND " +
+			alias + ".tenant_id IS " + outer + ".tenant_id",
+		path: "$." + operand.Relation,
+	}
+	return value, join, nil
 }
 
 func ruleOperand(s store.EntitySchema, access *store.Access, operand query.Operand, old []byte) (ruleValue, error) {

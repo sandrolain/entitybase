@@ -44,8 +44,11 @@ type EntitySchema struct {
 	Fields       []Field
 	Indexes      [][]string
 	Unique       [][]string
+	Relations    map[string]Relation
 	TenantScoped bool
 }
+
+type Relation struct{ Entity, Kind, OnDelete string }
 
 // EntityVersion contains a published definition and the current entity status.
 type EntityVersion struct {
@@ -75,6 +78,7 @@ type Tombstone struct {
 }
 
 // Access restricts records by tenant and a rule evaluated against the caller.
+// Related operands use the source schema relations and match within the record tenant.
 // A nil Rule imposes no rule condition.
 type Access struct {
 	Rule            *query.Rule
@@ -99,11 +103,13 @@ type Page struct {
 	Total      *int
 }
 type Store interface {
+	ReadSnapshot(context.Context, func(ReadSnapshot) error) error
 	ListEntities(context.Context) ([]EntityVersion, error)
 	GetEntity(context.Context, string) (EntityVersion, error)
 	GetEntityVersion(context.Context, string, int) (EntityVersion, error)
 	GetRecord(context.Context, string, string) (Record, error)
 	GetVisibleRecord(context.Context, EntitySchema, string, *Access) (Record, error)
+	GetVisibleRecords(context.Context, EntitySchema, []string, *Access) (map[string]Record, error)
 	Find(context.Context, FindQuery) (Page, error)
 	FindInvalid(context.Context, string, int, string) (Page, error)
 	// ScanRecords visits a consistent read-only snapshot.
@@ -114,13 +120,23 @@ type Store interface {
 	ListAudit(context.Context, int) ([]AuditEntry, error)
 	AppendAudit(context.Context, AuditEntry) error
 }
+
+// ReadSnapshot provides a consistent, read-only view for a group of reads.
+type ReadSnapshot interface {
+	GetEntity(context.Context, string) (EntityVersion, error)
+	GetVisibleRecord(context.Context, EntitySchema, string, *Access) (Record, error)
+	GetVisibleRecords(context.Context, EntitySchema, []string, *Access) (map[string]Record, error)
+	Find(context.Context, FindQuery) (Page, error)
+}
 type Tx interface {
 	ListEntities(context.Context) ([]EntityVersion, error)
 	SyncIndexes(context.Context, EntitySchema) error
+	ValidateEntityChanges(context.Context, []EntitySchema) error
 	FindUniqueDuplicates(context.Context, EntitySchema, int) ([]DuplicateGroup, error)
 	PublishEntity(context.Context, EntitySchema, []byte, string, string) (int, error)
 	SetEntityStatus(context.Context, string, string) error
 	GetEntity(context.Context, string) (EntityVersion, error)
+	GetEntityVersion(context.Context, string, int) (EntityVersion, error)
 	InsertRecord(context.Context, string, Record) error
 	// CheckCreate returns an existing matching record, ErrGone for a deleted matching
 	// record, ErrConflict for an occupied ID, or ErrNotFound for an unused ID.
@@ -130,11 +146,18 @@ type Tx interface {
 	MatchProposed(ctx context.Context, schema EntitySchema, tenant string, data []byte, access *Access, old []byte) (bool, error)
 	// Match reports whether an existing record satisfies access. Old references use the supplied JSON when non-nil.
 	Match(context.Context, EntitySchema, string, *Access, []byte) (bool, error)
+	// MatchReference checks existence, optional exact tenant equality, and optional read access.
+	// A non-nil pointer to an empty tenant matches records without a tenant.
+	MatchReference(ctx context.Context, schema EntitySchema, id string, tenant *string, access *Access) (bool, error)
 	GetRecord(context.Context, string, string) (Record, error)
 	GetVisibleRecord(context.Context, EntitySchema, string, *Access) (Record, error)
+	GetVisibleRecords(context.Context, EntitySchema, []string, *Access) (map[string]Record, error)
 	// UpdateRecord increments the stored revision and preserves the creation timestamp.
 	UpdateRecord(context.Context, string, Record, int) error
-	DeleteRecord(context.Context, string, string, int) error
+	// DeleteRecord applies incoming relations from the active definitions. It
+	// returns ErrReferenced for an external restrict reference and ErrConflict
+	// for a revision mismatch or a deletion exceeding 10000 records.
+	DeleteRecord(context.Context, EntitySchema, string, int) error
 	// ListTombstones returns deletions for an entity strictly after the supplied sequence, in sequence order.
 	ListTombstones(context.Context, string, int64) ([]Tombstone, error)
 	// ScanRecords visits records in ID order in bounded batches.

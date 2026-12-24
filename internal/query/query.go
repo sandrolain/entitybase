@@ -79,6 +79,9 @@ func parseNode(v any, depth int, count *int) (*Filter, error) {
 	if !ok || !ok2 || !has {
 		return nil, &Error{"condition requires field, op, and value"}
 	}
+	if dot := strings.IndexByte(f, '.'); dot >= 0 {
+		return nil, &Error{"filter field at byte " + strconv.Itoa(dot) + ": related paths are only allowed in rules"}
+	}
 	*count++
 	if *count > 50 {
 		return nil, &Error{"too many filter conditions"}

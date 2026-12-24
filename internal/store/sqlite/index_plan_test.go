@@ -19,8 +19,8 @@ func TestIndexPlans(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	schema := store.EntitySchema{Name: "items", Fields: []store.Field{{Name: "owner", Kind: "string"}, {Name: "score", Kind: "number"}}, Indexes: [][]string{{"owner"}, {"score"}}}
-	raw := []byte(`{"name":"items","schema":{"type":"object","properties":{"owner":{"type":"string"},"score":{"type":"number"}}},"indexes":["owner","score"]}`)
+	schema := store.EntitySchema{Name: "items", Fields: []store.Field{{Name: "owner", Kind: "string"}, {Name: "parent_id", Kind: "string"}, {Name: "score", Kind: "number"}}, Indexes: [][]string{{"owner"}, {"parent_id"}, {"score"}}}
+	raw := []byte(`{"name":"items","schema":{"type":"object","properties":{"owner":{"type":"string"},"parent_id":{"type":"string"},"score":{"type":"number"}}},"indexes":["owner","parent_id","score"]}`)
 	if err := db.WithTx(ctx, func(tx store.Tx) error {
 		if _, err := tx.PublishEntity(ctx, schema, raw, "hash", ""); err != nil {
 			return err
@@ -63,6 +63,7 @@ func TestIndexPlans(t *testing.T) {
 		}{
 			{"filter", &query.Filter{Field: "score", Op: "eq", Value: 12}, nil, nil, "idx_eq_5_items_score"},
 			{"owner", nil, rule, nil, "idx_eq_5_items_owner"},
+			{"inverse relation", &query.Filter{Field: "parent_id", Op: "eq", Value: "12"}, nil, nil, "idx_eq_5_items_parent_id"},
 			{"order", nil, nil, []query.SortKey{{Field: "score"}}, indexName("items", "score")},
 			{"time", nil, nil, nil, "idx_time_items"},
 		} {

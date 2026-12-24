@@ -179,7 +179,12 @@ func register(m *http.ServeMux, c *catalog.Catalog, verifier *auth.Verifier, sin
 					"created_at":     map[string]any{"type": "string", "format": "date-time"},
 					"updated_at":     map[string]any{"type": "string", "format": "date-time"},
 					"data":           ref,
-					"warnings":       map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string"}, "message": map[string]any{"type": "string"}}}},
+					"expand": map[string]any{"type": "object", "description": "Expanded direct relations or inverse paths (entity.relation). Direct paths take precedence when ambiguous.", "additionalProperties": map[string]any{"oneOf": []any{
+						map[string]any{"type": "object", "additionalProperties": true},
+						map[string]any{"type": "array", "items": map[string]any{"type": "object", "additionalProperties": true}},
+						map[string]any{"type": "object", "required": []string{"items", "truncated"}, "properties": map[string]any{"items": map[string]any{"type": "array", "items": map[string]any{"type": "object", "additionalProperties": true}}, "truncated": map[string]any{"type": "boolean"}}},
+					}}},
+					"warnings": map[string]any{"type": "array", "items": map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string"}, "message": map[string]any{"type": "string"}}}},
 				}}
 				isList := route.path == b+"/query" || (route.method == "get" && route.path == b)
 				if route.code != "204" {
@@ -193,12 +198,12 @@ func register(m *http.ServeMux, c *catalog.Catalog, verifier *auth.Verifier, sin
 					response["content"] = map[string]any{"application/json": map[string]any{"schema": responseSchema}}
 				}
 				if isList {
-					props := map[string]any{"filter": map[string]any{"type": "object"}, "sort": map[string]any{"type": "string"}, "fields": map[string]any{"type": "string"}, "limit": map[string]any{"type": "integer"}, "cursor": map[string]any{"type": "string"}, "count": map[string]any{"type": "boolean"}}
+					props := map[string]any{"filter": map[string]any{"type": "object"}, "sort": map[string]any{"type": "string"}, "fields": map[string]any{"type": "string"}, "limit": map[string]any{"type": "integer"}, "cursor": map[string]any{"type": "string"}, "count": map[string]any{"type": "boolean"}, "expand": map[string]any{"type": "array", "description": "Direct paths (relation.nested_relation) or one-level inverse paths (entity.relation). Direct paths take precedence when ambiguous.", "items": map[string]any{"type": "string"}}}
 					if route.method == "post" {
 						op["requestBody"] = map[string]any{"required": true, "content": map[string]any{"application/json": map[string]any{"schema": map[string]any{"type": "object", "properties": props}}}}
 					} else {
 						params := []any{}
-						for _, key := range []string{"filter", "sort", "fields", "limit", "cursor", "count"} {
+						for _, key := range []string{"filter", "sort", "fields", "limit", "cursor", "count", "expand"} {
 							schema := props[key]
 							if key == "filter" {
 								schema = map[string]any{"type": "string"}
