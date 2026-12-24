@@ -280,7 +280,7 @@ Dipende da: fase 4.
 - [x] Comando `entitybase backup` minimo (`VACUUM INTO`) con procedura di ripristino
 - [x] README essenziale: avvio, IdP di sviluppo, definizione di un'entità
 - [x] Esempio "gestione progetti" in `deploy/compose/entities/`, caricato nell'ambiente di prova
-- [ ] CI tramite `task`: test, `-race`, integrazione, `govulncheck`, build dell'immagine (workflow scritto, mai eseguito: serve un push)
+- [x] CI tramite `task`: test, `-race`, integrazione, `govulncheck`, build dell'immagine
 - [x] Prova sul caso "gestione progetti" (vedi sotto) e revisione del formato delle definizioni
   - `projects`: `name`, `owner_id`, `members[]`, `status`; lettura per proprietario e membri, modifica e cancellazione solo del proprietario
   - `tasks`: `project_id` (cascade), `title`, `status`, `assignee_id`, `due_at`; lettura, creazione e modifica per proprietario e membri del progetto, cancellazione solo del proprietario
