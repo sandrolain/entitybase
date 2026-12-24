@@ -390,7 +390,7 @@ func Parse(data []byte) (*Entity, error) {
 			}
 			continue
 		}
-		prop := compiled.Properties[n]
+		prop := compiledProperty(compiled, n)
 		if prop != nil {
 			if err := prop.Validate(v); err != nil {
 				return nil, fmt.Errorf("invalid default for %q: %w", n, err)
@@ -460,6 +460,17 @@ func Parse(data []byte) (*Entity, error) {
 	}
 	sum := sha256.Sum256(canonical)
 	return &Entity{Definition: d, hash: hex.EncodeToString(sum[:]), schema: compiled, fields: fields, rules: rules, public: public}, nil
+}
+
+func compiledProperty(root *jsonschema.Schema, path string) *jsonschema.Schema {
+	current := root
+	for _, part := range strings.Split(path, ".") {
+		if current == nil {
+			return nil
+		}
+		current = current.Properties[part]
+	}
+	return current
 }
 
 // rejectDuplicateKeys walks the token stream so duplicate keys are caught in
@@ -773,15 +784,29 @@ func schemaProperty(root map[string]any, path string) map[string]any {
 	for i, part := range parts {
 		props, _ := current["properties"].(map[string]any)
 		current, _ = props[part].(map[string]any)
-		if current == nil || i < len(parts)-1 && current["type"] != "object" {
+		if current == nil || i < len(parts)-1 && !isObjectSchema(current) {
 			return nil
 		}
 	}
 	return current
 }
 
+func isObjectSchema(property map[string]any) bool {
+	if property["type"] == "object" {
+		return true
+	}
+	if types, ok := property["type"].([]any); ok {
+		for _, typ := range types {
+			if typ == "object" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func addNestedFields(fields map[string]FieldInfo, prefix string, property map[string]any, depth int) error {
-	if depth >= 4 || property["type"] != "object" {
+	if depth >= 4 || !isObjectSchema(property) {
 		return nil
 	}
 	props, _ := property["properties"].(map[string]any)
@@ -804,7 +829,7 @@ func addNestedFields(fields map[string]FieldInfo, prefix string, property map[st
 			itemsKind = scalarKind(items)
 		}
 		fields[path] = FieldInfo{Kind: kind, ItemsKind: itemsKind, ReadOnly: property["readOnly"] == true || child["readOnly"] == true}
-		if child["type"] == "object" {
+		if isObjectSchema(child) {
 			if err := addNestedFields(fields, path, child, depth+1); err != nil {
 				return err
 			}
@@ -925,13 +950,13 @@ func (e *Entity) uniqueNumberViolations(doc map[string]any) []Violation {
 			if f.Kind != "number" && f.Kind != "integer" {
 				continue
 			}
-			value, ok := doc[name]
+			value, ok := getPath(doc, name)
 			if !ok || value == nil {
 				continue
 			}
 			n, ok := new(big.Rat).SetString(fmt.Sprint(value))
 			if ok && new(big.Rat).Abs(n).Cmp(limit) > 0 {
-				out = append(out, Violation{Path: "/" + name, Message: "unique numeric value must have absolute value at most 2^53-1"})
+				out = append(out, Violation{Path: pointerPath(name), Message: "unique numeric value must have absolute value at most 2^53-1"})
 			}
 		}
 	}
@@ -968,34 +993,33 @@ func (e *Entity) PrepareCreate(input map[string]any, subject, tenant string) (ma
 
 // PrepareCreateInput applies defaults and checks which fields the caller can supply.
 func (e *Entity) PrepareCreateInput(input map[string]any, subject, tenant string) (map[string]any, []Violation) {
-	out := map[string]any{}
+	out := cloneObject(input)
 	var violations []Violation
-	for k, v := range input {
-		if f, ok := e.fields[k]; ok && f.ReadOnly {
-			violations = append(violations, Violation{Path: "/" + k, Message: "field is read-only"})
+	for path, field := range e.fields {
+		if !field.ReadOnly || !pathSupplied(input, path) {
 			continue
 		}
-		out[k] = v
+		violations = append(violations, Violation{Path: pointerPath(path), Message: "field is read-only"})
 	}
 	for k, v := range e.Defaults {
 		if value, ok := v.(string); ok && (value == "$auth.sub" || value == "$auth.tenant") {
-			if _, supplied := input[k]; supplied {
+			if _, supplied := getPath(input, k); supplied {
 				if f, ok := e.fields[k]; !ok || !f.ReadOnly {
-					violations = append(violations, Violation{Path: "/" + k, Message: "field is set by authentication"})
+					violations = append(violations, Violation{Path: pointerPath(k), Message: "field is set by authentication"})
 				}
-				delete(out, k)
 			}
+			deletePath(out, k)
 			claim := subject
 			if value == "$auth.tenant" {
 				claim = tenant
 			}
 			if claim != "" {
-				out[k] = claim
+				setPath(out, k, claim)
 			}
 			continue
 		}
-		if _, ok := out[k]; !ok {
-			out[k] = v
+		if _, ok := getPath(out, k); !ok && !blockedPath(out, k) {
+			setPath(out, k, v)
 		}
 	}
 	sort.Slice(violations, func(i, j int) bool { return violations[i].Path < violations[j].Path })
@@ -1003,13 +1027,130 @@ func (e *Entity) PrepareCreateInput(input map[string]any, subject, tenant string
 }
 func (e *Entity) CheckPatch(patch map[string]any) []Violation {
 	var out []Violation
-	for k := range patch {
-		if f, ok := e.fields[k]; ok && f.ReadOnly {
-			out = append(out, Violation{Path: "/" + k, Message: "field is read-only"})
+	for path, field := range e.fields {
+		if !field.ReadOnly || !pathSupplied(patch, path) {
+			continue
 		}
+		out = append(out, Violation{Path: pointerPath(path), Message: "field is read-only"})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	return out
+}
+
+func pointerPath(path string) string {
+	parts := strings.Split(path, ".")
+	for i, part := range parts {
+		parts[i] = strings.ReplaceAll(strings.ReplaceAll(part, "~", "~0"), "/", "~1")
+	}
+	return "/" + strings.Join(parts, "/")
+}
+
+func getPath(object map[string]any, path string) (any, bool) {
+	var current any = object
+	for _, part := range strings.Split(path, ".") {
+		m, ok := current.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		current, ok = m[part]
+		if !ok {
+			return nil, false
+		}
+	}
+	return current, true
+}
+
+func pathSupplied(object map[string]any, path string) bool {
+	parts := strings.Split(path, ".")
+	var current any = object
+	for i, part := range parts {
+		m, ok := current.(map[string]any)
+		if !ok {
+			return false
+		}
+		value, exists := m[part]
+		if !exists {
+			return false
+		}
+		if i == len(parts)-1 {
+			return true
+		}
+		if value == nil {
+			return true
+		}
+		if _, ok := value.(map[string]any); !ok {
+			return true
+		}
+		current = value
+	}
+	return false
+}
+
+func cloneObject(input map[string]any) map[string]any {
+	out := make(map[string]any, len(input))
+	for key, value := range input {
+		out[key] = cloneValue(value)
+	}
+	return out
+}
+
+func cloneValue(value any) any {
+	switch v := value.(type) {
+	case map[string]any:
+		return cloneObject(v)
+	case []any:
+		out := make([]any, len(v))
+		for i := range v {
+			out[i] = cloneValue(v[i])
+		}
+		return out
+	default:
+		return value
+	}
+}
+
+// blockedPath reports whether a parent of path was given a value that is not an
+// object, which a default must not replace.
+func blockedPath(object map[string]any, path string) bool {
+	parts := strings.Split(path, ".")
+	current := object
+	for _, part := range parts[:len(parts)-1] {
+		value, ok := current[part]
+		if !ok {
+			return false
+		}
+		if current, ok = value.(map[string]any); !ok {
+			return true
+		}
+	}
+	return false
+}
+
+func setPath(object map[string]any, path string, value any) {
+	parts := strings.Split(path, ".")
+	current := object
+	for _, part := range parts[:len(parts)-1] {
+		next, ok := current[part].(map[string]any)
+		if !ok {
+			next = map[string]any{}
+			current[part] = next
+		}
+		current = next
+	}
+	current[parts[len(parts)-1]] = cloneValue(value)
+}
+
+func deletePath(object map[string]any, path string) {
+	parts := strings.Split(path, ".")
+	current := object
+	for _, part := range parts[:len(parts)-1] {
+		next, ok := current[part].(map[string]any)
+		if !ok {
+			return
+		}
+		current = next
+	}
+	delete(current, parts[len(parts)-1])
 }
 
 // Operations lists the supported data access operations.

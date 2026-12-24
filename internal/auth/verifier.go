@@ -87,6 +87,19 @@ func (v *Verifier) Reload(ctx context.Context) error {
 	return v.cache.reload(ctx)
 }
 
+// ReloadAll refreshes every configured verifier and reports any failure.
+func ReloadAll(ctx context.Context, verifiers ...*Verifier) error {
+	var errs []error
+	for _, verifier := range verifiers {
+		if verifier != nil {
+			if err := verifier.Reload(ctx); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // Verify verifies a compact JWT and maps its claims to an identity.
 func (v *Verifier) Verify(ctx context.Context, token string) (Identity, error) {
 	if v.cache == nil {

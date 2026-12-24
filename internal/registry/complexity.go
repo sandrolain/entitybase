@@ -20,16 +20,16 @@ func checkSchemaComplexity(raw []byte) error {
 	nodes := map[string]any{}
 	anchors := map[string]string{}
 	refs := 0
-	var visit func(any, string, bool) error
-	visit = func(v any, path string, topProperty bool) error {
+	var visit func(any, string) error
+	visit = func(v any, path string) error {
 		nodes[path] = v
 		if len(nodes) > 4096 {
 			return fmt.Errorf("schema has too many nodes")
 		}
 		switch x := v.(type) {
 		case map[string]any:
-			if _, ok := x["readOnly"]; ok && !topProperty {
-				return fmt.Errorf("readOnly is only supported on direct top-level properties")
+			if _, ok := x["readOnly"]; ok && !isEnforcedProperty(nodes, path) {
+				return fmt.Errorf("readOnly is only supported on properties of objects")
 			}
 			for _, key := range []string{"$anchor", "$dynamicAnchor", "$id"} {
 				if a, ok := x[key].(string); ok {
@@ -52,20 +52,20 @@ func checkSchemaComplexity(raw []byte) error {
 					}
 				}
 				child := path + "/" + escapePointer(k)
-				if err := visit(y, child, path == "/properties"); err != nil {
+				if err := visit(y, child); err != nil {
 					return err
 				}
 			}
 		case []any:
 			for i, y := range x {
-				if err := visit(y, path+"/"+strconv.Itoa(i), false); err != nil {
+				if err := visit(y, path+"/"+strconv.Itoa(i)); err != nil {
 					return err
 				}
 			}
 		}
 		return nil
 	}
-	if err := visit(root, "", false); err != nil {
+	if err := visit(root, ""); err != nil {
 		return err
 	}
 	visiting := map[string]bool{}
@@ -137,4 +137,28 @@ func checkSchemaComplexity(raw []byte) error {
 }
 func escapePointer(s string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(s, "~", "~0"), "/", "~1")
+}
+
+// isEnforcedProperty reports whether the node at path is a field on which
+// readOnly is checked: a property reached only through object properties.
+// Anywhere else the keyword would be silently ignored.
+func isEnforcedProperty(nodes map[string]any, path string) bool {
+	parts := strings.Split(path, "/")[1:]
+	if len(parts) == 0 || len(parts)%2 != 0 || len(parts) > 8 {
+		return false
+	}
+	prefix := ""
+	for i := 0; i < len(parts); i += 2 {
+		if parts[i] != "properties" || !validName.MatchString(parts[i+1]) {
+			return false
+		}
+		prefix += "/" + parts[i] + "/" + parts[i+1]
+		if i+2 < len(parts) {
+			parent, ok := nodes[prefix].(map[string]any)
+			if !ok || !isObjectSchema(parent) {
+				return false
+			}
+		}
+	}
+	return true
 }

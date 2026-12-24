@@ -169,6 +169,46 @@ func TestVerify(t *testing.T) {
 	}
 }
 
+func TestReloadAllRefreshesMultipleAudiences(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "jwks.json")
+	first, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeKeys(t, path, keySet(t, "first", &first.PublicKey))
+	base := testConfig()
+	base.JWKSFile = path
+	rest, err := New(ctx, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mcpConfig := base
+	mcpConfig.Audience = "mcp"
+	mcp, err := New(ctx, mcpConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeKeys(t, path, keySet(t, "second", &second.PublicKey))
+	if err := ReloadAll(ctx, rest, mcp); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	claims := testClaims(now)
+	claims["aud"] = "entitybase"
+	if _, err := rest.Verify(ctx, signed(t, "second", jwa.RS256(), second, claims)); err != nil {
+		t.Fatalf("REST verifier not reloaded: %v", err)
+	}
+	claims["aud"] = "mcp"
+	if _, err := mcp.Verify(ctx, signed(t, "second", jwa.RS256(), second, claims)); err != nil {
+		t.Fatalf("MCP verifier not reloaded: %v", err)
+	}
+}
+
 func TestOtherAlgorithmsAndFileReload(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now()

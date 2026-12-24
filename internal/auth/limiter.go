@@ -75,6 +75,14 @@ func (l *Limiter) allow(key string) (bool, time.Duration) {
 	return r != nil, wait
 }
 
+// AllowSubject charges one request against the configured subject bucket.
+func (l *Limiter) AllowSubject(subject string) (bool, time.Duration) {
+	if l == nil || subject == "" {
+		return true, 0
+	}
+	return l.allow("sub:" + subject)
+}
+
 // available reports whether key still has a token, without consuming it.
 func (l *Limiter) available(key string) (bool, time.Duration) {
 	l.mu.Lock()

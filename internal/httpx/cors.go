@@ -31,7 +31,7 @@ func CORS(next http.Handler, allowedOrigins []string) http.Handler {
 				return
 			}
 			w.Header().Set("Access-Control-Allow-Methods", strings.Join(corsMethods, ", "))
-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, If-Match")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, If-Match, MCP-Protocol-Version, Mcp-Session-Id, Last-Event-ID")
 			w.Header().Set("Access-Control-Max-Age", "600")
 			w.WriteHeader(http.StatusNoContent)
 			return

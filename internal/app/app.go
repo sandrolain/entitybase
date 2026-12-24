@@ -120,19 +120,26 @@ func run(ctx context.Context, c config.Config, version string, ready func(data, 
 	defer func() { err = errors.Join(err, blobs.Close()) }()
 	defer startFileCleanup(ctx, s, blobs)()
 	dataHandler := api.HandlerWithFiles(c.MaxBodySize, verifier, limiter, sink, blobs, c.Files.MaxSize, cat)
+	var tokens *auth.Verifier
 	if c.MCP.Enabled {
-		tokens, err := mcpVerifier(ctx, c)
+		tokens, err = mcpVerifier(ctx, c)
 		if err != nil {
 			return errors.Join(fmt.Errorf("initialize MCP authentication: %w", err), dataListener.Close(), adminListener.Close())
 		}
 		dataHandler = withMCP(dataHandler, c, tokens, limiter, sink, cat, version)
 	}
+	reloadJWKS := func(ctx context.Context) error {
+		if tokens != nil {
+			return auth.ReloadAll(ctx, verifier, tokens)
+		}
+		return verifier.Reload(ctx)
+	}
 	servers := []*http.Server{
 		newServer(telemetry.Instrument(httpx.CORS(httpx.LoopbackHost(dataListener.Addr(), dataHandler), c.CORS.AllowedOrigins), "data")),
-		newServer(telemetry.Instrument(httpx.LoopbackHost(adminListener.Addr(), admin.HandlerWithOptions(s, c.MaxBodySize, verifier, limiter, sink, cat)), "admin")),
+		newServer(telemetry.Instrument(httpx.LoopbackHost(adminListener.Addr(), admin.HandlerWithReload(s, c.MaxBodySize, verifier, limiter, sink, reloadJWKS, cat)), "admin")),
 	}
 	if c.Auth.JWKSFile != "" {
-		defer startReloadOnHUP(ctx, verifier, sink)()
+		defer startReloadOnHUP(ctx, sink, verifier, tokens)()
 	}
 	defer startTombstoneCleanup(ctx, s, c.Sync.TombstoneRetention)()
 	listeners := []net.Listener{dataListener, adminListener}
@@ -232,7 +239,7 @@ func startFileCleanupEvery(ctx context.Context, db *sqlite.DB, blobs *files.Stor
 
 // startReloadOnHUP returns a stop function that cancels and joins the
 // listener even when run exits before its parent context is canceled.
-func startReloadOnHUP(ctx context.Context, verifier *auth.Verifier, sink audit.Sink) func() {
+func startReloadOnHUP(ctx context.Context, sink audit.Sink, verifiers ...*auth.Verifier) func() {
 	ctx, cancel := context.WithCancel(ctx)
 	c := make(chan os.Signal, 1)
 	signal.Notify(c, syscall.SIGHUP)
@@ -240,7 +247,7 @@ func startReloadOnHUP(ctx context.Context, verifier *auth.Verifier, sink audit.S
 	go func() {
 		defer close(done)
 		defer signal.Stop(c)
-		reloadOnHUP(ctx, verifier, sink, c)
+		reloadOnHUP(ctx, sink, c, verifiers...)
 	}()
 	return func() {
 		cancel()
@@ -248,13 +255,13 @@ func startReloadOnHUP(ctx context.Context, verifier *auth.Verifier, sink audit.S
 	}
 }
 
-func reloadOnHUP(ctx context.Context, verifier *auth.Verifier, sink audit.Sink, c <-chan os.Signal) {
+func reloadOnHUP(ctx context.Context, sink audit.Sink, c <-chan os.Signal, verifiers ...*auth.Verifier) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-c:
-			err := verifier.Reload(ctx)
+			err := auth.ReloadAll(ctx, verifiers...)
 			action, status := "jwks_reload_success", 204
 			if err != nil {
 				action, status = "jwks_reload_failure", 503

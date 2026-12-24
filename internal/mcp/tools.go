@@ -6,14 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/google/uuid"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -137,7 +137,8 @@ func path(in arguments, id bool) (string, error) {
 	if !id {
 		return p, nil
 	}
-	if in.ID == "" || in.ID == "." || in.ID == ".." || strings.ContainsAny(in.ID, "/\\") {
+	parsed, err := uuid.Parse(in.ID)
+	if err != nil || parsed.String() != in.ID || in.ID == "" || strings.ContainsAny(in.ID, "/\\") {
 		return "", errors.New("invalid record id")
 	}
 	return p + "/" + url.PathEscape(in.ID), nil
@@ -155,21 +156,50 @@ func (t *tools) send(ctx context.Context, method, target, contentType string, bo
 	if contentType != "" {
 		request.Header.Set("Content-Type", contentType)
 	}
-	response := httptest.NewRecorder()
+	response := newBoundedRecorder(maxResultBytes)
 	t.server.data.ServeHTTP(response, request)
-	result := response.Result()
-	defer func() { _ = result.Body.Close() }()
-	out, err := io.ReadAll(result.Body)
-	if err != nil {
-		return "", errors.New("unreadable response")
+	if response.status >= 300 {
+		return "", fmt.Errorf("%d %s", response.status, response.body.String())
 	}
-	if result.StatusCode >= 300 {
-		return "", fmt.Errorf("%d %s", result.StatusCode, out)
-	}
-	if len(out) > maxResultBytes {
+	if response.overflow {
 		return "", errors.New("result too large: lower limit, select fields or remove expand")
 	}
-	return string(out), nil
+	return response.body.String(), nil
+}
+
+type boundedRecorder struct {
+	header   http.Header
+	status   int
+	body     bytes.Buffer
+	limit    int
+	overflow bool
+}
+
+func newBoundedRecorder(limit int) *boundedRecorder {
+	return &boundedRecorder{header: make(http.Header), limit: limit}
+}
+func (r *boundedRecorder) Header() http.Header { return r.header }
+func (r *boundedRecorder) WriteHeader(status int) {
+	if r.status == 0 {
+		r.status = status
+	}
+}
+func (r *boundedRecorder) Write(p []byte) (int, error) {
+	if r.status == 0 {
+		r.status = http.StatusOK
+	}
+	remaining := r.limit - r.body.Len()
+	if remaining > 0 {
+		n := len(p)
+		if n > remaining {
+			n = remaining
+		}
+		_, _ = r.body.Write(p[:n])
+	}
+	if r.body.Len() > r.limit || len(p) > remaining {
+		r.overflow = true
+	}
+	return len(p), nil
 }
 
 func (t *tools) listEntities(ctx context.Context, _ arguments) (string, error) {
@@ -191,21 +221,21 @@ func (t *tools) listEntities(ctx context.Context, _ arguments) (string, error) {
 }
 
 func (t *tools) describeEntity(ctx context.Context, in arguments) (string, error) {
-	target, err := path(in, false)
-	if err != nil {
+	if _, err := path(in, false); err != nil {
 		return "", err
 	}
-	// The schema route decides whether the caller may see the entity at all.
-	schema, err := t.send(ctx, http.MethodGet, target+"/schema", "", nil, nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://localhost/", nil)
 	if err != nil {
-		return "", err
+		return "", errors.New("invalid request")
 	}
+	release := t.server.options.Catalog.Read()
+	defer release()
 	e, ok := t.server.options.Catalog.Get(in.Entity)
-	if !ok {
+	if !ok || e.Version.Status != "active" || !api.SchemaVisible(request, e) {
 		return "", errors.New("404 Not Found")
 	}
 	out, err := json.Marshal(map[string]any{
-		"name": in.Entity, "schema": json.RawMessage(schema),
+		"name": in.Entity, "schema": json.RawMessage(e.Entity.Schema),
 		"relations": e.Entity.Relations, "search": e.Entity.Search,
 	})
 	return string(out), err
@@ -223,8 +253,8 @@ func (t *tools) query(ctx context.Context, in arguments) (string, error) {
 	if limit < 1 || limit > maxLimit {
 		return "", fmt.Errorf("limit must be between 1 and %d", maxLimit)
 	}
-	if len(in.Expand) > maxExpand {
-		return "", fmt.Errorf("at most %d expand paths", maxExpand)
+	if err := validateExpand(in.Expand); err != nil {
+		return "", err
 	}
 	list := api.ListInput{Filter: in.Filter, Sort: in.Sort, Fields: in.Fields, Limit: &limit, Cursor: in.Cursor, Count: in.Count, Expand: in.Expand, Search: in.Search, Match: in.Match}
 	if string(list.Filter) == "null" {
@@ -242,8 +272,8 @@ func (t *tools) get(ctx context.Context, in arguments) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if len(in.Expand) > maxExpand {
-		return "", fmt.Errorf("at most %d expand paths", maxExpand)
+	if err := validateExpand(in.Expand); err != nil {
+		return "", err
 	}
 	if len(in.Expand) > 0 {
 		target += "?" + url.Values{"expand": {strings.Join(in.Expand, ",")}}.Encode()
@@ -261,7 +291,47 @@ func (t *tools) create(ctx context.Context, in arguments) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return t.send(ctx, method, target, "application/json", in.Data, nil)
+	return t.sendWrite(ctx, method, target, "application/json", in.Data, nil, in.ID)
+}
+
+func validateExpand(paths []string) error {
+	if len(paths) > maxExpand {
+		return fmt.Errorf("at most %d expand paths", maxExpand)
+	}
+	for _, path := range paths {
+		if strings.Contains(path, ",") {
+			return errors.New("expand paths must not contain commas")
+		}
+	}
+	return nil
+}
+
+func (t *tools) sendWrite(ctx context.Context, method, target, contentType string, body []byte, header http.Header, id string) (string, error) {
+	request, err := http.NewRequestWithContext(ctx, method, "http://localhost"+target, bytes.NewReader(body))
+	if err != nil {
+		return "", errors.New("invalid request")
+	}
+	for name, values := range header {
+		request.Header[name] = values
+	}
+	if contentType != "" {
+		request.Header.Set("Content-Type", contentType)
+	}
+	response := newBoundedRecorder(maxResultBytes)
+	t.server.data.ServeHTTP(response, request)
+	if response.status >= 300 {
+		return "", fmt.Errorf("%d %s", response.status, response.body.String())
+	}
+	if response.overflow {
+		revision, _ := strconv.Atoi(strings.Trim(response.header.Get("ETag"), `"`))
+		if loc := response.header.Get("Location"); loc != "" {
+			parts := strings.Split(strings.TrimRight(loc, "/"), "/")
+			id = parts[len(parts)-1]
+		}
+		out, _ := json.Marshal(map[string]any{"id": id, "revision": revision, "note": "record too large to return"})
+		return string(out), nil
+	}
+	return response.body.String(), nil
 }
 
 func match(revision *int) http.Header {
@@ -276,7 +346,7 @@ func (t *tools) update(ctx context.Context, in arguments) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return t.send(ctx, http.MethodPatch, target, "application/merge-patch+json", in.Data, match(in.Revision))
+	return t.sendWrite(ctx, http.MethodPatch, target, "application/merge-patch+json", in.Data, match(in.Revision), in.ID)
 }
 
 func (t *tools) remove(ctx context.Context, in arguments) (string, error) {
@@ -284,8 +354,12 @@ func (t *tools) remove(ctx context.Context, in arguments) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err := t.send(ctx, http.MethodDelete, target, "", nil, match(in.Revision)); err != nil {
+	out, err := t.sendWrite(ctx, http.MethodDelete, target, "", nil, match(in.Revision), in.ID)
+	if err != nil {
 		return "", err
+	}
+	if strings.Contains(out, `"note":"record too large to return"`) {
+		return out, nil
 	}
 	return `{"deleted":true}`, nil
 }

@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 
@@ -16,11 +17,17 @@ func Handler(s store.Store, maxBody int64, verifier *auth.Verifier, catalogs ...
 	return HandlerWithOptions(s, maxBody, verifier, nil, nil, catalogs...)
 }
 func HandlerWithOptions(s store.Store, maxBody int64, verifier *auth.Verifier, limiter *auth.Limiter, sink audit.Sink, catalogs ...*catalog.Catalog) http.Handler {
+	return HandlerWithReload(s, maxBody, verifier, limiter, sink, nil, catalogs...)
+}
+
+// HandlerWithReload wires the control plane with a reload operation that may
+// refresh multiple authentication audiences.
+func HandlerWithReload(s store.Store, maxBody int64, verifier *auth.Verifier, limiter *auth.Limiter, sink audit.Sink, reload func(context.Context) error, catalogs ...*catalog.Catalog) http.Handler {
 	ok := func(w http.ResponseWriter) { w.WriteHeader(http.StatusNoContent) }
 	base := httpx.New(httpx.Routes{
 		Register: func(m *http.ServeMux) {
 			if len(catalogs) > 0 {
-				register(m, catalogs[0], verifier, sink)
+				register(m, catalogs[0], verifier, sink, reload)
 			}
 		},
 		Health: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { ok(w) }),

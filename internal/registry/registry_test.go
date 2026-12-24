@@ -65,6 +65,7 @@ func TestParseCases(t *testing.T) {
 		{"duplicate index", `{"name":"items","indexes":["title","title"],"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
 		{"missing index", `{"name":"items","indexes":["missing"],"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
 		{"invalid default", `{"name":"items","defaults":{"title":2},"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
+		{"invalid nested default", `{"name":"items","defaults":{"profile.name":2},"schema":{"type":"object","properties":{"profile":{"type":"object","properties":{"name":{"type":"string"}}}}}}`, true},
 		{"auth default", `{"name":"items","defaults":{"title":"$auth.sub"},"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, false},
 		{"bad auth default", `{"name":"items","defaults":{"title":"$auth.roles"},"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
 		{"auth default wrong type", `{"name":"items","defaults":{"title":"$auth.sub"},"schema":{"type":"object","properties":{"title":{"type":"number"}}}}`, true},
@@ -268,7 +269,6 @@ func TestUnsafeSchemaRejected(t *testing.T) {
 	for _, schema := range []string{
 		`{"type":"object","properties":{"a":{"$ref":"#/$defs/locked"}},"$defs":{"locked":{"type":"string","readOnly":true}}}`,
 		`{"type":"object","properties":{"a":{"allOf":[{"readOnly":true}]}}}`,
-		`{"type":"object","properties":{"a":{"type":"object","properties":{"x":{"readOnly":true}}}}}`,
 		`{"type":"object","properties":{"invalid_since":{"type":"integer"}}}`,
 		`{"type":"object","properties":{"tenant_id":{"type":"string"}}}`,
 		`{"type":"object","properties":{"a":{"$ref":"#"}}}`,
@@ -363,6 +363,84 @@ func TestValidateRejectsOutOfRangeNumbersAtAnyDepth(t *testing.T) {
 	for _, number := range []json.Number{"9223372036854775807", "-9223372036854775807", "1e-1000"} {
 		if violations := entity.Validate(map[string]any{"value": number}); len(violations) != 0 {
 			t.Fatalf("%s: %+v", number, violations)
+		}
+	}
+}
+
+func TestNestedReadOnlyCreateAndPatch(t *testing.T) {
+	e, err := Parse([]byte(`{"name":"items","schema":{"type":"object","properties":{"profile":{"type":"object","properties":{"owner":{"type":"string","readOnly":true}}}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, violations := e.PrepareCreateInput(map[string]any{"profile": map[string]any{"owner": "x"}}, "", "")
+	if len(violations) != 1 || violations[0].Path != "/profile/owner" || violations[0].Message != "field is read-only" {
+		t.Fatalf("create violations: %+v", violations)
+	}
+	for _, patch := range []map[string]any{
+		{"profile": map[string]any{"owner": "x"}}, {"profile": nil}, {"profile": "x"},
+	} {
+		v := e.CheckPatch(patch)
+		if len(v) != 1 || v[0].Path != "/profile/owner" || v[0].Message != "field is read-only" {
+			t.Errorf("patch %#v violations: %+v", patch, v)
+		}
+	}
+}
+
+func TestNestedDefaultsAndAuthDefaults(t *testing.T) {
+	e, err := Parse([]byte(`{"name":"items","defaults":{"profile.name":"default","profile.owner":"$auth.sub","profile.tenant":"$auth.tenant"},"schema":{"type":"object","properties":{"profile":{"type":"object","properties":{"name":{"type":"string"},"owner":{"type":"string"},"tenant":{"type":"string"}}}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, violations := e.PrepareCreateInput(map[string]any{"profile": map[string]any{"name": "client", "owner": "spoof", "tenant": "spoof"}}, "alice", "t1")
+	if len(violations) != 2 {
+		t.Fatalf("violations=%+v doc=%#v", violations, doc)
+	}
+	profile := doc["profile"].(map[string]any)
+	if profile["name"] != "client" || profile["owner"] != "alice" || profile["tenant"] != "t1" {
+		t.Fatalf("doc=%#v", doc)
+	}
+	doc, violations = e.PrepareCreateInput(nil, "alice", "t1")
+	if len(violations) != 0 || doc["profile"].(map[string]any)["name"] != "default" {
+		t.Fatalf("defaults doc=%#v violations=%+v", doc, violations)
+	}
+	if _, exists := e.Defaults["profile"]; exists {
+		t.Fatal("shared defaults mutated")
+	}
+}
+
+func TestNestedUniqueNumericLimit(t *testing.T) {
+	e, err := Parse([]byte(`{"name":"items","unique":[["stats.count"]],"schema":{"type":"object","properties":{"stats":{"type":"object","properties":{"count":{"type":"integer"}}}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	violations := e.Validate(map[string]any{"stats": map[string]any{"count": json.Number("9007199254740993")}})
+	if len(violations) != 1 || violations[0].Path != "/stats/count" {
+		t.Fatalf("violations=%+v", violations)
+	}
+}
+
+func TestNullableObjectRegistersNestedFields(t *testing.T) {
+	e, err := Parse([]byte(`{"name":"items","indexes":["profile.name"],"unique":[["profile.name"]],"rules":{"read":"profile.name = \"x\""},"schema":{"type":"object","properties":{"profile":{"type":["object","null"],"properties":{"name":{"type":"string"}}}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k, allowed, declared := e.ResolveField("profile.name"); k != "string" || !allowed || !declared {
+		t.Fatalf("resolve: %s %v %v", k, allowed, declared)
+	}
+	if got := e.Validate(map[string]any{"profile": nil}); len(got) != 0 {
+		t.Fatalf("null optional parent: %+v", got)
+	}
+}
+
+func TestReadOnlyRejectedWhereNotEnforced(t *testing.T) {
+	for name, schema := range map[string]string{
+		"items":         `{"type":"object","properties":{"tags":{"type":"array","items":{"type":"object","properties":{"a":{"type":"string","readOnly":true}}}}}}}`,
+		"allOf":         `{"type":"object","allOf":[{"properties":{"a":{"type":"string","readOnly":true}}}]}`,
+		"defs":          `{"type":"object","$defs":{"x":{"properties":{"a":{"readOnly":true}}}}}`,
+		"untyped owner": `{"type":"object","properties":{"p":{"properties":{"a":{"type":"string","readOnly":true}}}}}`,
+	} {
+		if _, err := Parse([]byte(`{"name":"notes","schema":` + schema + `}`)); err == nil {
+			t.Errorf("%s: readOnly accepted", name)
 		}
 	}
 }

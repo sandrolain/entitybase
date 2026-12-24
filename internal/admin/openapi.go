@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -16,7 +17,7 @@ import (
 	"github.com/sandrolain/entitybase/internal/store"
 )
 
-func register(m *http.ServeMux, c *catalog.Catalog, verifier *auth.Verifier, sink audit.Sink) {
+func register(m *http.ServeMux, c *catalog.Catalog, verifier *auth.Verifier, sink audit.Sink, reload func(context.Context) error) {
 	cfg := huma.DefaultConfig("Entitybase", "1.0")
 	cfg.OpenAPIPath = ""
 	cfg.DocsPath = ""
@@ -85,7 +86,12 @@ func register(m *http.ServeMux, c *catalog.Catalog, verifier *auth.Verifier, sin
 		})
 	}
 	m.HandleFunc("POST /_admin/v1/jwks/reload", func(w http.ResponseWriter, r *http.Request) {
-		err := verifier.Reload(r.Context())
+		var err error
+		if reload != nil {
+			err = reload(r.Context())
+		} else {
+			err = verifier.Reload(r.Context())
+		}
 		if sink != nil {
 			action := "jwks_reload_success"
 			status := 204

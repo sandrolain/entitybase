@@ -30,3 +30,16 @@ func TestStringAndNestedFilters(t *testing.T) {
 	list(`{"field":"title","op":"prefix","value":""}`, 400)
 	list(`{"field":"address.zip","op":"eq","value":"x"}`, 400)
 }
+
+func TestNullableNestedObjectFilters(t *testing.T) {
+	f := setup(t, false)
+	f.publish(t, `{"name":"nullable_profiles","indexes":["profile.name"],"schema":{"type":"object","properties":{"profile":{"type":["object","null"],"properties":{"name":{"type":"string"}}}}},"rules":{"read":"public","create":"public"}}`, 201)
+	for _, body := range []string{`{"profile":{"name":"Ada"}}`, `{"profile":null}`, `{}`} {
+		f.req(t, f.data, "owner", "POST", "/api/v1/entities/nullable_profiles", body, "application/json", 201)
+	}
+	filter := `{"field":"profile.name","op":"eq","value":"Ada"}`
+	result := f.req(t, f.data, "owner", "GET", "/api/v1/entities/nullable_profiles?filter="+url.QueryEscape(filter), "", "", 200)
+	if got := strings.Count(result.Body.String(), `"id"`); got != 1 {
+		t.Fatalf("matching records=%d body=%s", got, result.Body)
+	}
+}

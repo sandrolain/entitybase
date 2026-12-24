@@ -88,6 +88,25 @@ func MCPStdio(ctx context.Context, c config.Config, version string) (err error) 
 	if _, err := identity(ctx); err != nil {
 		return fmt.Errorf("%s is not a valid token for the MCP audience: %w", mcpTokenEnv, err)
 	}
+	var limiter *auth.Limiter
+	if !c.RateLimit.Disabled {
+		limiter = auth.NewLimiter(c.RateLimit.RequestsPerSecond, c.RateLimit.Burst)
+		original := identity
+		identity = func(ctx context.Context) (context.Context, error) {
+			verified, err := original(ctx)
+			if err != nil {
+				return nil, err
+			}
+			id, ok := auth.FromContext(verified)
+			if !ok {
+				return nil, errors.New("authentication failed")
+			}
+			if allowed, _ := limiter.AllowSubject(id.Subject); !allowed {
+				return nil, errors.New("rate limit exceeded")
+			}
+			return verified, nil
+		}
+	}
 	s, err := sqlite.Open(ctx, databasePath(c.DataDir), sqlite.Options{BusyTimeout: c.BusyTimeout, Synchronous: c.Synchronous, ReadPoolSize: c.ReadPoolSize})
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)

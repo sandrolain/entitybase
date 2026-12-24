@@ -350,7 +350,7 @@ func TestAuthenticatedListeners(t *testing.T) {
 
 func TestReloadOnHUPStopsWithLiveParentContext(t *testing.T) {
 	ctx := context.Background()
-	stop := startReloadOnHUP(ctx, nil, nil)
+	stop := startReloadOnHUP(ctx, nil)
 	done := make(chan struct{})
 	go func() { stop(); close(done) }()
 	select {

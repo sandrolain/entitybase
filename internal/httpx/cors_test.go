@@ -24,7 +24,7 @@ func TestCORSPreflightBypassesHandler(t *testing.T) {
 	for key, want := range map[string]string{
 		"Access-Control-Allow-Origin":   "http://localhost:5173",
 		"Access-Control-Allow-Methods":  "GET, HEAD, POST, PUT, PATCH, DELETE",
-		"Access-Control-Allow-Headers":  "Authorization, Content-Type, If-Match",
+		"Access-Control-Allow-Headers":  "Authorization, Content-Type, If-Match, MCP-Protocol-Version, Mcp-Session-Id, Last-Event-ID",
 		"Access-Control-Max-Age":        "600",
 		"Access-Control-Expose-Headers": "ETag, Location, Retry-After",
 		"Vary":                          "Origin",
