@@ -42,15 +42,37 @@ func root() *cobra.Command {
 	}
 	serve.Flags().StringVar(&configPath, "config", "", "configuration file")
 
-	cmd.AddCommand(applyCommand(), serve, &cobra.Command{
-		Use:   "version",
-		Short: "Print the version",
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			_, err := fmt.Fprintln(cmd.OutOrStdout(), version)
-			return err
-		},
-	})
+	cmd.AddCommand(applyCommand(), serve,
+		databaseCommand("backup", "Back up the database", app.Backup),
+		databaseCommand("restore", "Restore the database", app.Restore), &cobra.Command{
+			Use:   "version",
+			Short: "Print the version",
+			Args:  cobra.NoArgs,
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				_, err := fmt.Fprintln(cmd.OutOrStdout(), version)
+				return err
+			},
+		})
 	cmd.SetContext(context.Background())
+	return cmd
+}
+
+func databaseCommand(name, short string, run func(context.Context, config.Config, string) error) *cobra.Command {
+	var configPath string
+	cmd := &cobra.Command{
+		Use:   name + " <file>",
+		Short: short,
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			c, err := config.Load(configPath)
+			if err != nil {
+				return err
+			}
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return run(ctx, c, args[0])
+		},
+	}
+	cmd.Flags().StringVar(&configPath, "config", "", "configuration file")
 	return cmd
 }

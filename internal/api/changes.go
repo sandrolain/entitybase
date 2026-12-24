@@ -192,11 +192,14 @@ func openChangesCursor(box cipher.AEAD, name, token string) (changesCursor, erro
 		return cursor, store.ErrInvalidCursor
 	}
 	sealed, err := base64.RawURLEncoding.Strict().DecodeString(token)
-	if err != nil || base64.RawURLEncoding.EncodeToString(sealed) != token {
+	if err != nil || len(sealed) <= box.Overhead() || base64.RawURLEncoding.EncodeToString(sealed) != token {
 		return cursor, store.ErrInvalidCursor
 	}
 	payload, err := box.Open(nil, nil, sealed, []byte(name))
-	if err != nil || json.Unmarshal(payload, &cursor) != nil {
+	if err != nil {
+		return cursor, store.ErrGone
+	}
+	if json.Unmarshal(payload, &cursor) != nil {
 		return changesCursor{}, store.ErrInvalidCursor
 	}
 	return cursor, nil

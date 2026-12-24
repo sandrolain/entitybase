@@ -35,6 +35,7 @@ type fixture struct {
 	data, admin http.Handler
 	tokens      map[string]string
 	db          *sqlite.DB
+	dbPath      string
 	catalog     *catalog.Catalog
 	verifier    *auth.Verifier
 	authConfig  config.AuthConfig
@@ -102,7 +103,8 @@ func setup(t *testing.T, tenant bool, sinks ...audit.Sink) fixture {
 		}
 		tokens[user.name] = string(token)
 	}
-	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "db.sqlite"), sqlite.Options{ReadPoolSize: 4})
+	dbPath := filepath.Join(t.TempDir(), "db.sqlite")
+	db, err := sqlite.Open(ctx, dbPath, sqlite.Options{ReadPoolSize: 4})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +121,7 @@ func setup(t *testing.T, tenant bool, sinks ...audit.Sink) fixture {
 	if len(sinks) > 0 {
 		sink = sinks[0]
 	}
-	return fixture{api.HandlerWithOptions(1<<20, v, nil, sink, c), admin.HandlerWithOptions(db, 1<<20, v, nil, sink, c), tokens, db, c, v, cfg}
+	return fixture{api.HandlerWithOptions(1<<20, v, nil, sink, c), admin.HandlerWithOptions(db, 1<<20, v, nil, sink, c), tokens, db, dbPath, c, v, cfg}
 }
 func (f fixture) req(t *testing.T, h http.Handler, user, method, path, body, match string, want int) *httptest.ResponseRecorder {
 	t.Helper()

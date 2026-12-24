@@ -54,6 +54,12 @@ Una risposta `410 Gone` significa che il cursore non descrive più la stessa vis
 
 Le tombstone sono conservate per 30 giorni per impostazione predefinita (`sync.tombstone_retention`). Dopo la pulizia, un client rimasto offline abbastanza a lungo riceve `410` e deve ricostruire la copia. Un errore `403` indica invece che il chiamante non può leggere l'entità; non è un cursore da riprovare.
 
-Dopo un ripristino da backup, i client devono avviare una sincronizzazione completa senza `since`, anche se il server accetta il vecchio cursore.
+Il ripristino rigenera il segreto di sincronizzazione. I cursori precedenti al ripristino ricevono `410 Gone` e anche le chiavi opache dei record cambiano. Il client scarta il cursore, avvia una sincronizzazione completa senza `since` e sostituisce la copia a giro concluso. Un cursore malformato riceve `400 Bad Request`.
+
+## Backup e ripristino
+
+Esegui `entitybase backup <file>` anche con il server acceso. Il comando produce un'istantanea SQLite consistente in un nuovo file con permessi `0600` e rifiuta una destinazione già esistente.
+
+A server spento, esegui `entitybase restore <file>`. Il comando valida il backup, conserva il database precedente in `entitybase.db.bak` nella cartella dati e installa il database ripristinato. Ogni ripristino conserva come `.bak` il database immediatamente precedente. Entrambi i comandi accettano `--config` e usano la stessa configurazione della cartella dati di `serve`.
 
 La sincronizzazione completa è soggetta agli stessi permessi e ai limiti di pagina. `expand` non è supportato dall'endpoint.

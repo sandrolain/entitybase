@@ -23,6 +23,34 @@ import (
 	"github.com/sandrolain/entitybase/internal/store/sqlite"
 )
 
+func TestDataDirectoryLockSurvivesLockFileRemoval(t *testing.T) {
+	dir := t.TempDir()
+	first, err := lockDataDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := first.Close(); err != nil {
+			t.Errorf("close directory lock: %v", err)
+		}
+	}()
+
+	// Older versions used a lock file. Removing it must not create a new
+	// inode that another process can lock while the directory remains locked.
+	lockFile := filepath.Join(dir, "entitybase.lock")
+	if err := os.WriteFile(lockFile, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(lockFile); err != nil {
+		t.Fatal(err)
+	}
+	second, err := lockDataDir(dir)
+	if err == nil {
+		_ = second.Close()
+		t.Fatal("second process acquired lock after lock file removal")
+	}
+}
+
 func testConfig(t *testing.T) config.Config {
 	c := config.Defaults()
 	c.Auth.Disabled = true

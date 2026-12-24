@@ -1,0 +1,26 @@
+{
+  "name": "reminders",
+  "schema": {
+    "type": "object",
+    "required": ["task_id", "owner_id", "remind_at"],
+    "properties": {
+      "task_id": { "type": "string" },
+      "owner_id": { "type": "string", "readOnly": true },
+      "remind_at": { "type": "string", "format": "date-time" }
+    }
+  },
+  "defaults": { "owner_id": "$auth.sub" },
+  "indexes": ["owner_id", "remind_at"],
+  "query": { "unindexed": false },
+  "relations": { "task_id": { "entity": "tasks", "kind": "one", "onDelete": "cascade" } },
+  "rules": {
+    "read": "owner_id = $auth.sub",
+    "create": "owner_id = $auth.sub",
+    "update": "owner_id = $auth.sub",
+    "delete": "owner_id = $auth.sub"
+  },
+  "tests": [
+    { "name": "solo il proprietario accede al promemoria", "as": { "sub": "alice" }, "record": { "task_id": "t1", "owner_id": "alice", "remind_at": "2026-12-25T10:00:00Z" }, "expect": { "read": true, "update": true, "delete": true } },
+    { "name": "un altro utente non accede", "as": { "sub": "bob" }, "record": { "task_id": "t1", "owner_id": "alice", "remind_at": "2026-12-25T10:00:00Z" }, "expect": { "read": false, "update": false, "delete": false } }
+  ]
+}

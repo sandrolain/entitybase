@@ -49,6 +49,12 @@ tasks:
     cmds:
       - go run ./tools/devtoken -ca deploy/compose/.secrets/tls.crt
 
+  compose:entities:
+    desc: Apply the project management example to the running Compose server
+    cmds:
+      - test -n "$ENTITYBASE_TOKEN" || (echo "ENTITYBASE_TOKEN is required" >&2; exit 1)
+      - go run ./cmd/entitybase apply -f deploy/compose/entities --server "${ENTITYBASE_ADMIN_URL:-http://127.0.0.1:8081}"
+
   compose:up:
     deps: [compose:keys]
     cmds:

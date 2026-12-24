@@ -1,0 +1,26 @@
+{
+  "name": "projects",
+  "schema": {
+    "type": "object",
+    "required": ["name", "owner_id", "members", "status"],
+    "properties": {
+      "name": { "type": "string", "minLength": 1 },
+      "owner_id": { "type": "string", "readOnly": true },
+      "members": { "type": "array", "items": { "type": "string" } },
+      "status": { "type": "string", "enum": ["active", "archived"] }
+    }
+  },
+  "defaults": { "owner_id": "$auth.sub" },
+  "indexes": ["owner_id", "status"],
+  "query": { "unindexed": false },
+  "rules": {
+    "read": "owner_id = $auth.sub || members contains $auth.sub",
+    "create": "owner_id = $auth.sub",
+    "update": "owner_id = $auth.sub",
+    "delete": "owner_id = $auth.sub"
+  },
+  "tests": [
+    { "name": "il membro legge il progetto", "as": { "sub": "bob" }, "record": { "name": "Example", "owner_id": "alice", "members": ["bob"], "status": "active" }, "expect": { "read": true, "update": false, "delete": false } },
+    { "name": "solo il proprietario modifica", "as": { "sub": "alice" }, "record": { "name": "Example", "owner_id": "alice", "members": ["bob"], "status": "active" }, "expect": { "read": true, "update": true, "delete": true } }
+  ]
+}

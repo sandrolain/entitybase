@@ -277,14 +277,16 @@ Dipende da: fase 4.
 
 #### Chiusura della v0.1
 
-- [ ] Comando `entitybase backup` minimo (`VACUUM INTO`) con procedura di ripristino
-- [ ] README essenziale: avvio, IdP di sviluppo, definizione di un'entità
-- [ ] Esempio "gestione progetti" in `deploy/compose/entities/`, caricato nell'ambiente di prova
-- [ ] CI tramite `task`: test, `-race`, integrazione, `govulncheck`, build dell'immagine
-- [ ] Prova sul caso "gestione progetti" (vedi sotto) e revisione del formato delle definizioni
+- [x] Comando `entitybase backup` minimo (`VACUUM INTO`) con procedura di ripristino
+- [x] README essenziale: avvio, IdP di sviluppo, definizione di un'entità
+- [x] Esempio "gestione progetti" in `deploy/compose/entities/`, caricato nell'ambiente di prova
+- [ ] CI tramite `task`: test, `-race`, integrazione, `govulncheck`, build dell'immagine (workflow scritto, mai eseguito: serve un push)
+- [x] Prova sul caso "gestione progetti" (vedi sotto) e revisione del formato delle definizioni
   - `projects`: `name`, `owner_id`, `members[]`, `status`; lettura per proprietario e membri, modifica e cancellazione solo del proprietario
   - `tasks`: `project_id` (cascade), `title`, `status`, `assignee_id`, `due_at`; lettura, creazione e modifica per proprietario e membri del progetto, cancellazione solo del proprietario
   - `reminders`: `task_id` (cascade), `owner_id`, `remind_at`; solo del proprietario
+
+Aggiunto in chiusura: un solo processo per cartella dati; `restore` invalida i cursori di sincronizzazione. La prova sul caso reale non ha richiesto modifiche al formato delle definizioni.
 
 **Fatto quando:** seguendo il README si ottiene un'entità protetta e funzionante, un backup ripristinato supera i test e le correzioni emerse dalla prova sono nel piano.
 

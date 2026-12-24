@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/sandrolain/entitybase/internal/catalog"
 	"github.com/sandrolain/entitybase/internal/httpx"
 	"github.com/sandrolain/entitybase/internal/store"
+	"github.com/sandrolain/entitybase/internal/store/sqlite"
 )
 
 type changePage struct {
@@ -181,10 +183,10 @@ func TestChangesCursorInvalidation(t *testing.T) {
 	path := base + "/changes"
 	f.create(t, "owner", "draft", 201)
 	start := f.changes(t, "owner", path)
-	for _, query := range []string{"limit=0", "limit=201", "limit=1.5", "since=", "since=%FF", "since=bad", "since=" + start.Cursor + "&since=bad", "since=" + start.Cursor + "A"} {
+	for _, query := range []string{"limit=0", "limit=201", "limit=1.5", "since=", "since=%FF", "since=bad", "since=" + start.Cursor + "&since=bad", "since=" + start.Cursor + "!"} {
 		f.req(t, f.data, "owner", "GET", path+"?"+query, "", "", 400)
 	}
-	f.req(t, f.data, "owner", "GET", customers+"/changes?since="+start.Cursor, "", "", 400)
+	f.req(t, f.data, "owner", "GET", customers+"/changes?since="+start.Cursor, "", "", 410)
 	for _, user := range []string{"changedRole", "other", "otherTenant"} {
 		f.req(t, f.data, user, "GET", path+"?since="+start.Cursor, "", "", 410)
 	}
@@ -548,4 +550,44 @@ func TestChangesCORSRateLimitAndOpenAPI(t *testing.T) {
 			t.Errorf("missing %s from changes operation: %s", field, op)
 		}
 	}
+}
+
+func TestRestoredChangesRequireFullSync(t *testing.T) {
+	f := setup(t, true)
+	f.publish(t, definition, 201)
+	f.create(t, "owner", "draft", 201)
+	path := base + "/changes"
+	before := f.changes(t, "owner", path)
+
+	ctx := t.Context()
+	dir := t.TempDir()
+	backup := filepath.Join(dir, "snapshot.db")
+	if err := sqlite.Backup(ctx, f.dbPath, backup, 0); err != nil {
+		t.Fatal(err)
+	}
+	destination := filepath.Join(dir, "restored.db")
+	if err := sqlite.Restore(ctx, backup, destination, 0); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sqlite.Open(ctx, destination, sqlite.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	c, err := catalog.New(ctx, db, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.data = api.HandlerWithOptions(1<<20, f.verifier, nil, nil, c)
+	f.req(t, f.data, "owner", "GET", path+"?since="+before.Cursor, "", "", 410)
+	f.req(t, f.data, "owner", "GET", path+"?since=bad", "", "", 400)
+	after := f.changes(t, "owner", path)
+	if len(after.Changes) != 1 || after.Changes[0].Key == before.Changes[0].Key {
+		t.Fatalf("unexpected full sync after restore: %+v", after)
+	}
+	f.changes(t, "owner", path+"?since="+after.Cursor)
 }

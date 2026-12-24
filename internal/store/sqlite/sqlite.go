@@ -103,21 +103,23 @@ func (d *DB) Close() error {
 	return b
 }
 func (d *DB) Ping(ctx context.Context) error { return mapError(d.reader.PingContext(ctx)) }
-func (d *DB) migrate(ctx context.Context) error {
-	migrations := []func(context.Context, *transaction) error{
-		func(ctx context.Context, t *transaction) error {
-			_, err := t.conn.ExecContext(ctx, migrationV1)
-			return mapError(err)
-		},
-		migrateChanges,
-		func(ctx context.Context, t *transaction) error {
-			_, err := t.conn.ExecContext(ctx, `CREATE TABLE create_fingerprints(entity TEXT NOT NULL REFERENCES entities(name), record_id TEXT NOT NULL, fingerprint BLOB NOT NULL CHECK(length(fingerprint)=32), PRIMARY KEY(entity,record_id));
+
+var migrations = [...]func(context.Context, *transaction) error{
+	func(ctx context.Context, t *transaction) error {
+		_, err := t.conn.ExecContext(ctx, migrationV1)
+		return mapError(err)
+	},
+	migrateChanges,
+	func(ctx context.Context, t *transaction) error {
+		_, err := t.conn.ExecContext(ctx, `CREATE TABLE create_fingerprints(entity TEXT NOT NULL REFERENCES entities(name), record_id TEXT NOT NULL, fingerprint BLOB NOT NULL CHECK(length(fingerprint)=32), PRIMARY KEY(entity,record_id));
 			CREATE INDEX idx_tombstones_entity_record ON tombstones(entity,record_id);`)
-			return mapError(err)
-		},
-		migrateSyncState,
-		migrateTombstoneRetention,
-	}
+		return mapError(err)
+	},
+	migrateSyncState,
+	migrateTombstoneRetention,
+}
+
+func (d *DB) migrate(ctx context.Context) error {
 	return d.WithTx(ctx, func(tx store.Tx) error {
 		t := tx.(*transaction)
 		if _, err := t.conn.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY)`); err != nil {

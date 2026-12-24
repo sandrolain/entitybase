@@ -1,0 +1,28 @@
+{
+  "name": "tasks",
+  "schema": {
+    "type": "object",
+    "required": ["project_id", "title", "status"],
+    "properties": {
+      "project_id": { "type": "string" },
+      "title": { "type": "string", "minLength": 1 },
+      "status": { "type": "string", "enum": ["todo", "doing", "done"] },
+      "assignee_id": { "type": "string" },
+      "due_at": { "type": "string", "format": "date-time" }
+    }
+  },
+  "indexes": [["project_id", "status"], "assignee_id", "due_at"],
+  "query": { "unindexed": false },
+  "relations": { "project_id": { "entity": "projects", "kind": "one", "onDelete": "cascade" } },
+  "rules": {
+    "read": "project_id.owner_id = $auth.sub || project_id.members contains $auth.sub",
+    "create": "project_id.owner_id = $auth.sub || project_id.members contains $auth.sub",
+    "update": "(project_id.owner_id = $auth.sub || project_id.members contains $auth.sub) && project_id = $old.project_id",
+    "delete": "project_id.owner_id = $auth.sub"
+  },
+  "tests": [
+    { "name": "il membro opera sulle attività", "as": { "sub": "bob" }, "record": { "project_id": "p1", "title": "Review", "status": "todo" }, "related": { "project_id": { "owner_id": "alice", "members": ["bob"] } }, "expect": { "read": true, "create": true, "update": true, "delete": false } },
+    { "name": "il membro non sposta attività in un altro progetto", "as": { "sub": "bob" }, "record": { "project_id": "p1", "title": "Review", "status": "todo" }, "changes": { "project_id": "p2" }, "related": { "project_id": { "owner_id": "alice", "members": ["bob"] } }, "expect": { "update": false } },
+    { "name": "il proprietario può cancellare le attività", "as": { "sub": "alice" }, "record": { "project_id": "p1", "title": "Review", "status": "todo" }, "related": { "project_id": { "owner_id": "alice", "members": ["bob"] } }, "expect": { "read": true, "create": true, "update": true, "delete": true } }
+  ]
+}

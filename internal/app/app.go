@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
 	"time"
 
@@ -34,6 +33,12 @@ func run(ctx context.Context, c config.Config, version string, ready func(data, 
 	if err := c.Validate(); err != nil {
 		return err
 	}
+	lock, err := lockDataDir(c.DataDir)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, lock.Close()) }()
+
 	verifier, err := auth.New(ctx, c.Auth)
 	if err != nil {
 		return fmt.Errorf("initialize authentication: %w", err)
@@ -60,7 +65,7 @@ func run(ctx context.Context, c config.Config, version string, ready func(data, 
 		}
 	}()
 
-	s, err := sqlite.Open(ctx, filepath.Join(c.DataDir, "entitybase.db"), sqlite.Options{
+	s, err := sqlite.Open(ctx, databasePath(c.DataDir), sqlite.Options{
 		BusyTimeout:  c.BusyTimeout,
 		Synchronous:  c.Synchronous,
 		ReadPoolSize: c.ReadPoolSize,
