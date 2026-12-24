@@ -268,10 +268,10 @@ Scelte fatte durante l'implementazione: `many` ammette solo `restrict`; `expand`
 
 Dipende da: fase 4.
 
-- [ ] Disegno approvato prima del codice, in particolare per la **perdita di visibilità**: chi viene tolto da un progetto non vede più i suoi task, che però non sono né modificati né cancellati (per esempio risincronizzazione completa quando cambiano i permessi)
-- [ ] `GET /api/v1/entities/{entity}/changes?since=`, paginato, con modifiche e cancellazioni filtrate da regole e tenant
-- [ ] Conservazione limitata delle cancellazioni; con un `since` troppo vecchio `410` e risincronizzazione completa
-- [ ] Protocollo lato client documentato
+- [x] Disegno approvato prima del codice: [entitybase-sync.md](entitybase-sync.md)
+- [x] `GET /api/v1/entities/{entity}/changes?since=`, paginato, con modifiche e cancellazioni filtrate da regole e tenant
+- [x] Conservazione limitata delle cancellazioni; con un `since` troppo vecchio `410` e risincronizzazione completa
+- [x] Protocollo lato client documentato
 
 **Fatto quando:** un client che applica le modifiche in sequenza arriva allo stesso insieme di record di una lettura completa, anche con scritture concorrenti, cancellazioni a cascata e permessi cambiati.
 

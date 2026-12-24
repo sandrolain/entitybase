@@ -154,7 +154,7 @@ func TestReadOnlyAndPragmasAndReopen(t *testing.T) {
 	if e = d.reader.QueryRow("SELECT count(*) FROM schema_migrations").Scan(&n); e != nil {
 		t.Fatal(e)
 	}
-	if n != 3 {
+	if n != 5 {
 		t.Fatalf("migration count=%d", n)
 	}
 }
@@ -390,7 +390,7 @@ func TestFingerprintMigrationAndReopen(t *testing.T) {
 		return tx.DeleteRecord(ctx, store.EntitySchema{Name: "items"}, "deleted", 1)
 	}))
 	// Reconstruct v2 with both live records and deletion history.
-	_, err := d.writer.ExecContext(ctx, `DROP TABLE create_fingerprints; DROP INDEX idx_tombstones_entity_record; DELETE FROM schema_migrations WHERE version=3`)
+	_, err := d.writer.ExecContext(ctx, `DROP TABLE retired_record_ids; DROP INDEX idx_tombstones_deleted_at; DROP TABLE sync_state; DROP TABLE purged_tombstone_watermarks; DROP TABLE create_fingerprints; DROP INDEX idx_tombstones_entity_record; DELETE FROM schema_migrations WHERE version>=3`)
 	must(err)
 	must(d.Close())
 	d = open()

@@ -36,6 +36,8 @@ type fixture struct {
 	tokens      map[string]string
 	db          *sqlite.DB
 	catalog     *catalog.Catalog
+	verifier    *auth.Verifier
+	authConfig  config.AuthConfig
 }
 
 func setup(t *testing.T, tenant bool, sinks ...audit.Sink) fixture {
@@ -80,10 +82,13 @@ func setup(t *testing.T, tenant bool, sinks ...audit.Sink) fixture {
 	}{
 		{"owner", "alice", "a", []string{"writer"}},
 		{"other", "bob", "a", []string{"writer"}},
+		{"changedRole", "alice", "a", []string{"reader"}},
+		{"twoRoles", "alice", "a", []string{"writer", "reader"}},
+		{"reorderedRoles", "alice", "a", []string{"reader", "writer"}},
 		{"otherTenant", "alice", "b", []string{"writer"}},
 		{"admin", "administrator", "a", []string{"admin"}},
 	} {
-		claims, err := json.Marshal(map[string]any{"iss": cfg.Issuer, "aud": cfg.Audience, "exp": time.Now().Add(time.Hour).Unix(), "sub": user.sub, "tenant": user.tenant, "roles": user.roles})
+		claims, err := json.Marshal(map[string]any{"iss": cfg.Issuer, "aud": cfg.Audience, "exp": time.Now().Add(time.Hour).Unix(), "sub": user.sub, "tenant": user.tenant, "org": user.tenant, "roles": user.roles})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -114,7 +119,7 @@ func setup(t *testing.T, tenant bool, sinks ...audit.Sink) fixture {
 	if len(sinks) > 0 {
 		sink = sinks[0]
 	}
-	return fixture{api.HandlerWithOptions(1<<20, v, nil, sink, c), admin.HandlerWithOptions(db, 1<<20, v, nil, sink, c), tokens, db, c}
+	return fixture{api.HandlerWithOptions(1<<20, v, nil, sink, c), admin.HandlerWithOptions(db, 1<<20, v, nil, sink, c), tokens, db, c, v, cfg}
 }
 func (f fixture) req(t *testing.T, h http.Handler, user, method, path, body, match string, want int) *httptest.ResponseRecorder {
 	t.Helper()

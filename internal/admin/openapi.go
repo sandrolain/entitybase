@@ -147,7 +147,7 @@ func register(m *http.ServeMux, c *catalog.Catalog, verifier *auth.Verifier, sin
 				body               bool
 			}{
 				{b, "get", "200", false}, {b, "post", "201", true}, {b + "/query", "post", "200", false},
-				{b + "/{id}", "get", "200", false}, {b + "/{id}", "put", "201", true}, {b + "/{id}", "patch", "200", true}, {b + "/{id}", "delete", "204", false}, {b + "/schema", "get", "200", false},
+				{b + "/{id}", "get", "200", false}, {b + "/{id}", "put", "201", true}, {b + "/{id}", "patch", "200", true}, {b + "/{id}", "delete", "204", false}, {b + "/schema", "get", "200", false}, {b + "/changes", "get", "200", false},
 			} {
 				item, ok := paths[route.path].(map[string]any)
 				if !ok {
@@ -191,6 +191,9 @@ func register(m *http.ServeMux, c *catalog.Catalog, verifier *auth.Verifier, sin
 					var responseSchema any = record
 					if isList {
 						responseSchema = map[string]any{"type": "object", "properties": map[string]any{"items": map[string]any{"type": "array", "items": record}, "next_cursor": map[string]any{"type": "string"}, "total": map[string]any{"type": "integer"}}}
+					}
+					if route.path == b+"/changes" {
+						responseSchema = describeChanges(op, record)
 					}
 					if route.path == b+"/schema" {
 						responseSchema = map[string]any{"type": "object"}
@@ -245,6 +248,35 @@ func register(m *http.ServeMux, c *catalog.Catalog, verifier *auth.Verifier, sin
 		httpx.JSON(w, 200, doc)
 	})
 }
+func describeChanges(op, record map[string]any) map[string]any {
+	op["description"] = "Read a page of changes visible to the caller. Omit since for a full sync. Pass the returned cursor as since to continue paging or to request the next incremental sync."
+	op["parameters"] = []any{
+		map[string]any{"name": "since", "in": "query", "schema": map[string]any{"type": "string"}, "description": "Opaque cursor returned by a previous changes request."},
+		map[string]any{"name": "limit", "in": "query", "schema": map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 20}},
+	}
+	responses := op["responses"].(map[string]any)
+	responses["400"] = map[string]any{"description": "Invalid limit or cursor"}
+	responses["404"] = map[string]any{"description": "Entity not found"}
+	responses["409"] = map[string]any{"description": "Entity disabled"}
+	responses["410"] = map[string]any{"description": "Cursor expired or visibility changed. Discard the local copy and restart without since."}
+
+	delete(record["properties"].(map[string]any), "expand")
+	key := map[string]any{"type": "string", "description": "Stable, opaque record key encoded as base64url."}
+	change := func(op string, props map[string]any, required []string) map[string]any {
+		props["op"] = map[string]any{"type": "string", "const": op}
+		props["key"] = key
+		return map[string]any{"type": "object", "required": required, "properties": props, "additionalProperties": false}
+	}
+	return map[string]any{"type": "object", "required": []string{"changes", "cursor", "more"}, "properties": map[string]any{
+		"changes": map[string]any{"type": "array", "items": map[string]any{"oneOf": []any{
+			change("upsert", map[string]any{"record": record}, []string{"op", "key", "record"}),
+			change("remove", map[string]any{}, []string{"op", "key"}),
+		}}},
+		"cursor": map[string]any{"type": "string"},
+		"more":   map[string]any{"type": "boolean"},
+	}}
+}
+
 func rewriteRefs(v any, prefix string) {
 	switch x := v.(type) {
 	case map[string]any:

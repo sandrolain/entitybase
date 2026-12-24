@@ -74,6 +74,10 @@ func run(ctx context.Context, c config.Config, version string, ready func(data, 
 		}
 	}()
 
+	if err := s.PurgeTombstones(ctx, time.Now().Add(-c.Sync.TombstoneRetention)); err != nil {
+		slog.ErrorContext(ctx, "purge tombstones", "error", err)
+	}
+
 	cat, err := catalog.New(ctx, s, !c.Auth.Disabled && c.Auth.Claims.Tenant != "")
 	if err != nil {
 		return fmt.Errorf("load catalog: %w", err)
@@ -109,6 +113,7 @@ func run(ctx context.Context, c config.Config, version string, ready func(data, 
 	if c.Auth.JWKSFile != "" {
 		defer startReloadOnHUP(ctx, verifier, sink)()
 	}
+	defer startTombstoneCleanup(ctx, s, c.Sync.TombstoneRetention)()
 	listeners := []net.Listener{dataListener, adminListener}
 	failures := make(chan error, len(servers))
 	for i, srv := range servers {
@@ -142,6 +147,34 @@ func run(ctx context.Context, c config.Config, version string, ready func(data, 
 		err = errors.Join(err, <-failures)
 	}
 	return err
+}
+
+func startTombstoneCleanup(ctx context.Context, db *sqlite.DB, retention time.Duration) func() {
+	return startTombstoneCleanupEvery(ctx, db, retention, time.Hour)
+}
+
+func startTombstoneCleanupEvery(ctx context.Context, db *sqlite.DB, retention, interval time.Duration) func() {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if err := db.PurgeTombstones(ctx, time.Now().Add(-retention)); err != nil && ctx.Err() == nil {
+					slog.ErrorContext(ctx, "purge tombstones", "error", err)
+				}
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
 }
 
 // startReloadOnHUP returns a stop function that cancels and joins the

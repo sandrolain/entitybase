@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/sandrolain/entitybase/internal/store"
@@ -70,6 +71,17 @@ func fingerprintTests(t *testing.T, f Factory) {
 		check(tx, "items", fingerprint, store.ErrGone)
 		check(tx, "items", other, store.ErrConflict)
 		check(tx, "others", fingerprint, store.ErrConflict)
+		return nil
+	}))
+	must(s.WithTx(ctx, func(tx store.Tx) error {
+		// A plain POST-created record has no create fingerprint. Its tombstone
+		// still reserves the ID for a later idempotent PUT.
+		plain := store.Record{ID: "plain", Data: []byte(`{"value":2}`)}
+		must(tx.InsertRecord(ctx, "items", plain))
+		must(tx.DeleteRecord(ctx, store.EntitySchema{Name: "items"}, plain.ID, 1))
+		if _, err := tx.CheckCreate(ctx, "items", plain.ID, fingerprint); !errors.Is(err, store.ErrConflict) {
+			return fmt.Errorf("deleted ID without fingerprint was reusable: %v", err)
+		}
 		return nil
 	}))
 }

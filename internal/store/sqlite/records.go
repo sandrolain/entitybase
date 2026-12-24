@@ -395,7 +395,8 @@ func (t *transaction) CheckCreate(ctx context.Context, entity, id string, finger
 		return store.Record{}, err
 	}
 	var deleted bool
-	err = t.conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM tombstones WHERE entity=? AND record_id=?)", entity, id).Scan(&deleted)
+	err = t.conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tombstones WHERE entity=? AND record_id=?
+ UNION ALL SELECT 1 FROM retired_record_ids WHERE entity=? AND record_id=?)`, entity, id, entity, id).Scan(&deleted)
 	if err != nil {
 		return store.Record{}, mapError(err)
 	}

@@ -36,6 +36,7 @@ func HandlerWithOptions(maxBody int64, verifier *auth.Verifier, limiter *auth.Li
 			m.HandleFunc("GET "+base, s.handle(s.list))
 			m.HandleFunc("POST "+base+"/query", s.handle(s.list))
 			m.HandleFunc("GET "+base+"/schema", s.handle(s.schema))
+			m.HandleFunc("GET "+base+"/changes", s.changes(verifier.TenantClaim()))
 			m.HandleFunc("GET "+base+"/{id}", s.handle(s.get))
 			m.HandleFunc("PUT "+base+"/{id}", s.handle(s.create))
 			m.HandleFunc("PATCH "+base+"/{id}", s.handle(s.patch))

@@ -9,11 +9,11 @@ import (
 )
 
 func TestLoadDefaultsAndOverrides(t *testing.T) {
-	for _, key := range []string{"DATA_ADDRESS", "ADMIN_ADDRESS", "DATA_DIR", "READ_POOL_SIZE", "SYNCHRONOUS"} {
+	for _, key := range []string{"DATA_ADDRESS", "ADMIN_ADDRESS", "DATA_DIR", "READ_POOL_SIZE", "SYNCHRONOUS", "SYNC_TOMBSTONE_RETENTION"} {
 		t.Setenv("ENTITYBASE_"+key, "")
 	}
 	// Empty environment values are explicit overrides; clear them before checking defaults.
-	for _, key := range []string{"DATA_ADDRESS", "ADMIN_ADDRESS", "DATA_DIR", "READ_POOL_SIZE", "SYNCHRONOUS"} {
+	for _, key := range []string{"DATA_ADDRESS", "ADMIN_ADDRESS", "DATA_DIR", "READ_POOL_SIZE", "SYNCHRONOUS", "SYNC_TOMBSTONE_RETENTION"} {
 		_ = os.Unsetenv("ENTITYBASE_" + key)
 	}
 	if Defaults().Auth.Disabled {
@@ -43,6 +43,34 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 		t.Fatalf("override not applied: %q", c.DataDir)
 	}
 }
+func TestSyncTombstoneRetention(t *testing.T) {
+	if Defaults().Sync.TombstoneRetention != 720*time.Hour {
+		t.Fatal("expected 720 hours of tombstone retention by default")
+	}
+	t.Setenv("ENTITYBASE_AUTH_DISABLED", "true")
+	path := filepath.Join(t.TempDir(), "sync.yaml")
+	if err := os.WriteFile(path, []byte("sync:\n  tombstone_retention: 48h\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil || cfg.Sync.TombstoneRetention != 48*time.Hour {
+		t.Fatalf("retention=%s, err=%v", cfg.Sync.TombstoneRetention, err)
+	}
+	t.Setenv("ENTITYBASE_SYNC_TOMBSTONE_RETENTION", "72h")
+	cfg, err = Load(path)
+	if err != nil || cfg.Sync.TombstoneRetention != 72*time.Hour {
+		t.Fatalf("retention=%s, err=%v", cfg.Sync.TombstoneRetention, err)
+	}
+	t.Setenv("ENTITYBASE_SYNC_TOMBSTONE_RETENTION", "0s")
+	if _, err := Load(path); err == nil {
+		t.Fatal("expected invalid retention")
+	}
+	t.Setenv("ENTITYBASE_SYNC_TOMBSTONE_RETENTION", "-1h")
+	if _, err := Load(path); err == nil {
+		t.Fatal("expected negative retention to fail")
+	}
+}
+
 func TestRateLimitEnvironmentAndValidation(t *testing.T) {
 	t.Setenv("ENTITYBASE_AUTH_DISABLED", "true")
 	t.Setenv("ENTITYBASE_RATE_LIMIT_DISABLED", "true")

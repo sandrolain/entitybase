@@ -26,7 +26,12 @@ type Config struct {
 	Auth            AuthConfig      `yaml:"auth"`
 	RateLimit       RateLimitConfig `yaml:"rate_limit"`
 	CORS            CORSConfig      `yaml:"cors"`
+	Sync            SyncConfig      `yaml:"sync"`
 }
+type SyncConfig struct {
+	TombstoneRetention time.Duration `yaml:"tombstone_retention"`
+}
+
 type CORSConfig struct {
 	AllowedOrigins []string `yaml:"allowed_origins"`
 }
@@ -42,7 +47,7 @@ type TelemetryConfig struct {
 }
 
 func Defaults() Config {
-	return Config{DataAddress: "127.0.0.1:8080", AdminAddress: "127.0.0.1:8081", DataDir: "./data", BusyTimeout: 5 * time.Second, Synchronous: "NORMAL", ReadPoolSize: 4, ShutdownTimeout: 10 * time.Second, MaxBodySize: 10 << 20, Telemetry: TelemetryConfig{Headers: map[string]string{}}, Auth: DefaultAuthConfig(), RateLimit: RateLimitConfig{RequestsPerSecond: 20, Burst: 40}}
+	return Config{DataAddress: "127.0.0.1:8080", AdminAddress: "127.0.0.1:8081", DataDir: "./data", BusyTimeout: 5 * time.Second, Synchronous: "NORMAL", ReadPoolSize: 4, ShutdownTimeout: 10 * time.Second, MaxBodySize: 10 << 20, Telemetry: TelemetryConfig{Headers: map[string]string{}}, Auth: DefaultAuthConfig(), RateLimit: RateLimitConfig{RequestsPerSecond: 20, Burst: 40}, Sync: SyncConfig{TombstoneRetention: 720 * time.Hour}}
 }
 
 // Load reads an optional YAML file, applies ENTITYBASE_* overrides, and validates the result.
@@ -112,7 +117,7 @@ func Load(path string) (Config, error) {
 			c.Auth.Algorithms[i] = strings.TrimSpace(c.Auth.Algorithms[i])
 		}
 	}
-	for key, dst := range map[string]*time.Duration{"BUSY_TIMEOUT": &c.BusyTimeout, "SHUTDOWN_TIMEOUT": &c.ShutdownTimeout, "AUTH_CLOCK_SKEW": &c.Auth.ClockSkew, "AUTH_REFRESH_INTERVAL": &c.Auth.RefreshInterval, "AUTH_MAX_STALE": &c.Auth.MaxStale} {
+	for key, dst := range map[string]*time.Duration{"SYNC_TOMBSTONE_RETENTION": &c.Sync.TombstoneRetention, "BUSY_TIMEOUT": &c.BusyTimeout, "SHUTDOWN_TIMEOUT": &c.ShutdownTimeout, "AUTH_CLOCK_SKEW": &c.Auth.ClockSkew, "AUTH_REFRESH_INTERVAL": &c.Auth.RefreshInterval, "AUTH_MAX_STALE": &c.Auth.MaxStale} {
 		if v, ok := os.LookupEnv("ENTITYBASE_" + key); ok {
 			d, e := time.ParseDuration(v)
 			if e != nil {
@@ -166,6 +171,9 @@ func (c Config) Validate() error {
 	}
 	if c.RateLimit.RequestsPerSecond <= 0 || c.RateLimit.Burst < 1 {
 		return fmt.Errorf("rate_limit requests_per_second and burst must be positive")
+	}
+	if c.Sync.TombstoneRetention <= 0 {
+		return fmt.Errorf("sync.tombstone_retention must be positive")
 	}
 	for _, origin := range c.CORS.AllowedOrigins {
 		if !validOrigin(origin) {

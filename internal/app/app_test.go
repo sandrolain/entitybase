@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"github.com/lestrrat-go/jwx/v3/jwa"
 	"github.com/lestrrat-go/jwx/v3/jwk"
 	"github.com/lestrrat-go/jwx/v3/jws"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sandrolain/entitybase/internal/config"
+	"github.com/sandrolain/entitybase/internal/store"
 	"github.com/sandrolain/entitybase/internal/store/sqlite"
 )
 
@@ -270,5 +272,50 @@ func TestReloadOnHUPStopsWithLiveParentContext(t *testing.T) {
 	}
 	if ctx.Err() != nil {
 		t.Fatal(ctx.Err())
+	}
+}
+
+func TestTombstoneCleanupRunsPeriodicallyAndStops(t *testing.T) {
+	ctx := context.Background()
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "entitybase.db"), sqlite.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if err := db.WithTx(ctx, func(tx store.Tx) error {
+		if _, err := tx.PublishEntity(ctx, store.EntitySchema{Name: "items"}, []byte(`{}`), "hash", ""); err != nil {
+			return err
+		}
+		if err := tx.InsertRecord(ctx, "items", store.Record{ID: "gone", Data: []byte(`{}`)}); err != nil {
+			return err
+		}
+		return tx.DeleteRecord(ctx, store.EntitySchema{Name: "items"}, "gone", 1)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stop := startTombstoneCleanupEvery(ctx, db, time.Nanosecond, 5*time.Millisecond)
+	deadline := time.Now().Add(time.Second)
+	for {
+		_, err := db.ListChanges(ctx, store.ChangesQuery{Schema: store.EntitySchema{Name: "items"}, Incremental: true})
+		if errors.Is(err, store.ErrGone) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("periodic tombstone cleanup did not run")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	done := make(chan struct{})
+	go func() { stop(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("tombstone cleanup goroutine outlived stop")
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("cleanup canceled parent context: %v", ctx.Err())
 	}
 }

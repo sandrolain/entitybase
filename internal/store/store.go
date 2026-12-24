@@ -102,6 +102,46 @@ type Page struct {
 	NextCursor string
 	Total      *int
 }
+
+// ChangePosition orders feed entries by effective sequence and then record ID.
+type ChangePosition struct {
+	Seq int64
+	ID  string
+}
+
+// ChangesQuery selects one entity and one tenant. An empty tenant selects
+// records without a tenant. Since is exclusive (zero requests a full sync unless Incremental is set).
+// W is inclusive (zero captures the snapshot's current change counter).
+// After is an exclusive position within the window. Limit defaults to 100 and
+// is capped at 200. More signals that a page ended before the window was exhausted.
+type ChangesQuery struct {
+	Schema EntitySchema
+	Access *Access
+	Tenant string
+	Since  int64
+	// Incremental distinguishes an incremental request from an empty baseline.
+	Incremental bool
+	W           int64
+	After       ChangePosition
+	Limit       int
+}
+
+// Change is an upsert when Record is non-nil, or a remove carrying only its position.
+type Change struct {
+	ChangePosition
+	Record *Record
+}
+
+type ChangesPage struct {
+	Changes []Change
+	W       int64
+	More    bool
+}
+
+type SyncState struct {
+	HMACSecret [32]byte
+}
+
 type Store interface {
 	ReadSnapshot(context.Context, func(ReadSnapshot) error) error
 	ListEntities(context.Context) ([]EntityVersion, error)
@@ -111,6 +151,8 @@ type Store interface {
 	GetVisibleRecord(context.Context, EntitySchema, string, *Access) (Record, error)
 	GetVisibleRecords(context.Context, EntitySchema, []string, *Access) (map[string]Record, error)
 	Find(context.Context, FindQuery) (Page, error)
+	ListChanges(context.Context, ChangesQuery) (ChangesPage, error)
+	GetSyncState(context.Context) (SyncState, error)
 	FindInvalid(context.Context, string, int, string) (Page, error)
 	// ScanRecords visits a consistent read-only snapshot.
 	ScanRecords(context.Context, string, func(Record) error) error
@@ -127,6 +169,8 @@ type ReadSnapshot interface {
 	GetVisibleRecord(context.Context, EntitySchema, string, *Access) (Record, error)
 	GetVisibleRecords(context.Context, EntitySchema, []string, *Access) (map[string]Record, error)
 	Find(context.Context, FindQuery) (Page, error)
+	ListChanges(context.Context, ChangesQuery) (ChangesPage, error)
+	GetSyncState(context.Context) (SyncState, error)
 }
 type Tx interface {
 	ListEntities(context.Context) ([]EntityVersion, error)

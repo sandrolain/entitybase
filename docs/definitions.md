@@ -47,4 +47,6 @@ Il server conserva in una tabella di sistema un fingerprint SHA-256 dell'input J
 - `410` se il record associato allo stesso fingerprint è stato cancellato. Il ritentativo non lo ricrea.
 - `409` se l'ID è già occupato da un fingerprint diverso, un record creato con `POST` o una tombstone senza fingerprint. La risposta è identica in tutti questi casi e non espone informazioni sul record o sul tenant.
 
+Le tombstone sono conservate per `sync.tombstone_retention`, predefinito `720h` (30 giorni), configurabile anche con `ENTITYBASE_SYNC_TOMBSTONE_RETENTION`. La pulizia parte all'avvio e poi avviene ogni ora, in lotti. I dati dei record cancellati vengono rimossi con le tombstone. Il server conserva la sequenza più alta rimossa per rendere non validi i cursori precedenti; inoltre mantiene gli ID cancellati, così il `PUT` continua a rifiutarne il riuso. Un retry con fingerprint corrispondente continua a restituire `410` anche dopo la pulizia.
+
 L'autorizzazione `create` è richiesta anche per i ritentativi. Due richieste identiche concorrenti producono una sola creazione, con risposte `201` e `200`.

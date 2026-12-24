@@ -115,6 +115,8 @@ func (d *DB) migrate(ctx context.Context) error {
 			CREATE INDEX idx_tombstones_entity_record ON tombstones(entity,record_id);`)
 			return mapError(err)
 		},
+		migrateSyncState,
+		migrateTombstoneRetention,
 	}
 	return d.WithTx(ctx, func(tx store.Tx) error {
 		t := tx.(*transaction)

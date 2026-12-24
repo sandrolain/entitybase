@@ -16,6 +16,7 @@ func Run(t *testing.T, f Factory) {
 	entityTests(t, f)
 	t.Run("create fingerprints", func(t *testing.T) { fingerprintTests(t, f) })
 	t.Run("record changes", func(t *testing.T) { changeTests(t, f) })
+	t.Run("sync changes", func(t *testing.T) { syncTests(t, f) })
 	t.Run("access rules", func(t *testing.T) { accessTests(t, f) })
 	t.Run("related access rules", func(t *testing.T) { relatedAccessTests(t, f) })
 	t.Run("ping and audit", func(t *testing.T) {

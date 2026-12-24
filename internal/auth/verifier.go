@@ -76,6 +76,9 @@ func New(ctx context.Context, cfg config.AuthConfig, opts ...Option) (*Verifier,
 	return v, nil
 }
 
+// TenantClaim returns the configured tenant claim path.
+func (v *Verifier) TenantClaim() string { return v.cfg.Claims.Tenant }
+
 // Reload refreshes the JWKS without discarding the previous set on failure.
 func (v *Verifier) Reload(ctx context.Context) error {
 	if v.cache == nil {

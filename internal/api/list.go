@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -22,6 +23,17 @@ type ListInput struct {
 	Expand []string        `json:"expand"`
 }
 
+func readLimit(q url.Values) (int, error) {
+	if !q.Has("limit") {
+		return 20, nil
+	}
+	n, err := strconv.Atoi(q.Get("limit"))
+	if err != nil || n < 1 || n > 200 {
+		return 0, httpx.Fail(400, "Invalid limit")
+	}
+	return n, nil
+}
+
 func (s service) list(w http.ResponseWriter, r *http.Request, e catalog.Entry) error {
 	var in ListInput
 	if r.Method == "POST" {
@@ -34,13 +46,11 @@ func (s service) list(w http.ResponseWriter, r *http.Request, e catalog.Entry) e
 		if len(in.Expand) == 1 {
 			in.Expand = strings.Split(in.Expand[0], ",")
 		}
-		if q.Has("limit") {
-			n, err := strconv.Atoi(q.Get("limit"))
-			if err != nil || n < 1 {
-				return httpx.Fail(400, "Invalid limit")
-			}
-			in.Limit = &n
+		limit, err := readLimit(q)
+		if err != nil {
+			return err
 		}
+		in.Limit = &limit
 		if q.Has("count") {
 			b, err := strconv.ParseBool(q.Get("count"))
 			if err != nil {
