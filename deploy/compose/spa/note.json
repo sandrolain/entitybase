@@ -1,0 +1,16 @@
+{
+  "name": "note",
+  "schema": {
+    "type": "object",
+    "required": ["text"],
+    "properties": {
+      "text": { "type": "string" },
+      "owner": { "type": "string", "readOnly": true }
+    }
+  },
+  "defaults": { "owner": "$auth.sub" },
+  "rules": {
+    "read": "owner = $auth.sub",
+    "create": "owner = $auth.sub"
+  }
+}

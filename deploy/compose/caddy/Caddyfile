@@ -1,0 +1,32 @@
+# Development gateway: one HTTPS entry point on *.eb.localhost.
+{
+	auto_https off
+	admin off
+}
+
+(devtls) {
+	tls /secrets/tls.crt /secrets/tls.key
+}
+
+https://auth.eb.localhost:8443 {
+	import devtls
+	reverse_proxy https://authelia:8443 {
+		transport http {
+			tls_server_name auth.eb.localhost
+			tls_trust_pool file /secrets/tls.crt
+		}
+	}
+}
+
+# Data API only: the admin listener is deliberately not routed here.
+https://api.eb.localhost:8443 {
+	import devtls
+	reverse_proxy entitybase:8080
+}
+
+https://app.eb.localhost:8443 {
+	import devtls
+	root * /srv
+	try_files {path} /index.html
+	file_server
+}

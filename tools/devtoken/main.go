@@ -36,7 +36,7 @@ type tokenResponse struct {
 }
 
 func main() {
-	issuer := flag.String("issuer", "https://auth.entitybase.test:9091", "OIDC issuer URL")
+	issuer := flag.String("issuer", "https://auth.eb.localhost:8443", "OIDC issuer URL")
 	caFile := flag.String("ca", "", "CA certificate PEM file")
 	flag.Parse()
 	if err := run(*issuer, *caFile); err != nil {

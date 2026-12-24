@@ -243,7 +243,7 @@ Registro delle modifiche (senza endpoint):
 Uso da browser:
 
 - [x] CORS sul solo listener dati, con elenco di origini in configurazione (nessuna per default) ed esposizione di `ETag`, `Location` e `Retry-After`
-- [ ] Login da SPA con Authorization Code e PKCE documentato e provato dal browser (documentato e provato con uno script che simula la SPA; manca la prova in un browser): client pubblico, CORS di Authelia, refresh token
+- [x] Login da SPA con Authorization Code e PKCE documentato e provato dal browser: client pubblico, CORS di Authelia, refresh token
 
 **Fatto quando:** un client web su un'altra origine accede con PKCE, crea un record con ID proprio e ripete la richiesta senza duplicarlo; un duplicato su un campo `unique` è rifiutato; i test sui piani di esecuzione confermano l'uso degli indici; ogni scrittura e cancellazione ha il suo numero di sequenza.
 

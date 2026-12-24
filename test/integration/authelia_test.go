@@ -30,7 +30,7 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 )
 
-const autheliaOrigin = "https://auth.entitybase.test:9091"
+const autheliaOrigin = "https://auth.eb.localhost:8443"
 
 func TestAutheliaIntegration(t *testing.T) {
 	ctx := context.Background()
@@ -57,10 +57,10 @@ func TestAutheliaIntegration(t *testing.T) {
 	authelia, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
 			Image:        "authelia/authelia:4.39.28",
-			ExposedPorts: []string{"9091/tcp"},
+			ExposedPorts: []string{"8443/tcp"},
 			Networks:     []string{nw.Name},
 			NetworkAliases: map[string][]string{
-				nw.Name: {"auth.entitybase.test"},
+				nw.Name: {"auth.eb.localhost"},
 			},
 			Env: map[string]string{"X_AUTHELIA_CONFIG_FILTERS": "template"},
 			Files: []testcontainers.ContainerFile{
@@ -70,7 +70,7 @@ func TestAutheliaIntegration(t *testing.T) {
 				{Reader: strings.NewReader(string(keyPEM)), ContainerFilePath: "/secrets/tls.key", FileMode: 0600},
 				{Reader: strings.NewReader(string(oidcPEM)), ContainerFilePath: "/secrets/oidc.pem", FileMode: 0600},
 			},
-			WaitingFor: wait.ForHTTP("/api/health").WithPort("9091/tcp").WithTLS(true, trustOnly(t, certPEM)).WithStatusCodeMatcher(func(status int) bool { return status == http.StatusOK }).WithStartupTimeout(90 * time.Second),
+			WaitingFor: wait.ForHTTP("/api/health").WithPort("8443/tcp").WithTLS(true, trustOnly(t, certPEM)).WithStatusCodeMatcher(func(status int) bool { return status == http.StatusOK }).WithStartupTimeout(90 * time.Second),
 		},
 		Started: true,
 	})
@@ -83,7 +83,7 @@ func TestAutheliaIntegration(t *testing.T) {
 		}
 	})
 
-	mapped, err := authelia.MappedPort(ctx, "9091/tcp")
+	mapped, err := authelia.MappedPort(ctx, "8443/tcp")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,8 +157,8 @@ func developmentKeys(t *testing.T) (certPEM, keyPEM, oidcPEM []byte) {
 	}
 	template := &x509.Certificate{
 		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: "auth.entitybase.test"},
-		DNSNames:              []string{"auth.entitybase.test"},
+		Subject:               pkix.Name{CommonName: "auth.eb.localhost"},
+		DNSNames:              []string{"auth.eb.localhost"},
 		NotBefore:             time.Now().Add(-time.Minute),
 		NotAfter:              time.Now().Add(24 * time.Hour),
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment | x509.KeyUsageCertSign,
@@ -183,7 +183,7 @@ func trustOnly(t *testing.T, certPEM []byte) *tls.Config {
 	if !pool.AppendCertsFromPEM(certPEM) {
 		t.Fatal("failed to parse test CA certificate")
 	}
-	return &tls.Config{RootCAs: pool, ServerName: "auth.entitybase.test", MinVersion: tls.VersionTLS12}
+	return &tls.Config{RootCAs: pool, ServerName: "auth.eb.localhost", MinVersion: tls.VersionTLS12}
 }
 
 func autheliaClient(t *testing.T, mappedPort string, certPEM []byte) *http.Client {

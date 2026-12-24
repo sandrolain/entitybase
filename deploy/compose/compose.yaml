@@ -10,12 +10,12 @@ services:
       - "127.0.0.1:8081:8081"
     environment:
       ENTITYBASE_ADMIN_ADDRESS: 0.0.0.0:8081 # Compose must expose admin inside the container for the host port mapping.
-      ENTITYBASE_AUTH_ISSUER: https://auth.entitybase.test:9091
+      ENTITYBASE_AUTH_ISSUER: https://auth.eb.localhost:8443
       ENTITYBASE_AUTH_AUDIENCE: entitybase
-      ENTITYBASE_AUTH_JWKS_URL: https://auth.entitybase.test:9091/jwks.json
+      ENTITYBASE_AUTH_JWKS_URL: https://auth.eb.localhost:8443/jwks.json
       ENTITYBASE_AUTH_CLAIMS_ROLES: groups
       ENTITYBASE_AUTH_ADMIN_ROLE: admin
-      ENTITYBASE_CORS_ALLOWED_ORIGINS: ${ENTITYBASE_CORS_ALLOWED_ORIGINS:-http://localhost:5173}
+      ENTITYBASE_CORS_ALLOWED_ORIGINS: ${ENTITYBASE_CORS_ALLOWED_ORIGINS:-https://app.eb.localhost:8443,http://localhost:5173}
       SSL_CERT_FILE: /certs/tls.crt # trust the development certificate only
       ENTITYBASE_TELEMETRY_OTLP_ENDPOINT: openobserve:5081
       ENTITYBASE_TELEMETRY_INSECURE: "true"
@@ -26,23 +26,39 @@ services:
     depends_on:
       openobserve:
         condition: service_started
-      authelia:
+      caddy:
         condition: service_healthy
     restart: on-failure
 
   authelia:
     image: authelia/authelia:4.39.28
-    ports:
-      - "127.0.0.1:9091:9091"
     environment:
       X_AUTHELIA_CONFIG_FILTERS: template
     volumes:
       - ./authelia:/config
       - ./.secrets:/secrets:ro
+
+  caddy:
+    image: caddy:2.9.1-alpine
+    ports:
+      - "127.0.0.1:8443:8443"
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./spa:/srv:ro
+      - ./.secrets/tls.crt:/secrets/tls.crt:ro
+      - ./.secrets/tls.key:/secrets/tls.key:ro
+    depends_on:
+      authelia:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "--no-check-certificate", "https://auth.eb.localhost:8443/api/health"]
+      interval: 2s
+      retries: 30
     networks:
       default:
         aliases:
-          - auth.entitybase.test
+          # Containers must reach the issuer under the same name the browser uses.
+          - auth.eb.localhost
 
   openobserve:
     image: public.ecr.aws/zinclabs/openobserve:${OPENOBSERVE_VERSION:-v1.2.0}

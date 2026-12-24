@@ -36,9 +36,11 @@ tasks:
     dir: deploy/compose
     status:
       - test -s .secrets/tls.crt -a -s .secrets/tls.key -a -s .secrets/oidc.pem
+      - openssl x509 -in .secrets/tls.crt -noout -text | grep -q 'eb.localhost'
+      - openssl x509 -in .secrets/tls.crt -noout -text | grep -q 'CA:FALSE'
     cmds:
       - mkdir -p .secrets
-      - openssl req -x509 -newkey rsa:2048 -nodes -days 365 -keyout .secrets/tls.key -out .secrets/tls.crt -subj /CN=auth.entitybase.test -addext 'subjectAltName=DNS:auth.entitybase.test'
+      - openssl req -x509 -newkey rsa:2048 -nodes -days 365 -keyout .secrets/tls.key -out .secrets/tls.crt -subj /CN=eb.localhost -addext 'subjectAltName=DNS:*.eb.localhost' -addext 'extendedKeyUsage=serverAuth' -addext 'basicConstraints=critical,CA:FALSE'
       - openssl genrsa -out .secrets/oidc.pem 2048
       - chmod 644 .secrets/tls.crt
 
