@@ -324,10 +324,10 @@ Dipende da: fase 4c.
 
 Dipende da: fase 4d.
 
-- [ ] Campi ricercabili dichiarati nella definizione
-- [ ] Full text con FTS5 e sottostringa (tokenizer `trigram`, almeno 3 caratteri), aggiornati nella stessa transazione del record
-- [ ] Ricerca con regole e tenant applicati in SQL, ordinamento per rilevanza e paginazione
-- [ ] Ricostruzione degli indici di ricerca quando cambia la definizione
+- [x] Campi ricercabili dichiarati nella definizione
+- [x] Full text con FTS5 e sottostringa (tokenizer `trigram`, almeno 3 caratteri), aggiornati nella stessa transazione del record
+- [x] Ricerca con regole e tenant applicati in SQL, ordinamento per rilevanza e paginazione
+- [x] Ricostruzione degli indici di ricerca quando cambia la definizione
 
 La ricerca semantica è rimandata: si valuterà in un secondo momento (riferimento: l'implementazione di `sdt`).
 

@@ -30,6 +30,7 @@ type Definition struct {
 	Schema    json.RawMessage     `json:"schema"`
 	Defaults  map[string]any      `json:"defaults,omitempty"`
 	Indexes   []Index             `json:"indexes,omitempty"`
+	Search    []string            `json:"search,omitempty"`
 	Relations map[string]Relation `json:"relations,omitempty"`
 	Unique    [][]string          `json:"unique,omitempty"`
 	Query     Query               `json:"query,omitempty"`
@@ -150,7 +151,7 @@ func Parse(data []byte) (*Entity, error) {
 		switch k {
 		case "files", "webhooks":
 			return nil, fmt.Errorf("%s is not supported yet", k)
-		case "name", "schema", "defaults", "indexes", "relations", "unique", "query", "rules", "tests", "trash":
+		case "name", "schema", "defaults", "indexes", "search", "relations", "unique", "query", "rules", "tests", "trash":
 		default:
 			return nil, fmt.Errorf("unknown field %q", k)
 		}
@@ -337,6 +338,9 @@ func Parse(data []byte) (*Entity, error) {
 		f := fields[name]
 		f.Indexed = true
 		fields[name] = f
+	}
+	if err := validateSearch(d.Search, fields); err != nil {
+		return nil, err
 	}
 	if len(d.Unique) > 10 {
 		return nil, fmt.Errorf("at most 10 unique constraints are allowed")
@@ -1003,3 +1007,18 @@ func (e *Entity) CheckPatch(patch map[string]any) []Violation {
 
 // Operations lists the supported data access operations.
 func Operations() []string { return []string{"read", "create", "update", "delete", "restore"} }
+
+// validateSearch checks the fields of the text search indexes.
+func validateSearch(names []string, fields map[string]FieldInfo) error {
+	if len(names) > 10 {
+		return fmt.Errorf("at most 10 search fields are allowed")
+	}
+	seen := map[string]bool{}
+	for _, name := range names {
+		if field, ok := fields[name]; !ok || field.Kind != "string" || seen[name] {
+			return fmt.Errorf("search field %q must be a distinct string field", name)
+		}
+		seen[name] = true
+	}
+	return nil
+}

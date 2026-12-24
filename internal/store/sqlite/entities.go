@@ -273,7 +273,10 @@ func (t *transaction) SyncIndexes(ctx context.Context, s store.EntitySchema) err
 			return mapError(err)
 		}
 	}
-	return t.syncMembershipIndexes(ctx, s.Name, tbl, arrayFields)
+	if err := t.syncMembershipIndexes(ctx, s.Name, tbl, arrayFields); err != nil {
+		return err
+	}
+	return t.syncSearchIndexes(ctx, s, tbl)
 }
 
 // ValidateEntityChanges checks the resulting entity set while the publication write

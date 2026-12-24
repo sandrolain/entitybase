@@ -44,6 +44,12 @@ func findIn(ctx context.Context, tx querier, q store.FindQuery) (page store.Page
 	}
 	where = "(" + where + ") AND (" + access + ")"
 	args = append(args, accessArgs...)
+	if q.Search != nil {
+		if _, err = getEntity(ctx, tx, q.Schema.Name); err != nil {
+			return page, err
+		}
+		return searchIn(ctx, tx, q, where, args)
+	}
 	sort, keys, err := orderKeys(q.Schema, q.Sort)
 	if err != nil {
 		return page, err

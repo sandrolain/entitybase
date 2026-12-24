@@ -219,12 +219,12 @@ func register(m *http.ServeMux, c *catalog.Catalog, verifier *auth.Verifier, sin
 					response["content"] = map[string]any{"application/json": map[string]any{"schema": responseSchema}}
 				}
 				if isList {
-					props := map[string]any{"filter": map[string]any{"type": "object"}, "sort": map[string]any{"type": "string"}, "fields": map[string]any{"type": "string"}, "limit": map[string]any{"type": "integer"}, "cursor": map[string]any{"type": "string"}, "count": map[string]any{"type": "boolean"}, "expand": map[string]any{"type": "array", "description": "Direct paths (relation.nested_relation) or one-level inverse paths (entity.relation). Direct paths take precedence when ambiguous.", "items": map[string]any{"type": "string"}}}
+					props := map[string]any{"filter": map[string]any{"type": "object"}, "sort": map[string]any{"type": "string"}, "fields": map[string]any{"type": "string"}, "limit": map[string]any{"type": "integer"}, "cursor": map[string]any{"type": "string"}, "count": map[string]any{"type": "boolean"}, "search": map[string]any{"type": "string", "description": "Text search over the search fields, ordered by relevance; excludes sort."}, "match": map[string]any{"type": "string", "enum": []string{"words", "substring"}}, "expand": map[string]any{"type": "array", "description": "Direct paths (relation.nested_relation) or one-level inverse paths (entity.relation). Direct paths take precedence when ambiguous.", "items": map[string]any{"type": "string"}}}
 					if route.method == "post" {
 						op["requestBody"] = map[string]any{"required": true, "content": map[string]any{"application/json": map[string]any{"schema": map[string]any{"type": "object", "properties": props}}}}
 					} else {
 						params := []any{}
-						for _, key := range []string{"filter", "sort", "fields", "limit", "cursor", "count", "expand"} {
+						for _, key := range []string{"filter", "sort", "fields", "limit", "cursor", "count", "expand", "search", "match"} {
 							schema := props[key]
 							if key == "filter" {
 								schema = map[string]any{"type": "string"}

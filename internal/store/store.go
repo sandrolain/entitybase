@@ -9,10 +9,12 @@ import (
 )
 
 var (
-	ErrNotFound        = errors.New("not found")
-	ErrGone            = errors.New("gone")
-	ErrConflict        = errors.New("conflict")
-	ErrInvalidCursor   = errors.New("invalid cursor")
+	ErrNotFound      = errors.New("not found")
+	ErrGone          = errors.New("gone")
+	ErrConflict      = errors.New("conflict")
+	ErrInvalidCursor = errors.New("invalid cursor")
+	// ErrInvalidSearch covers unsearchable entities, texts and a requested sort.
+	ErrInvalidSearch   = errors.New("invalid search: it needs search fields, no sort, and a word or 3 characters")
 	ErrReferenced      = errors.New("referenced")
 	ErrUniqueViolation = errors.New("unique constraint violation")
 )
@@ -44,7 +46,9 @@ type EntitySchema struct {
 	Fields  []Field
 	Indexes [][]string
 	// FoldIndexes lists the string fields with a case insensitive index.
-	FoldIndexes    []string
+	FoldIndexes []string
+	// SearchFields lists the string fields covered by text search.
+	SearchFields   []string
 	Unique         [][]string
 	Relations      map[string]Relation
 	TenantScoped   bool
@@ -91,7 +95,14 @@ type Access struct {
 }
 
 // FindQuery requests a keyset page. Count includes all matching records before pagination.
+// Search is a text query over the search fields, ordered by relevance.
+type Search struct {
+	Text string
+	// Substring matches any part of the text instead of whole words.
+	Substring bool
+}
 type FindQuery struct {
+	Search *Search
 	Schema EntitySchema
 	Filter *query.Filter
 	Access *Access

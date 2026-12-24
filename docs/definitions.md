@@ -63,6 +63,21 @@ I filtri sui campi stringa hanno tre operatori in più:
 
 `GET /_admin/v1/entities/{entity}/explain?filter=...&sort=...` accetta la stessa sintassi delle liste e non esegue la query. Risponde con `indexes`, gli indici usati, `steps`, i passi del piano SQLite, e `full_scan`, vero se vengono lette tutte le righe della tabella, anche seguendo un indice usato solo per l'ordinamento. Con il tenant attivo una query senza indice adatto può risultare limitata al tenant anziché una scansione completa. Le regole sui record non sono considerate.
 
+## Ricerca testuale
+
+`search` elenca fino a 10 campi stringa, anche annidati, su cui cercare:
+
+```json
+"search": ["title", "info.note"]
+```
+
+`GET /api/v1/entities/{entity}?search=testo` (o `POST .../query` con `search`) cerca nei record leggibili e li ordina per rilevanza, quindi non accetta `sort`. Si combina con `filter`, `limit`, `count`, `fields` ed `expand`.
+
+- `match=words` (predefinito): tutte le parole, intere, senza distinzione di maiuscole e accenti (`elite` trova `Èlite`). Non riduce le parole alla radice: `attività` non trova `attivo`.
+- `match=substring`: il testo così com'è, anche dentro una parola, almeno 3 caratteri, senza distinzione di maiuscole.
+
+Il testo non è interpretato come sintassi di ricerca; il massimo è 256 byte e 20 parole. La paginazione procede per posizione, fino a 10000 risultati: scritture tra una pagina e l'altra possono spostare un risultato. Pubblicando campi di ricerca diversi gli indici vengono ricostruiti nella stessa transazione. La rilevanza tiene conto di quanto le parole sono frequenti in tutta l'entità, compresi record non leggibili e di altri tenant: il punteggio non viene restituito.
+
 ## Creazione con ID del client
 
 `PUT /api/v1/entities/{entity}/{id}` accetta un oggetto JSON (`application/json`) e un UUIDv7 canonico minuscolo. Alla prima creazione applica le stesse regole `create`, i default, i campi `readOnly` e i vincoli `unique` di `POST`. Restituisce `201` con `Location` e `ETag`.

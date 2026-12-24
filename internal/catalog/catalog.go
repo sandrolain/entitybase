@@ -54,6 +54,7 @@ func Schema(e *registry.Entity) store.EntitySchema {
 			s.Indexes = append(s.Indexes, append([]string(nil), index.Fields...))
 		}
 	}
+	s.SearchFields = append(s.SearchFields, e.Search...)
 	for field := range e.Relations {
 		s.Indexes = append(s.Indexes, []string{field})
 	}

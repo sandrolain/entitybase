@@ -21,6 +21,9 @@ type ListInput struct {
 	Cursor string          `json:"cursor"`
 	Count  bool            `json:"count"`
 	Expand []string        `json:"expand"`
+	// Search orders the results by relevance; Match is words or substring.
+	Search *string `json:"search"`
+	Match  string  `json:"match"`
 }
 
 func readLimit(q url.Values) (int, error) {
@@ -46,6 +49,11 @@ func (s service) list(w http.ResponseWriter, r *http.Request, e catalog.Entry) e
 		if len(in.Expand) == 1 {
 			in.Expand = strings.Split(in.Expand[0], ",")
 		}
+		if q.Has("search") {
+			text := q.Get("search")
+			in.Search = &text
+		}
+		in.Match = q.Get("match")
 		limit, err := readLimit(q)
 		if err != nil {
 			return err
@@ -65,6 +73,9 @@ func (s service) list(w http.ResponseWriter, r *http.Request, e catalog.Entry) e
 		if limit < 1 || limit > 200 {
 			return httpx.Fail(400, "Invalid limit")
 		}
+	}
+	if in.Match != "" && in.Match != "words" && in.Match != "substring" || in.Match != "" && in.Search == nil {
+		return httpx.Fail(400, "Invalid match")
 	}
 	release := s.c.Read()
 	e, err := entry(s.c, e.Version.Name)
@@ -97,6 +108,9 @@ func (s service) list(w http.ResponseWriter, r *http.Request, e catalog.Entry) e
 			}
 		}
 		fq := store.FindQuery{Access: restriction, Schema: root.Schema, Limit: limit, Cursor: in.Cursor, Count: in.Count}
+		if in.Search != nil {
+			fq.Search = &store.Search{Text: *in.Search, Substring: in.Match == "substring"}
+		}
 		if len(in.Filter) > 0 {
 			fq.Filter, err = query.ParseFilter(in.Filter)
 			if err != nil {

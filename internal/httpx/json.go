@@ -48,7 +48,7 @@ func Error(w http.ResponseWriter, r *http.Request, err error) {
 		WriteProblem(w, 410, "Gone")
 	case errors.Is(err, store.ErrConflict), errors.Is(err, store.ErrReferenced):
 		WriteProblem(w, 409, "Conflict")
-	case errors.Is(err, store.ErrInvalidCursor), errors.As(err, &qe):
+	case errors.Is(err, store.ErrInvalidCursor), errors.Is(err, store.ErrInvalidSearch), errors.As(err, &qe):
 		WriteProblem(w, 400, err.Error())
 	case errors.As(err, &tooLarge):
 		WriteProblem(w, 413, "Request Entity Too Large")
