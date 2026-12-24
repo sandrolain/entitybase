@@ -103,6 +103,7 @@ Libreria standard per router, log (`slog`), HMAC e test. Parser delle regole scr
 | Traguardo | Fasi | Risultato |
 | :--- | :--- | :--- |
 | **v0.1** | 1-4b | Backend protetto e usabile da un client web: storage, CRUD, regole, relazioni, sincronizzazione |
+| **v0.2** | 4c-4e | Cestino, indici sul contenuto JSON e ricerca testuale |
 | **v1.0** | 5-8 | Prodotto completo: MCP, file, webhook, esercizio |
 | **Successivo** | 9 | CLI di controllo remota |
 
@@ -289,6 +290,44 @@ Dipende da: fase 4.
 Aggiunto in chiusura: un solo processo per cartella dati; `restore` invalida i cursori di sincronizzazione. La prova sul caso reale non ha richiesto modifiche al formato delle definizioni.
 
 **Fatto quando:** seguendo il README si ottiene un'entità protetta e funzionante, un backup ripristinato supera i test e le correzioni emerse dalla prova sono nel piano.
+
+### Fase 4c: cestino
+
+Dipende da: fase 4b.
+
+- [ ] Attivazione per entità (`"trash": {"retention": "30d"}`); `DELETE` resta invariato per il client
+- [ ] Elenco del cestino, ripristino e cancellazione definitiva
+- [ ] Una cascata finisce nel cestino come gruppo e si ripristina in blocco, con il permesso controllato sul record di partenza
+- [ ] In una cascata vale l'impostazione del record di partenza: se ha il cestino si conserva tutto il gruppo, altrimenti si cancella tutto
+- [ ] Pubblicazione rifiutata se un'entità con cestino dipende in cascata da una senza
+- [ ] Ripristina chi soddisfa la regola `delete` sul documento cancellato; regola `restore` facoltativa
+- [ ] Ripristino con stesso ID e revisione successiva, visibile alla sincronizzazione; `409` senza modifiche se un valore `unique` è stato riusato o manca un record collegato
+
+**Fatto quando:** un record e una cascata si ripristinano con i loro riferimenti, i casi di conflitto non lasciano modifiche e nessuno vede il cestino altrui.
+
+### Fase 4d: indici sul contenuto JSON
+
+Dipende da: fase 4c.
+
+- [ ] Campi annidati (`address.city`) in indici, filtri, ordinamenti e regole
+- [ ] Elementi degli array indicizzati, per `contains` in filtri e regole senza scansione
+- [ ] Confronto e prefisso senza distinzione tra maiuscole e minuscole
+- [ ] Comando `explain` per sapere se una query usa un indice
+
+**Fatto quando:** i test sui piani di esecuzione mostrano l'uso degli indici in tutti i casi, con e senza tenant.
+
+### Fase 4e: ricerca per sottostringa e full text
+
+Dipende da: fase 4d.
+
+- [ ] Campi ricercabili dichiarati nella definizione
+- [ ] Full text con FTS5 e sottostringa (tokenizer `trigram`, almeno 3 caratteri), aggiornati nella stessa transazione del record
+- [ ] Ricerca con regole e tenant applicati in SQL, ordinamento per rilevanza e paginazione
+- [ ] Ricostruzione degli indici di ricerca quando cambia la definizione
+
+La ricerca semantica è rimandata: si valuterà in un secondo momento (riferimento: l'implementazione di `sdt`).
+
+**Fatto quando:** la ricerca non restituisce né conta record non leggibili, e resta coerente dopo modifiche, cancellazioni e ripristini.
 
 ### Fase 5: server MCP (dati)
 
