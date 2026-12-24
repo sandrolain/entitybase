@@ -68,11 +68,11 @@ func TestIndexPlans(t *testing.T) {
 			{"time", nil, nil, nil, "idx_time_items"},
 		} {
 			t.Run(fmt.Sprintf("%t/%s", tenantScoped, tc.name), func(t *testing.T) {
-				where, args, err := compileFilter(schema, tc.filter)
+				where, args, err := (compiler{}).compileFilter(schema, tc.filter)
 				if err != nil {
 					t.Fatal(err)
 				}
-				access, params, err := compileAccess(schema, &store.Access{Tenant: tenant, Subject: "user12", Rule: tc.rule}, nil)
+				access, params, err := (compiler{}).compileAccess(schema, &store.Access{Tenant: tenant, Subject: "user12", Rule: tc.rule}, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -125,7 +125,7 @@ func TestCompoundIndexPlan(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	where, args, err := compileFilter(s, &query.Filter{And: []*query.Filter{{Field: "owner", Op: "eq", Value: "alice"}, {Field: "score", Op: "eq", Value: 4}}})
+	where, args, err := (compiler{}).compileFilter(s, &query.Filter{And: []*query.Filter{{Field: "owner", Op: "eq", Value: "alice"}, {Field: "score", Op: "eq", Value: 4}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,6 +148,83 @@ func TestCompoundIndexPlan(t *testing.T) {
 	}
 	if !strings.Contains(plan.String(), "idx_compound_14_compound_items_5_owner_5_score") {
 		t.Fatalf("compound index not used: %s", plan.String())
+	}
+}
+
+func TestNestedIndexPlansAndTypeGuard(t *testing.T) {
+	ctx := context.Background()
+	db := factory(t)
+	defer func() { _ = db.Close() }()
+	for _, tenantScoped := range []bool{false, true} {
+		name := "nested_plain"
+		if tenantScoped {
+			name = "nested_tenant"
+		}
+		s := store.EntitySchema{Name: name, TenantScoped: tenantScoped, Fields: []store.Field{{Name: "address.city", Kind: "string"}}, Indexes: [][]string{{"address.city"}}}
+		if err := db.WithTx(ctx, func(tx store.Tx) error {
+			if _, err := tx.PublishEntity(ctx, s, []byte(`{}`), "h", ""); err != nil {
+				return err
+			}
+			for i := range 40 {
+				data := `{"address":{"city":"rome"}}`
+				if i == 0 {
+					data = `{"address":"rome"}`
+				}
+				if err := tx.InsertRecord(ctx, s.Name, store.Record{ID: fmt.Sprint(i), TenantID: fmt.Sprint(i % 2), Data: []byte(data)}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		filter, filterArgs, err := (compiler{}).compileFilter(s, &query.Filter{Field: "address.city", Op: "eq", Value: "rome"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		where := filter
+		args := []any{}
+		if tenantScoped {
+			where = "tenant_id=? AND " + where
+			args = append(args, "1")
+		}
+		args = append(args, filterArgs...)
+		rows, err := db.reader.QueryContext(ctx, "EXPLAIN QUERY PLAN SELECT id FROM "+quote("ent_"+name)+" WHERE "+where, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plan strings.Builder
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			plan.WriteString(detail)
+		}
+		if err := rows.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(plan.String(), indexName(name, "address.city")) {
+			t.Errorf("tenant=%v nested index not used: %s", tenantScoped, plan.String())
+		}
+		var matched int
+		if err := db.reader.QueryRowContext(ctx, "SELECT count(*) FROM "+quote("ent_"+name)+" WHERE "+where, args...).Scan(&matched); err != nil {
+			t.Fatal(err)
+		}
+		want := 39
+		if tenantScoped {
+			want = 20
+		}
+		if matched != want {
+			t.Errorf("tenant=%v matched=%d want=%d (non-object parent must be absent)", tenantScoped, matched, want)
+		}
+	}
+	if indexName("items", "a.b") == indexName("items", "a_b") {
+		t.Fatal("nested and flat field index names collide")
+	}
+	if _, err := resolve(store.EntitySchema{Fields: []store.Field{{Name: `a'); DROP TABLE ent_items; --`, Kind: "string"}}}, `a'); DROP TABLE ent_items; --`); err == nil {
+		t.Fatal("unsafe field path accepted")
 	}
 }
 
@@ -187,7 +264,7 @@ func TestIndexedRuleEquivalence(t *testing.T) {
 							t.Fatal(err)
 						}
 						access := &store.Access{Subject: subject, Tenant: subject, Rule: rule}
-						optimized, args, err := compileRule(schema, access, rule, nil, false)
+						optimized, args, err := (compiler{}).compileRule(schema, access, rule, nil, false, false)
 						if err != nil {
 							t.Fatal(err)
 						}
@@ -280,4 +357,47 @@ func TestCatalogRepairsIndexes(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("others")
+}
+
+func TestStringOperatorPlans(t *testing.T) {
+	for _, tenant := range []bool{false, true} {
+		db := factory(t)
+		defer func() { _ = db.Close() }()
+		schema := store.EntitySchema{Name: "notes", TenantScoped: tenant, Fields: []store.Field{{Name: "title", Kind: "string"}},
+			Indexes: [][]string{{"title"}}, FoldIndexes: []string{"title"}}
+		if err := db.WithTx(context.Background(), func(tx store.Tx) error {
+			_, err := tx.PublishEntity(context.Background(), schema, []byte(`{}`), "h", "")
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for _, op := range []string{"prefix", "iprefix", "ieq"} {
+			where, args, err := (compiler{}).compileFilter(schema, &query.Filter{Field: "title", Op: op, Value: "Ab"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tenant {
+				where, args = "tenant_id=? AND "+where, append([]any{"a"}, args...)
+			}
+			rows, err := db.reader.QueryContext(context.Background(), "EXPLAIN QUERY PLAN SELECT id FROM ent_notes WHERE "+where, args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var plan strings.Builder
+			for rows.Next() {
+				var a, b, c int
+				var detail string
+				if err := rows.Scan(&a, &b, &c, &detail); err != nil {
+					t.Fatal(err)
+				}
+				plan.WriteString(detail + "\n")
+			}
+			if err := rows.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(plan.String(), "SEARCH ent_notes USING") || !strings.Contains(plan.String(), "<expr>>?") && !strings.Contains(plan.String(), "<expr>=?") {
+				t.Errorf("tenant=%v %s: %s", tenant, op, plan.String())
+			}
+		}
+	}
 }

@@ -216,6 +216,26 @@ func TestArrayContainsFilterIntegration(t *testing.T) {
 	}
 }
 
+func TestNestedFieldIntegration(t *testing.T) {
+	raw := []byte(`{"name":"items","indexes":["address.city","address.geo.lat"],"unique":[["address.city"]],"rules":{"update":"address.city = $old.address.city"},"schema":{"type":"object","properties":{"address":{"type":"object","properties":{"city":{"type":"string"},"geo":{"type":"object","properties":{"lat":{"type":"number"}}}}}}}}`)
+	e, err := Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k, allowed, declared := e.ResolveField("address.city"); k != "string" || !allowed || !declared {
+		t.Fatalf("resolve: %s %v %v", k, allowed, declared)
+	}
+	if _, _, declared := e.ResolveField("address.nope"); declared {
+		t.Fatal("unknown nested field declared")
+	}
+	for _, bad := range []string{"address..city", "address.city.extra.more.too_much"} {
+		input := strings.Replace(string(raw), "address.city", bad, 1)
+		if _, err := Parse([]byte(input)); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
 func TestUnsafeSchemaRejected(t *testing.T) {
 	for _, schema := range []string{
 		`{"type":"object","properties":{"a":{"$ref":"#/$defs/locked"}},"$defs":{"locked":{"type":"string","readOnly":true}}}`,

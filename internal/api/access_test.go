@@ -461,3 +461,21 @@ func TestMutationRulesPrecedeUniqueConflicts(t *testing.T) {
 		t.Fatalf("denied patch changed revision: %s", got)
 	}
 }
+
+func TestIndexedContainsAfterPatch(t *testing.T) {
+	f := setup(t, true)
+	f.publish(t, `{"name":"orders","schema":{"type":"object","properties":{"tags":{"type":"array","items":{"type":"string"}}}},"indexes":["tags"],"rules":{"read":"tags contains $auth.sub","create":"tags contains $auth.sub","update":"tags contains $auth.sub"}}`, 201)
+	created := f.req(t, f.data, "owner", "POST", base, `{"tags":["alice","before"]}`, "", 201)
+	path := created.Header().Get("Location")
+	check := func(user, value string, want int) {
+		t.Helper()
+		body := `{"filter":{"field":"tags","op":"contains","value":"` + value + `"},"count":true}`
+		checkPage(t, f.req(t, f.data, user, "POST", base+"/query", body, "", 200), want)
+	}
+	check("owner", "before", 1)
+	f.req(t, f.data, "owner", "PATCH", path, `{"tags":["alice","after"]}`, created.Header().Get("ETag"), 200)
+	check("owner", "before", 0)
+	check("owner", "after", 1)
+	check("other", "after", 0)
+	check("otherTenant", "after", 0)
+}

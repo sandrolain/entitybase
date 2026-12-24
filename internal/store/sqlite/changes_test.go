@@ -47,7 +47,7 @@ func TestChangesPlan(t *testing.T) {
 				t.Fatal(err)
 			}
 			q := store.ChangesQuery{Schema: child, Tenant: tenant, Access: &store.Access{Rule: rule, Subject: "alice"}, Since: 1, W: 2, Limit: 10}
-			stmt, args, err := changesSQL(q)
+			stmt, args, err := (compiler{}).changesSQL(q)
 			if err != nil {
 				t.Fatal(err)
 			}

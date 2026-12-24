@@ -31,7 +31,7 @@ func validateSchema(s store.EntitySchema) error {
 	}
 	fields := map[string]bool{}
 	for _, f := range s.Fields {
-		if !validName.MatchString(f.Name) || fields[f.Name] {
+		if _, ok := jsonPath(f.Name); !ok || fields[f.Name] {
 			return fmt.Errorf("invalid or duplicate field %q", f.Name)
 		}
 		switch f.Kind {
@@ -45,7 +45,7 @@ func validateSchema(s store.EntitySchema) error {
 	for _, f := range s.Fields {
 		kinds[f.Name] = f.Kind
 	}
-	for _, group := range append(append([][]string{}, s.Indexes...), s.Unique...) {
+	for i, group := range append(append([][]string{}, s.Indexes...), s.Unique...) {
 		if len(group) < 1 || len(group) > 5 {
 			return fmt.Errorf("invalid index field count")
 		}
@@ -54,8 +54,8 @@ func validateSchema(s store.EntitySchema) error {
 			if !fields[n] {
 				return fmt.Errorf("unknown index field %q", n)
 			}
-			if kinds[n] == "array" && s.Relations[n].Kind != "many" {
-				return fmt.Errorf("index field %q must be scalar", n)
+			if kinds[n] == "array" && (i >= len(s.Indexes) || len(group) != 1) {
+				return fmt.Errorf("array field %q requires a standalone index", n)
 			}
 			if seen[n] {
 				return fmt.Errorf("duplicate index field %q", n)
@@ -182,12 +182,16 @@ func (t *transaction) SyncIndexes(ctx context.Context, s store.EntitySchema) err
 	definition := func(name, columns string) string {
 		return "CREATE INDEX " + quote(name) + " ON " + tbl + " (" + prefix + columns + ")"
 	}
+	arrayFields := membershipFields(s)
 	desired := map[string]string{}
 	timeName := "idx_time_" + s.Name
 	desired[timeName] = definition(timeName, "created_at DESC,id")
 	changeName := "idx_change_" + s.Name
 	desired[changeName] = changeIndexSQL(s.Name, tbl, s.TenantScoped)
 	for _, fields := range s.Indexes {
+		if arrayFields[fields[0]] {
+			continue
+		}
 		var exprs []string
 		for _, field := range fields {
 			f, err := resolve(s, field)
@@ -212,6 +216,17 @@ func (t *transaction) SyncIndexes(ctx context.Context, s store.EntitySchema) err
 			name := compoundIndexName(s.Name, fields)
 			desired[name] = definition(name, cols+",created_at DESC,id")
 		}
+	}
+	for _, field := range s.FoldIndexes {
+		f, err := resolve(s, field)
+		if err != nil {
+			return err
+		}
+		if f.kind != "string" {
+			return fmt.Errorf("fold index field %q must be a string", field)
+		}
+		name := fmt.Sprintf("idx_fold_%d_%s_%s", len(s.Name), s.Name, field)
+		desired[name] = definition(name, foldFunction+"("+f.canonical()+"),created_at DESC,id")
 	}
 	for i, fields := range s.Unique {
 		var exprs []string
@@ -258,7 +273,7 @@ func (t *transaction) SyncIndexes(ctx context.Context, s store.EntitySchema) err
 			return mapError(err)
 		}
 	}
-	return nil
+	return t.syncMembershipIndexes(ctx, s.Name, tbl, arrayFields)
 }
 
 // ValidateEntityChanges checks the resulting entity set while the publication write

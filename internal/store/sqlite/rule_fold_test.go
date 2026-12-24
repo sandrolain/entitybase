@@ -15,11 +15,11 @@ func TestRoleChecksAreFolded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	where, args, err := compileRule(s, &store.Access{Subject: "ann", Roles: []string{"manager"}}, rule, nil, false)
+	where, args, err := (compiler{}).compileRule(s, &store.Access{Subject: "ann", Roles: []string{"manager"}}, rule, nil, false, false)
 	if err != nil || where != "1" || len(args) != 0 {
 		t.Fatalf("manager: %q %v %v", where, args, err)
 	}
-	where, args, err = compileRule(s, &store.Access{Subject: "ann"}, rule, nil, false)
+	where, args, err = (compiler{}).compileRule(s, &store.Access{Subject: "ann"}, rule, nil, false, false)
 	if err != nil || where == "1" || where == "0" || len(args) != 1 {
 		t.Fatalf("owner only: %q %v %v", where, args, err)
 	}

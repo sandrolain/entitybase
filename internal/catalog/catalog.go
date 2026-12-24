@@ -2,7 +2,6 @@ package catalog
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -49,21 +48,19 @@ func Schema(e *registry.Entity) store.EntitySchema {
 		s.Relations[field] = store.Relation{Entity: relation.Entity, Kind: relation.Kind, OnDelete: relation.OnDelete}
 	}
 	for _, index := range e.Indexes {
-		s.Indexes = append(s.Indexes, append([]string(nil), index.Fields...))
+		if index.Fold {
+			s.FoldIndexes = append(s.FoldIndexes, index.Fields[0])
+		} else {
+			s.Indexes = append(s.Indexes, append([]string(nil), index.Fields...))
+		}
 	}
 	for field := range e.Relations {
 		s.Indexes = append(s.Indexes, []string{field})
 	}
-	var root struct{ Properties map[string]json.RawMessage }
-	_ = json.Unmarshal(e.Schema, &root)
-	for name := range root.Properties {
-		field, declared := e.Field(name)
-		kind, _, scalar := e.ResolveField(name)
-		arrayScalar := field.Kind == "array" && (field.ItemsKind == "string" || field.ItemsKind == "number" || field.ItemsKind == "integer" || field.ItemsKind == "boolean")
-		if declared && (scalar && field.Kind != "array" || arrayScalar) {
-			if field.Kind == "array" {
-				kind = "array"
-			}
+	for name := range e.Fields() {
+		kind, _, declared := e.ResolveField(name)
+		_, arrayScalar := e.ResolveArrayItem(name)
+		if declared && (kind != "array" || arrayScalar) {
 			s.Fields = append(s.Fields, store.Field{Name: name, Kind: string(kind)})
 		}
 	}

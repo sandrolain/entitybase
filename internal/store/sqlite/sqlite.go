@@ -335,6 +335,9 @@ func (v readSnapshot) GetVisibleRecord(ctx context.Context, schema store.EntityS
 func (v readSnapshot) GetVisibleRecords(ctx context.Context, schema store.EntitySchema, ids []string, access *store.Access) (map[string]store.Record, error) {
 	return visibleRecords(ctx, v.tx, schema, ids, access)
 }
+func (v readSnapshot) Explain(ctx context.Context, q store.FindQuery) ([]string, error) {
+	return explainIn(ctx, v.tx, q)
+}
 func (v readSnapshot) Find(ctx context.Context, q store.FindQuery) (store.Page, error) {
 	return findIn(ctx, v.tx, q)
 }

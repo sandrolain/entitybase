@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math/big"
@@ -13,7 +14,22 @@ import (
 	"github.com/sandrolain/entitybase/internal/store"
 )
 
-func jsonExpr(field string) string { return "json_extract(data,'$." + field + "')" }
+func jsonPath(field string) (string, bool) {
+	parts := strings.Split(field, ".")
+	if len(parts) < 1 || len(parts) > 4 {
+		return "", false
+	}
+	for _, part := range parts {
+		if !validName.MatchString(part) {
+			return "", false
+		}
+	}
+	return "$." + strings.Join(parts, "."), true
+}
+func jsonExpr(field string) string {
+	path, _ := jsonPath(field)
+	return "json_extract(data,'" + path + "')"
+}
 
 type fieldSQL struct{ value, kind, guard string }
 
@@ -35,7 +51,11 @@ func resolve(s store.EntitySchema, name string) (fieldSQL, error) {
 		if f.Name != name {
 			continue
 		}
-		typ := "json_type(data,'$." + name + "')"
+		path, valid := jsonPath(name)
+		if !valid {
+			return fieldSQL{}, fmt.Errorf("invalid field path %q", name)
+		}
+		typ := "json_type(data,'" + path + "')"
 		guard := ""
 		switch f.Kind {
 		case "string":
@@ -90,7 +110,37 @@ func bindValue(f fieldSQL, name string, v any) (any, error) {
 	}
 	return nil, fmt.Errorf("invalid value for %q", name)
 }
-func compileFilter(s store.EntitySchema, f *query.Filter) (string, []any, error) {
+
+// The schema and the SELECT must be read from the same SQLite snapshot:
+// publication can remove an index while a caller still holds an older entity.
+type compiler struct {
+	ctx    context.Context
+	db     querier
+	tenant string
+}
+
+func (c compiler) contains(entity, field, source, rhs string, args []any) (string, []any, error) {
+	if c.db == nil {
+		return "", nil, nil
+	}
+	name := membershipName(entity, "table_"+field)
+	var exists bool
+	err := c.db.QueryRowContext(c.ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)", name).Scan(&exists)
+	if err != nil || !exists {
+		return "", nil, mapError(err)
+	}
+	where := "item.kind=" + membershipKind("json_type(rhs)") + " AND item.value=json_extract(rhs,'$')"
+	if c.tenant != "" {
+		where += " AND item.tenant_id=?"
+		args = append(args, c.tenant)
+	}
+	// IDs are globally unique within an entity. For a constant RHS this is
+	// an independent range lookup, which can drive primary-key seeks.
+	return source + ".id IN (SELECT item.record_id FROM (SELECT " + rhs + " AS rhs) CROSS JOIN " +
+		quote(name) + " AS item WHERE " + where + ")", args, nil
+}
+
+func (c compiler) compileFilter(s store.EntitySchema, f *query.Filter) (string, []any, error) {
 	if f == nil {
 		return "1", nil, nil
 	}
@@ -102,7 +152,7 @@ func compileFilter(s store.EntitySchema, f *query.Filter) (string, []any, error)
 		parts := make([]string, 0, len(group))
 		var args []any
 		for _, child := range group {
-			part, values, err := compileFilter(s, child)
+			part, values, err := c.compileFilter(s, child)
 			if err != nil {
 				return "", nil, err
 			}
@@ -135,6 +185,13 @@ func compileFilter(s store.EntitySchema, f *query.Filter) (string, []any, error)
 		if err != nil {
 			return "", nil, err
 		}
+		tbl, err := table(s.Name)
+		if err != nil {
+			return "", nil, err
+		}
+		if indexed, args, err := c.contains(s.Name, f.Field, tbl, "json(?)", []any{string(encoded)}); indexed != "" || err != nil {
+			return indexed, args, err
+		}
 		predicate, err := ruleComparison("contains")
 		if err != nil {
 			return "", nil, err
@@ -157,6 +214,9 @@ func compileFilter(s store.EntitySchema, f *query.Filter) (string, []any, error)
 			marks = append(marks, "?")
 		}
 		return expr + " IN (" + strings.Join(marks, ",") + ")", args, nil
+	}
+	if f.Op == "ieq" || f.Op == "prefix" || f.Op == "iprefix" {
+		return compileString(field, f)
 	}
 	ops := map[string]string{"eq": "=", "ne": "<>", "lt": "<", "lte": "<=", "gt": ">", "gte": ">="}
 	op, ok := ops[f.Op]
@@ -220,18 +280,19 @@ func exactInt64(n json.Number) (int64, bool) {
 	return rational.Num().Int64(), true
 }
 
-func compileAccess(s store.EntitySchema, access *store.Access, old []byte) (string, []any, error) {
-	return compileScopedAccess(s, access, old, false)
+func (c compiler) compileAccess(s store.EntitySchema, access *store.Access, old []byte) (string, []any, error) {
+	return c.compileScopedAccess(s, access, old, false, false)
 }
 
-func compileScopedAccess(s store.EntitySchema, access *store.Access, old []byte, trash bool) (string, []any, error) {
+func (c compiler) compileScopedAccess(s store.EntitySchema, access *store.Access, old []byte, trash, proposed bool) (string, []any, error) {
 	if access == nil {
 		return "1", nil, nil
 	}
 	if access.Deny {
 		return "0", nil, nil
 	}
-	where, args, err := compileRule(s, access, access.Rule, old, trash)
+	c.tenant = access.Tenant
+	where, args, err := c.compileRule(s, access, access.Rule, old, trash, proposed)
 	if err != nil {
 		return "", nil, err
 	}
@@ -262,7 +323,7 @@ func joinRules(parts []string, args []any, join string) (string, []any) {
 	return "(" + strings.Join(parts, join) + ")", args
 }
 
-func compileRule(s store.EntitySchema, access *store.Access, rule *query.Rule, old []byte, trash bool) (string, []any, error) {
+func (c compiler) compileRule(s store.EntitySchema, access *store.Access, rule *query.Rule, old []byte, trash, proposed bool) (string, []any, error) {
 	if rule == nil {
 		return "1", nil, nil
 	}
@@ -277,7 +338,7 @@ func compileRule(s store.EntitySchema, access *store.Access, rule *query.Rule, o
 			if child == nil {
 				return "", nil, fmt.Errorf("nil rule condition")
 			}
-			part, values, err := compileRule(s, access, child, old, trash)
+			part, values, err := c.compileRule(s, access, child, old, trash, proposed)
 			if err != nil {
 				return "", nil, err
 			}
@@ -329,6 +390,27 @@ func compileRule(s store.EntitySchema, access *store.Access, rule *query.Rule, o
 	// booleans with numbers, or strings with their numeric representations.
 	legacy := "(SELECT " + predicate + " FROM (SELECT " + left.expr + " AS lhs, " + right.expr + " AS rhs))"
 	args := append(left.args, right.args...)
+	if rule.Op == "contains" && !trash {
+		entity, source := s.Name, ""
+		switch {
+		case rule.Left.Kind == query.RuleRelated:
+			entity, source = s.Relations[rule.Left.Relation].Entity, "related_left"
+		case !proposed && (rule.Left.Kind == query.RuleField || rule.Left.Kind == query.RuleOld && old == nil):
+			source, err = table(entity)
+			if err != nil {
+				return "", nil, err
+			}
+		}
+		if source != "" {
+			indexed, params, err := c.contains(entity, rule.Left.Name, source, right.expr, right.args)
+			if err != nil {
+				return "", nil, err
+			}
+			if indexed != "" {
+				legacy, args = indexed, params
+			}
+		}
+	}
 	for _, relation := range []ruleRelation{rightRelation, leftRelation} {
 		if relation.from != "" {
 			legacy = "EXISTS (SELECT 1 FROM " + relation.from + " WHERE " + relation.link + " AND " + legacy + ")"
@@ -458,7 +540,10 @@ func ruleOperand(s store.EntitySchema, access *store.Access, operand query.Opera
 	case query.RuleField, query.RuleOld:
 		for _, field := range s.Fields {
 			if field.Name == operand.Name {
-				path := "$." + field.Name
+				path, valid := jsonPath(field.Name)
+				if !valid {
+					return ruleValue{}, fmt.Errorf("invalid field path %q", field.Name)
+				}
 				if operand.Kind == query.RuleOld && old != nil {
 					return ruleValue{expr: "(? -> ?)", args: []any{string(old), path}}, nil
 				}

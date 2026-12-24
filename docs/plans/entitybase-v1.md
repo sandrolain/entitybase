@@ -202,7 +202,7 @@ Scelte fatte durante l'implementazione:
 - Senza autenticazione il server parte solo con `auth.disabled` ed entrambi i listener su loopback.
 - Authelia 4.39.28 soddisfa i requisiti: Pocket ID non serve. I token `client_credentials` non hanno gruppi, quindi le regole ammettono `$auth.sub = "nome-servizio"`.
 - La correzione admin dei record vale solo per quelli non conformi e, con il tenant, solo nel tenant dell'admin.
-- `contains` nei filtri richiede `query.unindexed`, perché gli array non sono indicizzabili.
+- `contains` nei filtri richiede `query.unindexed`, solo per i campi array privi di indice.
 - Numeri con valore assoluto da 2^63 in su rifiutati.
 
 **Fatto quando:** una matrice di test (anonimo, proprietario, altro utente, altro tenant, admin) passa per ogni operazione, compresi token scaduti, `alg: none` e chiavi errate.
@@ -313,10 +313,10 @@ Dipende da: fase 4b.
 
 Dipende da: fase 4c.
 
-- [ ] Campi annidati (`address.city`) in indici, filtri, ordinamenti e regole
-- [ ] Elementi degli array indicizzati, per `contains` in filtri e regole senza scansione
-- [ ] Confronto e prefisso senza distinzione tra maiuscole e minuscole
-- [ ] Comando `explain` per sapere se una query usa un indice
+- [x] Campi annidati (`address.city`) in indici, unique, filtri, ordinamenti e regole, con guardie di tipo e `$old.*`
+- [x] Elementi degli array indicizzati, per `contains` in filtri e regole senza scansione
+- [x] Confronto e prefisso senza distinzione tra maiuscole e minuscole
+- [x] Endpoint di amministrazione `explain` per sapere se una query usa un indice
 
 **Fatto quando:** i test sui piani di esecuzione mostrano l'uso degli indici in tutti i casi, con e senza tenant.
 

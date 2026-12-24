@@ -6,6 +6,8 @@
 "indexes": ["created_by", ["state", "priority"]]
 ```
 
+Un array di scalari (stringhe, numeri, interi o booleani) può comparire come indice singolo, ad esempio `"indexes": ["tags"]`. L'indice cerca gli elementi con `contains` nei filtri e nelle regole sui record salvati. Le relazioni `many` ricevono lo stesso indice automaticamente. I filtri su questi campi sono disponibili anche senza `query.unindexed`.
+
 `relations` dichiara riferimenti tra entità. `one` richiede un campo stringa (anche nullable); `many` un array di stringhe. `onDelete` può essere `restrict` (predefinito) o `cascade`; `cascade` è ammesso solo con `one`. Il campo relazione viene indicizzato automaticamente.
 
 Le letture di record e le liste accettano `?expand=campo,campo.secondo`; `POST /query` accetta `"expand":["campo","campo.secondo"]`. Sono ammessi al massimo 10 percorsi e due livelli. Un percorso diretto segue le relazioni del record, ad esempio `customer.profiles`. Un percorso inverso ha forma `entità.campo_relazione` e restituisce i record figli che puntano al record corrente, ad esempio `tasks.project_id`; è ammesso a un solo livello. Se il primo segmento è sia una relazione diretta sia il nome di un’entità, prevale il percorso diretto e il secondo segmento viene interpretato come relazione del record collegato. I percorsi non dichiarati restituiscono `400`.
@@ -36,6 +38,30 @@ I campi di ciascun indice devono essere distinti e dichiarati nello schema. Filt
 La combinazione dei valori deve essere unica. Nelle entità tenant scoped il tenant fa parte della chiave. Un campo `null` o assente non collide con altri valori `null` o assenti. La pubblicazione viene rifiutata se i record esistenti violano un nuovo vincolo, anche con `force=true`; la risposta elenca fino a 20 gruppi duplicati.
 
 I campi `number` e `integer` inclusi in un vincolo `unique` accettano in scrittura solo valori con valore assoluto al massimo `2^53-1` (`9007199254740991`). Il limite evita che rappresentazioni numeriche arrotondate, come `9007199254740993` e `9007199254740993.0`, diventino indistinguibili.
+
+## Campi annidati
+
+Indici, `unique`, filtri, ordinamenti e regole accettano le proprietà di oggetti dichiarati nello schema, fino a quattro livelli: `address.city`. Se il primo segmento è una relazione, nelle regole il percorso resta un collegamento al record collegato; i filtri non seguono le relazioni. Se un genitore manca o non è un oggetto, il campo è assente.
+
+## Maiuscole e prefisso
+
+I filtri sui campi stringa hanno tre operatori in più:
+
+| Operatore | Significato | Indice usato |
+|---|---|---|
+| `prefix` | inizia con il valore, rispettando le maiuscole | indice normale |
+| `ieq` | uguale, senza distinzione di maiuscole | indice con `fold` |
+| `iprefix` | inizia con il valore, senza distinzione di maiuscole | indice con `fold` |
+
+```json
+"indexes": ["title", {"fields": ["title"], "fold": true}]
+```
+
+`fold` richiede un solo campo stringa. Vale anche per le lettere accentate (`È` e `è`), ma non toglie gli accenti. Senza l'indice adatto serve `query.unindexed`. L'indice usa la funzione `eb_fold` registrata dal server: con altri strumenti SQLite non si può scrivere in una tabella che ha un indice `fold`.
+
+## Verifica degli indici
+
+`GET /_admin/v1/entities/{entity}/explain?filter=...&sort=...` accetta la stessa sintassi delle liste e non esegue la query. Risponde con `indexes`, gli indici usati, `steps`, i passi del piano SQLite, e `full_scan`, vero se vengono lette tutte le righe della tabella, anche seguendo un indice usato solo per l'ordinamento. Con il tenant attivo una query senza indice adatto può risultare limitata al tenant anziché una scansione completa. Le regole sui record non sono considerate.
 
 ## Creazione con ID del client
 

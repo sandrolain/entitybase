@@ -315,12 +315,6 @@ func (p *ruleParser) parseCondition() (*Rule, error) {
 	if err != nil {
 		return nil, err
 	}
-	if left.Kind == RuleRelated && right.Kind == RuleOld {
-		return nil, ruleError(left.Position, "related fields cannot be compared with $old")
-	}
-	if right.Kind == RuleRelated && left.Kind == RuleOld {
-		return nil, ruleError(right.Position, "related fields cannot be compared with $old")
-	}
 	if op == "contains" {
 		if !containsLeft(left) {
 			return nil, ruleError(p.current.pos, "contains requires a field or $auth.roles on the left")
@@ -400,7 +394,7 @@ func (p *ruleParser) parseOperand() (Operand, error) {
 			}
 			return Operand{Kind: RuleAuth, Name: name}, nil
 		}
-		if relation, name, dotted := strings.Cut(text, "."); dotted {
+		if relation, name, dotted := strings.Cut(text, "."); dotted && !strings.Contains(name, ".") {
 			if !validFieldName(relation) || !validFieldName(name) {
 				return Operand{}, ruleError(t.pos, "expected a single relation.field path")
 			}
@@ -416,6 +410,19 @@ func (p *ruleParser) parseOperand() (Operand, error) {
 }
 
 func validFieldName(s string) bool {
+	parts := strings.Split(s, ".")
+	if len(parts) > 4 {
+		return false
+	}
+	for _, part := range parts {
+		if !validNameSegment(part) {
+			return false
+		}
+	}
+	return true
+}
+
+func validNameSegment(s string) bool {
 	if len(s) < 1 || len(s) > 63 || s[0] < 'a' || s[0] > 'z' {
 		return false
 	}

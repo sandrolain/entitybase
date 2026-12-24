@@ -18,6 +18,14 @@ type FieldResolver interface {
 type ArrayFieldResolver interface {
 	ResolveArrayItem(name string) (Kind, bool)
 }
+
+// FoldFieldResolver reports whether a field accepts case insensitive operators.
+type FoldFieldResolver interface {
+	ResolveFold(name string) bool
+}
+
+func stringOperator(op string) bool { return op == "ieq" || op == "prefix" || op == "iprefix" }
+
 type Error struct{ Message string }
 
 func (e *Error) Error() string { return e.Message }
@@ -79,14 +87,11 @@ func parseNode(v any, depth int, count *int) (*Filter, error) {
 	if !ok || !ok2 || !has {
 		return nil, &Error{"condition requires field, op, and value"}
 	}
-	if dot := strings.IndexByte(f, '.'); dot >= 0 {
-		return nil, &Error{"filter field at byte " + strconv.Itoa(dot) + ": related paths are only allowed in rules"}
-	}
 	*count++
 	if *count > 50 {
 		return nil, &Error{"too many filter conditions"}
 	}
-	if o != "eq" && o != "ne" && o != "lt" && o != "lte" && o != "gt" && o != "gte" && o != "in" && o != "contains" {
+	if o != "eq" && o != "ne" && o != "lt" && o != "lte" && o != "gt" && o != "gte" && o != "in" && o != "contains" && !stringOperator(o) {
 		return nil, &Error{"unsupported filter operator"}
 	}
 	if o == "in" {
@@ -169,6 +174,11 @@ func (f *Filter) Validate(r FieldResolver) error {
 			return nil
 		}
 		k, allowed, declared := r.ResolveField(n.Field)
+		if n.Op == "ieq" || n.Op == "iprefix" {
+			// Case insensitive operators need their own index.
+			fold, ok := r.(FoldFieldResolver)
+			allowed = ok && fold.ResolveFold(n.Field)
+		}
 		if n.Field == "id" || n.Field == "created_at" || n.Field == "updated_at" {
 			k = "string"
 			allowed = true
@@ -196,6 +206,16 @@ func (f *Filter) Validate(r FieldResolver) error {
 		}
 		if n.Op == "contains" {
 			return &Error{"contains requires an array field"}
+		}
+		if stringOperator(n.Op) {
+			s, ok := n.Value.(string)
+			if k != "string" || !ok || n.Field == "id" || n.Field == "created_at" || n.Field == "updated_at" {
+				return &Error{n.Op + " requires a string field and value"}
+			}
+			if s == "" && n.Op != "ieq" {
+				return &Error{n.Op + " requires a non-empty value"}
+			}
+			return nil
 		}
 		values := []any{n.Value}
 		if n.Op == "in" {

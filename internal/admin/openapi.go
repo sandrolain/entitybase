@@ -36,6 +36,7 @@ func register(m *http.ServeMux, c *catalog.Catalog, verifier *auth.Verifier, sin
 		{"POST", base + "/{name}/enable", "enableEntity", s.enable},
 		{"POST", base + "/{name}/validate", "validateEntity", s.validate},
 		{"GET", base + "/{name}/invalid", "listInvalid", s.invalid},
+		{"GET", base + "/{name}/explain", "explainQuery", s.explain},
 		{"PATCH", base + "/{name}/records/{id}", "correctRecord", s.patch},
 		{"POST", "/_admin/v1/apply", "applyEntities", s.publish},
 	}
@@ -63,6 +64,9 @@ func register(m *http.ServeMux, c *catalog.Catalog, verifier *auth.Verifier, sin
 		}
 		if route.id == "listInvalid" {
 			op.Parameters = append(op.Parameters, &huma.Param{Name: "limit", In: "query", Schema: &huma.Schema{Type: "integer"}}, &huma.Param{Name: "cursor", In: "query", Schema: &huma.Schema{Type: "string"}})
+		}
+		if route.id == "explainQuery" {
+			op.Parameters = append(op.Parameters, &huma.Param{Name: "filter", In: "query", Schema: &huma.Schema{Type: "string"}}, &huma.Param{Name: "sort", In: "query", Schema: &huma.Schema{Type: "string"}})
 		}
 		for _, param := range []string{"name", "id"} {
 			if strings.Contains(route.path, "{"+param+"}") {

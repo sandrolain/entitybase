@@ -46,7 +46,7 @@ func (t *transaction) trashRoots(q store.TrashQuery, now time.Time) (string, []a
 		return "", nil, err
 	}
 	tbl, _ := table(q.Schema.Name)
-	where, args, err := compileScopedAccess(q.Schema, q.Access, nil, true)
+	where, args, err := (compiler{}).compileScopedAccess(q.Schema, q.Access, nil, true, false)
 	if err != nil {
 		return "", nil, err
 	}
@@ -69,7 +69,7 @@ func trashListSQL(q store.TrashQuery, now time.Time) (string, []any, error) {
 		return "", nil, err
 	}
 	tbl, _ := table(q.Schema.Name)
-	access, args, err := compileScopedAccess(q.Schema, q.Access, nil, true)
+	access, args, err := (compiler{}).compileScopedAccess(q.Schema, q.Access, nil, true, false)
 	if err != nil {
 		return "", nil, err
 	}

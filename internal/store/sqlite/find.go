@@ -30,11 +30,15 @@ func findIn(ctx context.Context, tx querier, q store.FindQuery) (page store.Page
 		return page, err
 	}
 	tbl, _ := table(q.Schema.Name)
-	where, args, err := compileFilter(q.Schema, q.Filter)
+	c := compiler{ctx: ctx, db: tx}
+	if q.Access != nil {
+		c.tenant = q.Access.Tenant
+	}
+	where, args, err := c.compileFilter(q.Schema, q.Filter)
 	if err != nil {
 		return page, err
 	}
-	access, accessArgs, err := compileAccess(q.Schema, q.Access, nil)
+	access, accessArgs, err := c.compileAccess(q.Schema, q.Access, nil)
 	if err != nil {
 		return page, err
 	}

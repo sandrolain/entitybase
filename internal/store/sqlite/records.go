@@ -292,7 +292,7 @@ func (t *transaction) matchRecord(ctx context.Context, schema store.EntitySchema
 		return false, err
 	}
 	tbl, _ := table(schema.Name)
-	where, args, err := compileAccess(schema, access, old)
+	where, args, err := (compiler{ctx: ctx, db: t.conn}).compileAccess(schema, access, old)
 	if err != nil {
 		return false, err
 	}
@@ -313,14 +313,20 @@ func getVisibleRecord(ctx context.Context, q querier, schema store.EntitySchema,
 		return store.Record{}, err
 	}
 	tbl, _ := table(schema.Name)
-	where, args, err := compileAccess(schema, access, nil)
+	where, args, err := (compiler{ctx: ctx, db: q}).compileAccess(schema, access, nil)
 	if err != nil {
 		return store.Record{}, err
 	}
 	return recordScan(q.QueryRowContext(ctx, "SELECT "+recordColumns+" FROM "+tbl+" WHERE id=? AND ("+where+")", append([]any{id}, args...)...))
 }
 func (d *DB) GetVisibleRecord(ctx context.Context, schema store.EntitySchema, id string, access *store.Access) (store.Record, error) {
-	return getVisibleRecord(ctx, d.reader, schema, id, access)
+	var record store.Record
+	err := d.ReadSnapshot(ctx, func(view store.ReadSnapshot) error {
+		var err error
+		record, err = view.GetVisibleRecord(ctx, schema, id, access)
+		return err
+	})
+	return record, err
 }
 func (t *transaction) GetVisibleRecord(ctx context.Context, schema store.EntitySchema, id string, access *store.Access) (store.Record, error) {
 	return getVisibleRecord(ctx, t.conn, schema, id, access)
@@ -338,7 +344,7 @@ func visibleRecords(ctx context.Context, q querier, schema store.EntitySchema, i
 		return nil, err
 	}
 	tbl, _ := table(schema.Name)
-	where, accessArgs, err := compileAccess(schema, access, nil)
+	where, accessArgs, err := (compiler{ctx: ctx, db: q}).compileAccess(schema, access, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -366,7 +372,13 @@ func visibleRecords(ctx context.Context, q querier, schema store.EntitySchema, i
 	return out, mapError(rows.Close())
 }
 func (d *DB) GetVisibleRecords(ctx context.Context, schema store.EntitySchema, ids []string, access *store.Access) (map[string]store.Record, error) {
-	return visibleRecords(ctx, d.reader, schema, ids, access)
+	var records map[string]store.Record
+	err := d.ReadSnapshot(ctx, func(view store.ReadSnapshot) error {
+		var err error
+		records, err = view.GetVisibleRecords(ctx, schema, ids, access)
+		return err
+	})
+	return records, err
 }
 func (t *transaction) GetVisibleRecords(ctx context.Context, schema store.EntitySchema, ids []string, access *store.Access) (map[string]store.Record, error) {
 	return visibleRecords(ctx, t.conn, schema, ids, access)
@@ -415,7 +427,7 @@ func (t *transaction) MatchProposed(ctx context.Context, schema store.EntitySche
 	if err := validateSchema(schema); err != nil {
 		return false, err
 	}
-	where, args, err := compileAccess(schema, access, old)
+	where, args, err := (compiler{ctx: ctx, db: t.conn}).compileScopedAccess(schema, access, old, false, true)
 	if err != nil {
 		return false, err
 	}

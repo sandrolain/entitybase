@@ -40,9 +40,11 @@ type AuditEntry struct {
 // Field describes a document property available to queries.
 type Field struct{ Name, Kind string }
 type EntitySchema struct {
-	Name           string
-	Fields         []Field
-	Indexes        [][]string
+	Name    string
+	Fields  []Field
+	Indexes [][]string
+	// FoldIndexes lists the string fields with a case insensitive index.
+	FoldIndexes    []string
 	Unique         [][]string
 	Relations      map[string]Relation
 	TenantScoped   bool
@@ -153,6 +155,8 @@ type Store interface {
 	GetVisibleRecord(context.Context, EntitySchema, string, *Access) (Record, error)
 	GetVisibleRecords(context.Context, EntitySchema, []string, *Access) (map[string]Record, error)
 	Find(context.Context, FindQuery) (Page, error)
+	// Explain returns the plan of a list query without running it.
+	Explain(context.Context, FindQuery) ([]string, error)
 	ListChanges(context.Context, ChangesQuery) (ChangesPage, error)
 	GetSyncState(context.Context) (SyncState, error)
 	FindInvalid(context.Context, string, int, string) (Page, error)
@@ -172,6 +176,7 @@ type ReadSnapshot interface {
 	GetVisibleRecord(context.Context, EntitySchema, string, *Access) (Record, error)
 	GetVisibleRecords(context.Context, EntitySchema, []string, *Access) (map[string]Record, error)
 	Find(context.Context, FindQuery) (Page, error)
+	Explain(context.Context, FindQuery) ([]string, error)
 	ListChanges(context.Context, ChangesQuery) (ChangesPage, error)
 	GetSyncState(context.Context) (SyncState, error)
 }

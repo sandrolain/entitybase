@@ -48,6 +48,8 @@ type Relation struct {
 type Index struct {
 	Fields []string
 	Array  bool
+	// Fold marks a case insensitive index on a single string field.
+	Fold bool
 }
 
 func (i *Index) UnmarshalJSON(b []byte) error {
@@ -57,6 +59,19 @@ func (i *Index) UnmarshalJSON(b []byte) error {
 			return err
 		}
 		*i = Index{Fields: []string{one}}
+		return nil
+	}
+	if len(b) > 0 && b[0] == '{' {
+		var object struct {
+			Fields []string `json:"fields"`
+			Fold   bool     `json:"fold"`
+		}
+		decoder := json.NewDecoder(bytes.NewReader(b))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&object); err != nil {
+			return err
+		}
+		*i = Index{Fields: object.Fields, Array: len(object.Fields) > 1, Fold: object.Fold}
 		return nil
 	}
 	i.Array = true
@@ -98,6 +113,7 @@ type FieldInfo struct {
 	Kind              string
 	ItemsKind         string
 	Indexed, ReadOnly bool
+	Folded            bool
 }
 type Violation struct {
 	Path    string `json:"path"`
@@ -262,6 +278,9 @@ func Parse(data []byte) (*Entity, error) {
 			}
 		}
 		fields[n] = FieldInfo{Kind: kind, ItemsKind: itemsKind, ReadOnly: pmap["readOnly"] == true}
+		if err := addNestedFields(fields, n, pmap, 1); err != nil {
+			return nil, err
+		}
 	}
 	for name, relation := range d.Relations {
 		field, ok := fields[name]
@@ -286,20 +305,32 @@ func Parse(data []byte) (*Entity, error) {
 				return nil, fmt.Errorf("duplicate field %q in index", n)
 			}
 			seen[n] = true
-			if _, ok := fields[n]; !ok {
+			field, ok := fields[n]
+			if !ok {
 				return nil, fmt.Errorf("index field %q does not exist", n)
 			}
-			if !scalarIndex(d.Schema, n) {
-				return nil, fmt.Errorf("index field %q must be scalar", n)
+			membership := len(index.Fields) == 1 && field.Kind == "array" && scalarRuleKind(field.ItemsKind)
+			if !membership && !scalarIndex(d.Schema, n) {
+				return nil, fmt.Errorf("index field %q must be scalar or a standalone array of scalars", n)
 			}
 		}
+		if index.Fold && (len(index.Fields) != 1 || fields[index.Fields[0]].Kind != "string") {
+			return nil, fmt.Errorf("indexes[%d]: fold requires a single string field", i)
+		}
 		key := strings.Join(index.Fields, "\x00")
+		if index.Fold {
+			key = "fold\x00" + key
+		}
 		if indexed[key] {
 			return nil, fmt.Errorf("duplicate index %q", strings.Join(index.Fields, ","))
 		}
 		indexed[key] = true
 		f := fields[index.Fields[0]]
-		f.Indexed = true
+		if index.Fold {
+			f.Folded = true
+		} else {
+			f.Indexed = true
+		}
 		fields[index.Fields[0]] = f
 	}
 	for name := range d.Relations {
@@ -549,14 +580,30 @@ func validateRule(r *query.Rule, op string, fields map[string]FieldInfo, relatio
 	}
 	refs := []query.Operand{r.Left, r.Right}
 	for _, ref := range refs {
+		if ref.Kind == query.RuleRelated && relations[ref.Relation].Kind == "one" && (r.Left.Kind == query.RuleOld || r.Right.Kind == query.RuleOld) {
+			return relatedRuleError(ref, "cannot be compared with $old")
+		}
 		if ref.Kind == query.RuleOld && op != "update" {
 			return fmt.Errorf("$old is only allowed in update rules")
 		}
 		if ref.Kind == query.RuleRelated {
-			if relations[ref.Relation].Kind != "one" {
-				return relatedRuleError(ref, "requires a relation of kind one")
+			if relation, exists := relations[ref.Relation]; exists {
+				if relation.Kind != "one" {
+					return relatedRuleError(ref, "requires a relation of kind one")
+				}
+				continue
 			}
-			continue
+			path := ref.Relation + "." + ref.Name
+			if _, ok := fields[path]; !ok {
+				return relatedRuleError(ref, "references an unknown relation or field")
+			}
+			converted := query.Operand{Kind: query.RuleField, Name: path}
+			if r.Left.Kind == query.RuleRelated && r.Left.Relation == ref.Relation && r.Left.Name == ref.Name {
+				r.Left = converted
+			} else {
+				r.Right = converted
+			}
+			ref = converted
 		}
 		if ref.Kind != query.RuleField && ref.Kind != query.RuleOld {
 			continue
@@ -660,8 +707,7 @@ func rejectExternalRefs(b []byte) error {
 func scalarIndex(b []byte, n string) bool {
 	var root map[string]any
 	_ = json.Unmarshal(b, &root)
-	props, _ := root["properties"].(map[string]any)
-	p, _ := props[n].(map[string]any)
+	p := schemaProperty(root, n)
 	declared := ""
 	if v, ok := p["type"].(string); ok {
 		declared = v
@@ -706,6 +752,55 @@ func scalarIndex(b []byte, n string) bool {
 	}
 	return kind == "string" || kind == "number" || kind == "integer" || kind == "boolean"
 }
+
+func schemaProperty(root map[string]any, path string) map[string]any {
+	parts := strings.Split(path, ".")
+	if len(parts) == 0 || len(parts) > 4 {
+		return nil
+	}
+	current := root
+	for i, part := range parts {
+		props, _ := current["properties"].(map[string]any)
+		current, _ = props[part].(map[string]any)
+		if current == nil || i < len(parts)-1 && current["type"] != "object" {
+			return nil
+		}
+	}
+	return current
+}
+
+func addNestedFields(fields map[string]FieldInfo, prefix string, property map[string]any, depth int) error {
+	if depth >= 4 || property["type"] != "object" {
+		return nil
+	}
+	props, _ := property["properties"].(map[string]any)
+	for name, raw := range props {
+		if !validName.MatchString(name) {
+			continue
+		}
+		child, _ := raw.(map[string]any)
+		path := prefix + "." + name
+		kind, itemsKind := scalarKind(child), ""
+		if child["type"] == "array" {
+			kind = "array"
+		}
+		if types, ok := child["type"].([]any); ok && len(types) == 2 &&
+			(types[0] == "array" && types[1] == "null" || types[0] == "null" && types[1] == "array") {
+			kind = "array"
+		}
+		if kind == "array" {
+			items, _ := child["items"].(map[string]any)
+			itemsKind = scalarKind(items)
+		}
+		fields[path] = FieldInfo{Kind: kind, ItemsKind: itemsKind, ReadOnly: property["readOnly"] == true || child["readOnly"] == true}
+		if child["type"] == "object" {
+			if err := addNestedFields(fields, path, child, depth+1); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
 func (e *Entity) Hash() string { return e.hash }
 
 // HasRestoreRule reports whether restore was specified, including explicit null.
@@ -718,7 +813,20 @@ func (e *Entity) Rule(op string) (rule *query.Rule, public, allowed bool) {
 	rule, allowed = e.rules[op]
 	return rule, false, allowed
 }
+
+// ResolveFold reports whether case insensitive operators may filter a field.
+func (e *Entity) ResolveFold(name string) bool {
+	f, ok := e.fields[name]
+	return ok && f.Kind == "string" && (f.Folded || e.Query.Unindexed)
+}
 func (e *Entity) Field(name string) (FieldInfo, bool) { f, ok := e.fields[name]; return f, ok }
+func (e *Entity) Fields() map[string]FieldInfo {
+	out := make(map[string]FieldInfo, len(e.fields))
+	for name, field := range e.fields {
+		out[name] = field
+	}
+	return out
+}
 func (e *Entity) ResolveField(name string) (query.Kind, bool, bool) {
 	f, declared := e.fields[name]
 	scalar := f.Kind == "string" || f.Kind == "number" || f.Kind == "integer" || f.Kind == "boolean"
@@ -729,12 +837,10 @@ func (e *Entity) ResolveArrayItem(name string) (query.Kind, bool) {
 	if !ok || f.Kind != "array" {
 		return "", false
 	}
-	switch f.ItemsKind {
-	case "string", "number", "integer", "boolean":
+	if scalarRuleKind(f.ItemsKind) {
 		return query.Kind(f.ItemsKind), true
-	default:
-		return "", false
 	}
+	return "", false
 }
 func (e *Entity) Validate(doc map[string]any) []Violation {
 	if violations := numberViolations(doc, ""); len(violations) > 0 {

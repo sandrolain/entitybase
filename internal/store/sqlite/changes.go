@@ -46,7 +46,7 @@ func listChanges(ctx context.Context, db querier, q store.ChangesQuery) (store.C
 		q.Limit = 100
 	}
 	q.Limit = min(q.Limit, 200)
-	stmt, args, err := changesSQL(q)
+	stmt, args, err := (compiler{ctx: ctx, db: db}).changesSQL(q)
 	if err != nil {
 		return store.ChangesPage{}, err
 	}
@@ -111,12 +111,12 @@ func readChanges(ctx context.Context, db querier, stmt string, args []any, limit
 	return positions, ids, false, mapError(rows.Err())
 }
 
-func changesSQL(q store.ChangesQuery) (string, []any, error) {
+func (c compiler) changesSQL(q store.ChangesQuery) (string, []any, error) {
 	if err := validateSchema(q.Schema); err != nil {
 		return "", nil, err
 	}
 	source, _ := table(q.Schema.Name)
-	access, args, err := compileAccess(q.Schema, q.Access, nil)
+	access, args, err := c.compileAccess(q.Schema, q.Access, nil)
 	if err != nil {
 		return "", nil, err
 	}

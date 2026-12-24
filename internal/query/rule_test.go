@@ -15,9 +15,9 @@ func TestParseRule(t *testing.T) {
 		{"related field", `order_id.owner_id = $auth.sub`, true},
 		{"related contains", `project_id.members contains $auth.sub`, true},
 		{"related right", `name = order_id.owner_id`, true},
-		{"two hops", `order_id.project.owner_id = $auth.sub`, false},
-		{"old hop", `$old.order_id.owner_id = $auth.sub`, false},
-		{"old and hop comparison", `$old.owner = order_id.owner_id`, false},
+		{"nested field path", `order_id.project.owner_id = $auth.sub`, true},
+		{"old nested field", `$old.order_id.owner_id = $auth.sub`, true},
+		{"old and related comparison parsed for schema validation", `$old.owner = order_id.owner_id`, true},
 		{"old and hop group", `$old.owner = owner && order_id.owner_id = owner`, true},
 		{"empty path segment", `order_id..owner_id = $auth.sub`, false},
 		{"field string", `name = "Ada"`, true},
@@ -144,7 +144,16 @@ func TestRelatedRuleOperand(t *testing.T) {
 	if related.Relation != "order_id" || related.Name != "owner_id" || related.Position != 12 {
 		t.Fatalf("related operand: %+v", related)
 	}
-	if _, err := ParseFilter([]byte(`{"field":"order_id.owner_id","op":"eq","value":"alice"}`)); err == nil {
+	filter, err := ParseFilter([]byte(`{"field":"order_id.owner_id","op":"eq","value":"alice"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A relation path is not a declared field, so filters cannot follow it.
+	if err := filter.Validate(undeclared{}); err == nil {
 		t.Fatal("filter accepted a related field")
 	}
 }
+
+type undeclared struct{}
+
+func (undeclared) ResolveField(string) (Kind, bool, bool) { return "", false, false }
