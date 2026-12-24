@@ -13,11 +13,9 @@ import (
 	"github.com/sandrolain/entitybase/internal/store"
 )
 
-// Handler returns the data plane handler.
-func Handler(maxBody int64, verifier *auth.Verifier, catalogs ...*catalog.Catalog) http.Handler {
-	return HandlerWithOptions(maxBody, verifier, nil, nil, catalogs...)
-}
-func HandlerWithOptions(maxBody int64, verifier *auth.Verifier, limiter *auth.Limiter, sink audit.Sink, catalogs ...*catalog.Catalog) http.Handler {
+// Service returns the data API without authentication: the caller must have put
+// a verified identity in the request context.
+func Service(maxBody int64, tenantClaim string, sink audit.Sink, catalogs ...*catalog.Catalog) http.Handler {
 	base := httpx.New(httpx.Routes{Health: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }),
 		Ready: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if len(catalogs) > 0 && catalogs[0].Store.Ping(r.Context()) != nil {
@@ -36,7 +34,7 @@ func HandlerWithOptions(maxBody int64, verifier *auth.Verifier, limiter *auth.Li
 			m.HandleFunc("GET "+base, s.handle(s.list))
 			m.HandleFunc("POST "+base+"/query", s.handle(s.list))
 			m.HandleFunc("GET "+base+"/schema", s.handle(s.schema))
-			m.HandleFunc("GET "+base+"/changes", s.changes(verifier.TenantClaim()))
+			m.HandleFunc("GET "+base+"/changes", s.changes(tenantClaim))
 			m.HandleFunc("GET "+base+"/trash", s.listTrash)
 			m.HandleFunc("POST "+base+"/trash/{id}/restore", s.writeTrash)
 			m.HandleFunc("DELETE "+base+"/trash/{id}", s.writeTrash)
@@ -45,6 +43,18 @@ func HandlerWithOptions(maxBody int64, verifier *auth.Verifier, limiter *auth.Li
 			m.HandleFunc("PATCH "+base+"/{id}", s.handle(s.patch))
 			m.HandleFunc("DELETE "+base+"/{id}", s.handle(s.remove))
 		}}, maxBody)
+	return base
+}
+
+// SchemaVisible reports whether the caller may perform any operation on an entity.
+func SchemaVisible(r *http.Request, e catalog.Entry) bool { return schemaAllowed(r, e) }
+
+// Handler returns the data plane handler.
+func Handler(maxBody int64, verifier *auth.Verifier, catalogs ...*catalog.Catalog) http.Handler {
+	return HandlerWithOptions(maxBody, verifier, nil, nil, catalogs...)
+}
+func HandlerWithOptions(maxBody int64, verifier *auth.Verifier, limiter *auth.Limiter, sink audit.Sink, catalogs ...*catalog.Catalog) http.Handler {
+	base := Service(maxBody, verifier.TenantClaim(), sink, catalogs...)
 	denied := func(r *http.Request, actor string, status int) {
 		if sink != nil {
 			sink.Record(audit.Entry("access_denied", actor, r.Method, r.URL.Path, status))

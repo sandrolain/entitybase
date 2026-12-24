@@ -14,7 +14,7 @@ import (
 )
 
 type ListInput struct {
-	Filter json.RawMessage `json:"filter"`
+	Filter json.RawMessage `json:"filter,omitempty"`
 	Sort   string          `json:"sort"`
 	Fields string          `json:"fields"`
 	Limit  *int            `json:"limit"`

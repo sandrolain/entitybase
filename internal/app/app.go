@@ -111,8 +111,16 @@ func run(ctx context.Context, c config.Config, version string, ready func(data, 
 		return errors.Join(fmt.Errorf("auth.disabled requires loopback listeners"), dataListener.Close(), adminListener.Close())
 	}
 
+	dataHandler := api.HandlerWithOptions(c.MaxBodySize, verifier, limiter, sink, cat)
+	if c.MCP.Enabled {
+		tokens, err := mcpVerifier(ctx, c)
+		if err != nil {
+			return errors.Join(fmt.Errorf("initialize MCP authentication: %w", err), dataListener.Close(), adminListener.Close())
+		}
+		dataHandler = withMCP(dataHandler, c, tokens, limiter, sink, cat, version)
+	}
 	servers := []*http.Server{
-		newServer(telemetry.Instrument(httpx.CORS(httpx.LoopbackHost(dataListener.Addr(), api.HandlerWithOptions(c.MaxBodySize, verifier, limiter, sink, cat)), c.CORS.AllowedOrigins), "data")),
+		newServer(telemetry.Instrument(httpx.CORS(httpx.LoopbackHost(dataListener.Addr(), dataHandler), c.CORS.AllowedOrigins), "data")),
 		newServer(telemetry.Instrument(httpx.LoopbackHost(adminListener.Addr(), admin.HandlerWithOptions(s, c.MaxBodySize, verifier, limiter, sink, cat)), "admin")),
 	}
 	if c.Auth.JWKSFile != "" {

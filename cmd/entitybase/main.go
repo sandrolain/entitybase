@@ -42,7 +42,24 @@ func root() *cobra.Command {
 	}
 	serve.Flags().StringVar(&configPath, "config", "", "configuration file")
 
-	cmd.AddCommand(applyCommand(), serve,
+	var mcpConfig string
+	mcpCommand := &cobra.Command{
+		Use:   "mcp",
+		Short: "Serve MCP on standard input and output",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			c, err := config.Load(mcpConfig)
+			if err != nil {
+				return err
+			}
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return app.MCPStdio(ctx, c, version)
+		},
+	}
+	mcpCommand.Flags().StringVar(&mcpConfig, "config", "", "configuration file")
+
+	cmd.AddCommand(applyCommand(), serve, mcpCommand,
 		databaseCommand("backup", "Back up the database", app.Backup),
 		databaseCommand("restore", "Restore the database", app.Restore), &cobra.Command{
 			Use:   "version",

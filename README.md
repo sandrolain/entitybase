@@ -115,6 +115,26 @@ docker compose start entitybase
 
 Il backup ha permessi `0600`: l'utente non root del container non può leggerlo, perciò si copia nel volume una versione leggibile. Il restore conserva il database precedente in `/data/entitybase.db.bak`.
 
+## Server MCP
+
+Un agente può leggere i dati tramite il Model Context Protocol, con le stesse regole, lo stesso tenant, lo stesso audit e lo stesso rate limit delle API REST. È disattivato finché non lo si abilita:
+
+```yaml
+mcp:
+  enabled: true
+  audience: entitybase-mcp   # aud dei token MCP, diverso da auth.audience
+  writes: false              # true registra create, update e delete
+```
+
+Le variabili d'ambiente equivalenti sono `ENTITYBASE_MCP_ENABLED`, `ENTITYBASE_MCP_AUDIENCE` e `ENTITYBASE_MCP_WRITES`.
+
+- **HTTP:** `POST /mcp` sull'indirizzo dati, trasporto Streamable HTTP senza sessioni. Il token è sempre obbligatorio, anche per entità con lettura `public`, e un token emesso per le API REST è rifiutato. Le richieste con un `Origin` devono provenire da `cors.allowed_origins`. L'IdP deve saper emettere token con quell'`aud`.
+- **stdio, per lo sviluppo locale:** `entitybase mcp --config file.yaml`, con il token in `ENTITYBASE_MCP_TOKEN`. Apre direttamente la directory dei dati, quindi il server non deve essere in esecuzione su di essa.
+
+Strumenti di lettura: `list_entities`, `describe_entity`, `query`, `get`. `query` restituisce al massimo 50 record, `expand` al massimo 3 percorsi e ogni risultato al massimo 256 KiB. Non ci sono strumenti di amministrazione.
+
+Il contenuto dei record è testo scritto da altri e può contenere istruzioni rivolte all'agente, che agisce con i permessi del suo token: abilitare `writes` solo se serve. Il server non pubblica i metadati OAuth della risorsa protetta, quindi il client deve ricevere il token già pronto.
+
 ## Sincronizzazione
 
 L'endpoint incrementale `/api/v1/entities/{entity}/changes` supporta snapshot completi e aggiornamenti tramite cursore. Protocollo, visibilità, `410 Gone` e ripartenza dopo il ripristino sono descritti in [docs/sync.md](docs/sync.md).

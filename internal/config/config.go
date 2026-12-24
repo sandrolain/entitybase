@@ -27,6 +27,7 @@ type Config struct {
 	RateLimit       RateLimitConfig `yaml:"rate_limit"`
 	CORS            CORSConfig      `yaml:"cors"`
 	Sync            SyncConfig      `yaml:"sync"`
+	MCP             MCPConfig       `yaml:"mcp"`
 }
 type SyncConfig struct {
 	TombstoneRetention time.Duration `yaml:"tombstone_retention"`
@@ -40,6 +41,16 @@ type RateLimitConfig struct {
 	RequestsPerSecond float64 `yaml:"requests_per_second"`
 	Burst             int     `yaml:"burst"`
 }
+
+// MCPConfig controls the MCP server for data access.
+type MCPConfig struct {
+	Enabled bool `yaml:"enabled"`
+	// Audience is the aud claim of MCP tokens, distinct from the REST one.
+	Audience string `yaml:"audience"`
+	// Writes registers the create, update and delete tools.
+	Writes bool `yaml:"writes"`
+}
+
 type TelemetryConfig struct {
 	OTLPEndpoint string            `yaml:"otlp_endpoint"`
 	Insecure     bool              `yaml:"insecure"`
@@ -103,6 +114,16 @@ func Load(path string) (Config, error) {
 		"AUTH_CLAIMS_TENANT": &c.Auth.Claims.Tenant, "AUTH_ADMIN_ROLE": &c.Auth.AdminRole,
 	} {
 		set(key, dst)
+	}
+	set("MCP_AUDIENCE", &c.MCP.Audience)
+	for key, dst := range map[string]*bool{"MCP_ENABLED": &c.MCP.Enabled, "MCP_WRITES": &c.MCP.Writes} {
+		if v, ok := os.LookupEnv("ENTITYBASE_" + key); ok {
+			b, err := strconv.ParseBool(v)
+			if err != nil {
+				return Config{}, fmt.Errorf("%s: %w", key, err)
+			}
+			*dst = b
+		}
 	}
 	if v, ok := os.LookupEnv("ENTITYBASE_AUTH_DISABLED"); ok {
 		b, err := strconv.ParseBool(v)
@@ -187,6 +208,9 @@ func (c Config) Validate() error {
 				return fmt.Errorf("auth.disabled requires loopback data_address and admin_address")
 			}
 		}
+	}
+	if c.MCP.Enabled && !c.Auth.Disabled && (strings.TrimSpace(c.MCP.Audience) == "" || c.MCP.Audience == c.Auth.Audience) {
+		return fmt.Errorf("mcp.audience is required and must differ from auth.audience")
 	}
 	return c.Auth.Validate()
 }

@@ -337,14 +337,14 @@ La ricerca semantica è rimandata: si valuterà in un secondo momento (riferimen
 
 Dipende da: fase 4.
 
-- [ ] `internal/mcp` con l'SDK Go ufficiale di MCP (verificarne versione e supporto ad autorizzazione), nello stesso binario
-- [ ] Trasporto Streamable HTTP; `stdio` per lo sviluppo locale, con token letto dall'ambiente
-- [ ] Stesso servizio interno delle API REST: nessun accesso diretto a `Store`, stessi JWT, tenant, regole, audit e rate limit
-- [ ] Accettati solo token con `aud` dell'endpoint MCP
-- [ ] Strumenti generici di lettura: `list_entities`, `describe_entity`, `query`, `get`; solo ciò che le regole consentono al chiamante
-- [ ] Strumenti `create`, `update`, `delete` registrati solo se abilitati in configurazione (default: disabilitati)
-- [ ] Limiti su dimensione dei risultati, `limit` ed `expand`
-- [ ] Nessuno strumento di amministrazione
+- [x] `internal/mcp` con l'SDK Go ufficiale di MCP (verificarne versione e supporto ad autorizzazione), nello stesso binario
+- [x] Trasporto Streamable HTTP; `stdio` per lo sviluppo locale, con token letto dall'ambiente
+- [x] Stesso servizio interno delle API REST: nessun accesso diretto a `Store`, stessi JWT, tenant, regole, audit e rate limit
+- [x] Accettati solo token con `aud` dell'endpoint MCP
+- [x] Strumenti generici di lettura: `list_entities`, `describe_entity`, `query`, `get`; solo ciò che le regole consentono al chiamante
+- [x] Strumenti `create`, `update`, `delete` registrati solo se abilitati in configurazione (default: disabilitati)
+- [x] Limiti su dimensione dei risultati, `limit` ed `expand`
+- [x] Nessuno strumento di amministrazione
 
 **Fatto quando:** un client MCP interroga le entità ottenendo gli stessi record dell'API REST per lo stesso token; in configurazione predefinita nessuno strumento di scrittura è esposto; le scritture abilitate rispettano le regole.
 

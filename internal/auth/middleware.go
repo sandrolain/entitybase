@@ -37,6 +37,30 @@ func Disabled(ctx context.Context) bool {
 	return disabled
 }
 
+// Propagate returns ctx carrying the authentication result held by from.
+func Propagate(ctx, from context.Context) context.Context {
+	for _, key := range []any{identityKey{}, disabledKey{}, tenantKey{}} {
+		if value := from.Value(key); value != nil {
+			ctx = context.WithValue(ctx, key, value)
+		}
+	}
+	return ctx
+}
+
+// Authenticate verifies a token and returns ctx carrying the identity, for
+// transports without HTTP headers.
+func (v *Verifier) Authenticate(ctx context.Context, token string) (context.Context, error) {
+	if v.cfg.Disabled {
+		return context.WithValue(ctx, disabledKey{}, true), nil
+	}
+	id, err := v.Verify(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	ctx = context.WithValue(ctx, tenantKey{}, v.cfg.Claims.Tenant != "")
+	return context.WithValue(ctx, identityKey{}, id), nil
+}
+
 // Middleware authenticates requests and optionally requires the configured admin role.
 // Health and readiness probes are public on both listeners.
 func (v *Verifier) Middleware(next http.Handler, requireAdmin bool) http.Handler {
