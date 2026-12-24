@@ -86,25 +86,28 @@ const tombstonePurgeBatchSize = 500
 // PurgeTombstones discards old deletion events in bounded transactions and
 // advances the watermark atomically with each batch.
 func (d *DB) PurgeTombstones(ctx context.Context, before time.Time) error {
-	cutoff := stamp(before)
+	cutoff, now := stamp(before), stamp(time.Now())
+	if err := d.expireTrash(ctx, now); err != nil {
+		return err
+	}
 	for {
 		deleted := int64(0)
 		err := d.WithTx(ctx, func(tx store.Tx) error {
 			t := tx.(*transaction)
-			batch := `(SELECT seq FROM tombstones WHERE deleted_at < ? ORDER BY seq LIMIT ?)`
+			batch := `(SELECT seq FROM tombstones WHERE deleted_at < ? AND (trash_expires_at IS NULL OR trash_expires_at <= ?) ORDER BY seq LIMIT ?)`
 			_, err := t.conn.ExecContext(ctx, `INSERT OR IGNORE INTO retired_record_ids(entity,record_id)
-				SELECT entity,record_id FROM tombstones WHERE seq IN `+batch, cutoff, tombstonePurgeBatchSize)
+				SELECT entity,record_id FROM tombstones WHERE seq IN `+batch, cutoff, now, tombstonePurgeBatchSize)
 			if err != nil {
 				return mapError(err)
 			}
 			_, err = t.conn.ExecContext(ctx, `INSERT INTO purged_tombstone_watermarks(entity,tenant,seq)
 				SELECT entity,coalesce(tenant_id,''),max(seq) FROM tombstones WHERE seq IN `+batch+`
 				GROUP BY entity,coalesce(tenant_id,'')
-				ON CONFLICT(entity,tenant) DO UPDATE SET seq=max(seq,excluded.seq)`, cutoff, tombstonePurgeBatchSize)
+				ON CONFLICT(entity,tenant) DO UPDATE SET seq=max(seq,excluded.seq)`, cutoff, now, tombstonePurgeBatchSize)
 			if err != nil {
 				return mapError(err)
 			}
-			result, err := t.conn.ExecContext(ctx, `DELETE FROM tombstones WHERE seq IN `+batch, cutoff, tombstonePurgeBatchSize)
+			result, err := t.conn.ExecContext(ctx, `DELETE FROM tombstones WHERE seq IN `+batch, cutoff, now, tombstonePurgeBatchSize)
 			if err != nil {
 				return mapError(err)
 			}
@@ -112,6 +115,27 @@ func (d *DB) PurgeTombstones(ctx context.Context, before time.Time) error {
 			return mapError(err)
 		})
 		if err != nil || deleted == 0 {
+			return err
+		}
+	}
+}
+
+func (d *DB) expireTrash(ctx context.Context, now string) error {
+	for {
+		var count int
+		err := d.WithTx(ctx, func(tx store.Tx) error {
+			t := tx.(*transaction)
+			const expired = `SELECT tombstones.seq FROM tombstones JOIN trash_records ON trash_records.seq=tombstones.seq
+				WHERE trash_expires_at <= ? ORDER BY trash_expires_at,tombstones.seq LIMIT ?`
+			if err := t.conn.QueryRowContext(ctx, "SELECT count(*) FROM ("+expired+")", now, tombstonePurgeBatchSize).Scan(&count); err != nil {
+				return mapError(err)
+			}
+			if count == 0 {
+				return nil
+			}
+			return t.clearTrash(ctx, expired, now, tombstonePurgeBatchSize)
+		})
+		if err != nil || count < tombstonePurgeBatchSize {
 			return err
 		}
 	}

@@ -93,3 +93,22 @@ func TestBodylessAdminMutationRejectsBrowserRequests(t *testing.T) {
 		}
 	}
 }
+
+func TestBodylessRestore(t *testing.T) {
+	for _, tc := range []struct {
+		path, authorization string
+		want                bool
+	}{
+		{"/api/v1/entities/notes/trash/1/restore", "Bearer t", true},
+		{"/api/v1/entities/notes/trash/1/restore", "", false},
+		{"/api/v1/entities/notes", "Bearer t", false},
+	} {
+		r := httptest.NewRequest(http.MethodPost, tc.path, nil)
+		if tc.authorization != "" {
+			r.Header.Set("Authorization", tc.authorization)
+		}
+		if got := requireJSON(r); got != tc.want {
+			t.Errorf("%s with %q: got %v", tc.path, tc.authorization, got)
+		}
+	}
+}

@@ -37,6 +37,9 @@ func HandlerWithOptions(maxBody int64, verifier *auth.Verifier, limiter *auth.Li
 			m.HandleFunc("POST "+base+"/query", s.handle(s.list))
 			m.HandleFunc("GET "+base+"/schema", s.handle(s.schema))
 			m.HandleFunc("GET "+base+"/changes", s.changes(verifier.TenantClaim()))
+			m.HandleFunc("GET "+base+"/trash", s.listTrash)
+			m.HandleFunc("POST "+base+"/trash/{id}/restore", s.writeTrash)
+			m.HandleFunc("DELETE "+base+"/trash/{id}", s.writeTrash)
 			m.HandleFunc("GET "+base+"/{id}", s.handle(s.get))
 			m.HandleFunc("PUT "+base+"/{id}", s.handle(s.create))
 			m.HandleFunc("PATCH "+base+"/{id}", s.handle(s.patch))
@@ -108,6 +111,9 @@ func deniedSink(w http.ResponseWriter, r *http.Request, sink audit.Sink) error {
 
 func schemaAllowed(r *http.Request, e catalog.Entry) bool {
 	for _, op := range registry.Operations() {
+		if op == "restore" && e.Entity.Trash == nil {
+			continue
+		}
 		if _, ok := access(r, e, op); ok {
 			return true
 		}

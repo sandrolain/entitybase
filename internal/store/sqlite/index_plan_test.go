@@ -187,7 +187,7 @@ func TestIndexedRuleEquivalence(t *testing.T) {
 							t.Fatal(err)
 						}
 						access := &store.Access{Subject: subject, Tenant: subject, Rule: rule}
-						optimized, args, err := compileRule(schema, access, rule, nil)
+						optimized, args, err := compileRule(schema, access, rule, nil, false)
 						if err != nil {
 							t.Fatal(err)
 						}

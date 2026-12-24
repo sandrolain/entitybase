@@ -64,6 +64,8 @@ curl -X POST http://127.0.0.1:8080/api/v1/entities/projects \
 
 La risposta contiene il percorso del record nell'header `Location`. Usa quel percorso per leggerlo (`GET`), modificarlo (`PATCH`) o cancellarlo (`DELETE`). Nell'esempio Compose il proprietario gestisce i progetti; i membri possono leggerli e lavorare sulle attività consentite dalle regole. I file sono in [deploy/compose/entities](deploy/compose/entities).
 
+I tre esempi attivano il cestino con retention di 30 giorni. `DELETE` mantiene la stessa forma; il proprietario può elencare i gruppi da `/api/v1/entities/projects/trash` e ripristinare un progetto con `POST /api/v1/entities/projects/trash/{id}/restore`. Le attività e i promemoria cancellati dalla cascata tornano insieme al progetto. Il protocollo di sincronizzazione invia `remove` alla cancellazione e un nuovo `upsert` al ripristino; dettagli e permessi sono in [docs/definitions.md](docs/definitions.md), [docs/rules.md](docs/rules.md) e [docs/sync.md](docs/sync.md).
+
 `members` contiene il claim `sub` degli utenti (in Authelia è un UUID), non il nome di login. Puoi ricavare il valore dal payload del token di accesso:
 
 ```bash

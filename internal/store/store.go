@@ -40,12 +40,13 @@ type AuditEntry struct {
 // Field describes a document property available to queries.
 type Field struct{ Name, Kind string }
 type EntitySchema struct {
-	Name         string
-	Fields       []Field
-	Indexes      [][]string
-	Unique       [][]string
-	Relations    map[string]Relation
-	TenantScoped bool
+	Name           string
+	Fields         []Field
+	Indexes        [][]string
+	Unique         [][]string
+	Relations      map[string]Relation
+	TenantScoped   bool
+	TrashRetention time.Duration
 }
 
 type Relation struct{ Entity, Kind, OnDelete string }
@@ -69,7 +70,7 @@ type Record struct {
 	Seq int64 `json:"-"`
 }
 
-// Tombstone preserves the document as it was immediately before deletion.
+// Tombstone records a deletion. Data is cleared when its trash entry is removed.
 type Tombstone struct {
 	Seq                        int64
 	Entity, RecordID, TenantID string
@@ -143,6 +144,7 @@ type SyncState struct {
 }
 
 type Store interface {
+	ListTrash(context.Context, TrashQuery) (TrashPage, error)
 	ReadSnapshot(context.Context, func(ReadSnapshot) error) error
 	ListEntities(context.Context) ([]EntityVersion, error)
 	GetEntity(context.Context, string) (EntityVersion, error)
@@ -165,6 +167,7 @@ type Store interface {
 
 // ReadSnapshot provides a consistent, read-only view for a group of reads.
 type ReadSnapshot interface {
+	ListTrash(context.Context, TrashQuery) (TrashPage, error)
 	GetEntity(context.Context, string) (EntityVersion, error)
 	GetVisibleRecord(context.Context, EntitySchema, string, *Access) (Record, error)
 	GetVisibleRecords(context.Context, EntitySchema, []string, *Access) (map[string]Record, error)
@@ -202,6 +205,10 @@ type Tx interface {
 	// returns ErrReferenced for an external restrict reference and ErrConflict
 	// for a revision mismatch or a deletion exceeding 10000 records.
 	DeleteRecord(context.Context, EntitySchema, string, int) error
+	ListTrash(context.Context, TrashQuery) (TrashPage, error)
+	GetTrashRoot(context.Context, TrashQuery, string) (TrashRoot, error)
+	RestoreTrash(context.Context, TrashQuery, string) error
+	PurgeTrash(context.Context, TrashQuery, string) error
 	// ListTombstones returns deletions for an entity strictly after the supplied sequence, in sequence order.
 	ListTombstones(context.Context, string, int64) ([]Tombstone, error)
 	// ScanRecords visits records in ID order in bounded batches.

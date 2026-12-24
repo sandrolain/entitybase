@@ -99,3 +99,7 @@ pubblicare insieme le entità coinvolte o rimuovere una dipendenza nello stesso
 blocco in cui modifica il campo. Le versioni successive compatibili della
 destinazione sono usate automaticamente. Nei test incorporati nella definizione
 le altre entità partono senza record.
+
+## Cestino
+
+L'operazione `restore` autorizza elenco, ripristino e cancellazione definitiva dal cestino. Se la regola è assente, si usa `delete` sul documento cancellato. Con `"restore": null`, l'elenco è vuoto e le operazioni rispondono `404`. Il controllo si applica al record radice con le regole correnti. Per una regola a salto il record collegato può essere attivo o appartenere allo stesso gruppo nel cestino, anche in una cascata ciclica. Il filtro del cestino per tenant è attivo quando è configurato il claim tenant. La regola `read` decide se il record può essere mostrato dopo il ripristino.

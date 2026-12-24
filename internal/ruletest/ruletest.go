@@ -135,6 +135,8 @@ func expected(e registry.TestExpectation, op string) *bool {
 		return e.Update
 	case "delete":
 		return e.Delete
+	case "restore":
+		return e.Restore
 	default:
 		return nil
 	}
@@ -212,8 +214,17 @@ func validateRelated(target, source *registry.Entity, relation string, data map[
 	return nil
 }
 
+var errRestoreFixture = errors.New("discard restore fixture")
+
 func check(ctx context.Context, db *sqlite.DB, entity *registry.Entity, schema store.EntitySchema, op string, rec store.Record, identity policy.Identity, tenantRequired bool, input, changes map[string]any, related map[string]map[string]any, targetSchemas map[string]store.EntitySchema, definitions map[string]*registry.Entity) (bool, error) {
-	access, allowed := policy.Decide(entity, op, identity, tenantRequired, false)
+	ruleOp := op
+	if op == "restore" {
+		if entity.Trash == nil || (tenantRequired && rec.TenantID != identity.Tenant) {
+			return false, nil
+		}
+		ruleOp = policy.RestoreOperation(entity)
+	}
+	access, allowed := policy.Decide(entity, ruleOp, identity, tenantRequired, false)
 	if !allowed {
 		return false, nil
 	}
@@ -276,6 +287,20 @@ func check(ctx context.Context, db *sqlite.DB, entity *registry.Entity, schema s
 		if err := tx.InsertRecord(ctx, entity.Name, rec); err != nil {
 			return err
 		}
+		if op == "restore" {
+			schema.TenantScoped = tenantRequired
+			if err := tx.DeleteRecord(ctx, schema, rec.ID, rec.Revision); err != nil {
+				return err
+			}
+			page, err := tx.ListTrash(ctx, store.TrashQuery{Schema: schema, Tenant: identity.Tenant, Access: access})
+			for _, root := range page.Roots {
+				matched = matched || root.ID == rec.ID
+			}
+			if err != nil {
+				return err
+			}
+			return errRestoreFixture
+		}
 		id := rec.ID
 		if read != nil {
 			visible, err := tx.Match(ctx, schema, id, read, nil)
@@ -317,5 +342,8 @@ func check(ctx context.Context, db *sqlite.DB, entity *registry.Entity, schema s
 		matched, err = tx.Match(ctx, schema, id, access, old)
 		return err
 	})
+	if err == errRestoreFixture {
+		err = nil
+	}
 	return matched, err
 }

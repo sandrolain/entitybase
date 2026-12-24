@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sandrolain/entitybase/internal/store"
 )
 
@@ -173,25 +174,46 @@ func (t *transaction) DeleteRecord(ctx context.Context, schema store.EntitySchem
 	}); err != nil {
 		return err
 	}
-	deletedAt := stamp(time.Now())
+	now := time.Now()
+	var expiry any
+	var group string
+	if schema.TrashRetention > 0 {
+		id, err := uuid.NewRandom()
+		if err != nil {
+			return err
+		}
+		group = id.String()
+		expiry = stamp(now.Add(schema.TrashRetention))
+	}
 	for _, key := range pending {
-		if err := t.deleteRecord(ctx, key, deletedAt); err != nil {
+		seq, err := t.nextChangeSeq(ctx)
+		if err != nil {
+			return err
+		}
+		if err := t.deleteRecord(ctx, key, seq, group, key == root, stamp(now), expiry); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (t *transaction) deleteRecord(ctx context.Context, key deleteKey, deletedAt string) error {
+func (t *transaction) deleteRecord(ctx context.Context, key deleteKey, seq int64, group string, isRoot bool, deletedAt string, expiry any) error {
 	tbl, _ := table(key.entity)
-	seq, err := t.nextChangeSeq(ctx)
-	if err != nil {
-		return err
+	var rootGroup any
+	if isRoot && expiry != nil {
+		rootGroup = group
 	}
-	_, err = t.conn.ExecContext(ctx, "INSERT INTO tombstones(seq,entity,record_id,tenant_id,data,deleted_at)"+
-		" SELECT ?,?,id,tenant_id,data,? FROM "+tbl+" WHERE id=?", seq, key.entity, deletedAt, key.id)
+	_, err := t.conn.ExecContext(ctx, "INSERT INTO tombstones(seq,entity,record_id,tenant_id,data,deleted_at,trash_expires_at,trash_root_group)"+
+		" SELECT ?,?,id,tenant_id,data,?,?,? FROM "+tbl+" WHERE id=?", seq, key.entity, deletedAt, expiry, rootGroup, key.id)
 	if err != nil {
 		return mapError(err)
+	}
+	if expiry != nil {
+		_, err = t.conn.ExecContext(ctx, "INSERT INTO trash_records(seq,group_id,is_root,revision,schema_version,created_at,updated_at,invalid_since)"+
+			" SELECT ?,?,?,revision,schema_version,created_at,updated_at,invalid_since FROM "+tbl+" WHERE id=?", seq, group, isRoot, key.id)
+		if err != nil {
+			return mapError(err)
+		}
 	}
 	result, err := t.conn.ExecContext(ctx, "DELETE FROM "+tbl+" WHERE id=?", key.id)
 	return affected(result, err)

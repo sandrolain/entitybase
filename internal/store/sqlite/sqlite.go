@@ -117,6 +117,7 @@ var migrations = [...]func(context.Context, *transaction) error{
 	},
 	migrateSyncState,
 	migrateTombstoneRetention,
+	migrateTrash,
 }
 
 func (d *DB) migrate(ctx context.Context) error {

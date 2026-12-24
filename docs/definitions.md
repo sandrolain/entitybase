@@ -50,3 +50,25 @@ Il server conserva in una tabella di sistema un fingerprint SHA-256 dell'input J
 Le tombstone sono conservate per `sync.tombstone_retention`, predefinito `720h` (30 giorni), configurabile anche con `ENTITYBASE_SYNC_TOMBSTONE_RETENTION`. La pulizia parte all'avvio e poi avviene ogni ora, in lotti. I dati dei record cancellati vengono rimossi con le tombstone. Il server conserva la sequenza più alta rimossa per rendere non validi i cursori precedenti; inoltre mantiene gli ID cancellati, così il `PUT` continua a rifiutarne il riuso. Un retry con fingerprint corrispondente continua a restituire `410` anche dopo la pulizia.
 
 L'autorizzazione `create` è richiesta anche per i ritentativi. Due richieste identiche concorrenti producono una sola creazione, con risposte `201` e `200`.
+
+## Cestino
+
+Un'entità può abilitare il cestino con `trash`; senza questa proprietà `DELETE` elimina il record normalmente e gli endpoint del cestino rispondono `404`:
+
+```json
+"trash": { "retention": "30d" }
+```
+
+La retention predefinita è 30 giorni. Sono accettate durate Go positive (per esempio `720h`, `1h30m`) e il suffisso in giorni (`30d`). Scaduto il termine, il gruppo viene eliminato definitivamente dalla pulizia periodica. La retention del cestino è distinta da `sync.tombstone_retention`, che conserva la cronologia necessaria ai client offline.
+
+Gli endpoint sono:
+
+- `GET /api/v1/entities/{entity}/trash?limit=20&cursor=...`: pagina gli elementi radice visibili, con `id` (UUID v4 casuale del gruppo), `record_id`, `deleted_at`, `expires_at` e `next_cursor`. Ogni richiesta legge la definizione e i gruppi dallo stesso snapshot. La scansione esamina al massimo 200 radici per pagina, quindi una pagina può contenere meno elementi di `limit` o essere vuota anche se ci sono altre radici da esaminare. Prosegui nell’ordine di cancellazione usando il cursore opaco finché `next_cursor` è valorizzato.
+- `POST /api/v1/entities/{entity}/trash/{id}/restore`: ripristina atomicamente il gruppo, mantenendo gli ID e incrementando le revisioni. Restituisce il record radice (`200`) se il chiamante può leggerlo, altrimenti `204` senza contenuto.
+- `DELETE /api/v1/entities/{entity}/trash/{id}`: elimina definitivamente il gruppo (`204`). I dati e la scadenza del cestino vengono rimossi subito. Le tombstone del gruppo seguono la sola retention di sync.
+
+Il cestino filtra per tenant quando è configurato un claim tenant, come gli elenchi dei record. Per elencare, ripristinare o eliminare definitivamente un gruppo, il chiamante deve soddisfare la regola corrente `restore` sul record radice cancellato. Se la regola è assente si usa `delete`. Con `"restore": null` il gruppo è invisibile e le operazioni sono negate. La regola `read` decide se la risposta di ripristino include il record. Un gruppo non visibile o non autorizzato appare come `404`. Il client non può cambiare l'ID: un `PUT` con l'ID di un record nel cestino è rifiutato (`409` per una creazione con quell'ID).
+
+Una cancellazione con `onDelete: "cascade"` salva tutti i record coinvolti come un unico gruppo se l'entità iniziale ha il cestino attivo; il permesso `delete` è verificato sul solo record iniziale, come per una cancellazione normale. Ripristino e purge agiscono sull'intero gruppo. Il ripristino conserva riferimenti, ID e dati e incrementa la revisione. Risponde `409` senza modifiche se un documento del gruppo non rispetta lo schema corrente, se un valore `unique` è stato riutilizzato o se manca un riferimento necessario. Se l'entità iniziale non ha il cestino, la cascata elimina definitivamente l'intero gruppo.
+
+La pubblicazione non consente una cascata da un'entità con cestino verso un'entità priva di cestino: il gruppo deve poter conservare tutti i record e i riferimenti necessari.

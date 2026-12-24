@@ -12,6 +12,7 @@ import (
 	"github.com/sandrolain/entitybase/internal/auth"
 	"github.com/sandrolain/entitybase/internal/catalog"
 	"github.com/sandrolain/entitybase/internal/httpx"
+	"github.com/sandrolain/entitybase/internal/policy"
 	"github.com/sandrolain/entitybase/internal/store"
 )
 
@@ -142,13 +143,22 @@ func register(m *http.ServeMux, c *catalog.Catalog, verifier *auth.Verifier, sin
 			schemas[component] = schema
 			b := "/api/v1/entities/" + name
 			ref := map[string]any{"$ref": "#/components/schemas/" + component}
-			for _, route := range []struct {
+			type dataRoute struct {
 				path, method, code string
 				body               bool
-			}{
+			}
+			routes := []dataRoute{
 				{b, "get", "200", false}, {b, "post", "201", true}, {b + "/query", "post", "200", false},
 				{b + "/{id}", "get", "200", false}, {b + "/{id}", "put", "201", true}, {b + "/{id}", "patch", "200", true}, {b + "/{id}", "delete", "204", false}, {b + "/schema", "get", "200", false}, {b + "/changes", "get", "200", false},
-			} {
+			}
+			if e.Entity.Trash != nil {
+				routes = append(routes,
+					dataRoute{b + "/trash", "get", "200", false},
+					dataRoute{b + "/trash/{id}/restore", "post", "200", false},
+					dataRoute{b + "/trash/{id}", "delete", "204", false},
+				)
+			}
+			for _, route := range routes {
 				item, ok := paths[route.path].(map[string]any)
 				if !ok {
 					item = map[string]any{}
@@ -168,6 +178,10 @@ func register(m *http.ServeMux, c *catalog.Catalog, verifier *auth.Verifier, sin
 					ruleOp = "update"
 				case "delete":
 					ruleOp = "delete"
+				}
+				isTrash := strings.HasPrefix(route.path, b+"/trash")
+				if isTrash {
+					ruleOp = policy.RestoreOperation(e.Entity)
 				}
 				if _, public, _ := e.Entity.Rule(ruleOp); public {
 					op["security"] = []any{map[string]any{}, map[string]any{"BearerAuth": []any{}}}
@@ -242,12 +256,49 @@ func register(m *http.ServeMux, c *catalog.Catalog, verifier *auth.Verifier, sin
 					responses["415"] = map[string]any{"description": "Unsupported media type"}
 					responses["422"] = map[string]any{"description": "Validation failed"}
 				}
+				if isTrash {
+					describeTrash(op, response, route.method)
+				}
 				item[route.method] = op
 			}
 		}
 		httpx.JSON(w, 200, doc)
 	})
 }
+func describeTrash(op, response map[string]any, method string) {
+	responses := op["responses"].(map[string]any)
+	delete(responses, "403")
+	responses["404"] = map[string]any{"description": "Trash entry or entity unavailable"}
+	responses["409"] = map[string]any{"description": "Entity disabled or restore conflict"}
+	groupID := map[string]any{"type": "string", "format": "uuid"}
+	if method != "get" {
+		op["parameters"] = []any{map[string]any{"name": "id", "in": "path", "required": true, "schema": groupID, "description": "Group UUID returned by the listing."}}
+		if method == "post" {
+			op["description"] = "Restore the deleted group. Returns the root record when readable."
+			response["headers"] = map[string]any{"ETag": map[string]any{"schema": map[string]any{"type": "string"}}}
+			responses["204"] = map[string]any{"description": "Restored successfully. The root record is unavailable to the caller."}
+		} else {
+			op["description"] = "Permanently remove the deleted group from the trash."
+		}
+		return
+	}
+	op["description"] = "List deleted roots accessible to the caller. A page may be empty when the scan budget is reached. Continue while next_cursor is non-empty."
+	responses["400"] = map[string]any{"description": "Invalid limit or cursor"}
+	op["parameters"] = []any{
+		map[string]any{"name": "limit", "in": "query", "schema": map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 20}},
+		map[string]any{"name": "cursor", "in": "query", "schema": map[string]any{"type": "string"}, "description": "Opaque next_cursor returned by the previous page."},
+	}
+	stamp := map[string]any{"type": "string", "format": "date-time"}
+	item := map[string]any{"type": "object", "required": []string{"id", "record_id", "deleted_at", "expires_at"}, "properties": map[string]any{
+		"id": groupID, "record_id": map[string]any{"type": "string", "format": "uuid"}, "deleted_at": stamp, "expires_at": stamp,
+	}}
+	response["content"] = map[string]any{"application/json": map[string]any{"schema": map[string]any{
+		"type": "object", "required": []string{"items", "next_cursor"}, "properties": map[string]any{
+			"items": map[string]any{"type": "array", "items": item}, "next_cursor": map[string]any{"type": "string"},
+		},
+	}}}
+}
+
 func describeChanges(op, record map[string]any) map[string]any {
 	op["description"] = "Read a page of changes visible to the caller. Omit since for a full sync. Pass the returned cursor as since to continue paging or to request the next incremental sync."
 	op["parameters"] = []any{

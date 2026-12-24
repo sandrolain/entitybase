@@ -15,6 +15,9 @@ func requireJSON(r *http.Request) bool {
 	if bodylessAdminMutation(r) && r.ContentLength == 0 {
 		return true
 	}
+	if bodylessRestore(r) {
+		return true
+	}
 	if r.Method != http.MethodPost && r.Method != http.MethodPut && r.Method != http.MethodPatch {
 		return true
 	}
@@ -70,4 +73,15 @@ func browserMutation(r *http.Request) bool {
 		}
 	}
 	return false
+}
+
+// bodylessRestore exempts an authenticated trash restore without a body: a
+// browser cannot send Authorization cross origin without a preflight.
+func bodylessRestore(r *http.Request) bool {
+	if r.Method != http.MethodPost || r.ContentLength != 0 || r.Header.Get("Authorization") == "" {
+		return false
+	}
+	path, ok := strings.CutPrefix(r.URL.Path, "/api/v1/entities/")
+	parts := strings.Split(path, "/")
+	return ok && len(parts) == 4 && parts[1] == "trash" && parts[3] == "restore"
 }

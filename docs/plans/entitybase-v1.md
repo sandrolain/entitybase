@@ -295,15 +295,19 @@ Aggiunto in chiusura: un solo processo per cartella dati; `restore` invalida i c
 
 Dipende da: fase 4b.
 
-- [ ] Attivazione per entità (`"trash": {"retention": "30d"}`); `DELETE` resta invariato per il client
-- [ ] Elenco del cestino, ripristino e cancellazione definitiva
-- [ ] Una cascata finisce nel cestino come gruppo e si ripristina in blocco, con il permesso controllato sul record di partenza
-- [ ] In una cascata vale l'impostazione del record di partenza: se ha il cestino si conserva tutto il gruppo, altrimenti si cancella tutto
-- [ ] Pubblicazione rifiutata se un'entità con cestino dipende in cascata da una senza
-- [ ] Ripristina chi soddisfa la regola `delete` sul documento cancellato; regola `restore` facoltativa
-- [ ] Ripristino con stesso ID e revisione successiva, visibile alla sincronizzazione; `409` senza modifiche se un valore `unique` è stato riusato o manca un record collegato
+- [x] Attivazione per entità (`"trash": {"retention": "30d"}`); `DELETE` resta invariato per il client
+- [x] Elenco del cestino, ripristino e cancellazione definitiva
+- [x] Una cascata finisce nel cestino come gruppo e si ripristina in blocco, con il permesso controllato sul record di partenza
+- [x] In una cascata vale l'impostazione del record di partenza: se ha il cestino si conserva tutto il gruppo, altrimenti si cancella tutto
+- [x] Pubblicazione rifiutata se un'entità con cestino dipende in cascata da una senza
+- [x] La regola `restore` autorizza il gruppo sulla radice cancellata e risolve anche i collegamenti nello stesso gruppo. Se assente si usa `delete`. Se vale `null` si nega l’accesso
+- [x] UUID v4 casuale del gruppo e filtro per tenant solo con claim configurato
+- [x] Ripristino con stesso ID e revisione successiva, visibile alla sincronizzazione. Risposta `409` senza modifiche se un documento non rispetta lo schema corrente, un valore `unique` è stato riusato o manca un record collegato
+- [x] Il feed conserva la cancellazione dopo il ripristino e ordina `remove` prima di `upsert` quando entrambi ricadono nella stessa finestra
+- [x] Dopo il ripristino o la cancellazione definitiva, la tombstone segue la sola retention di sync
+- [x] La lista usa uno snapshot di lettura e una scansione indicizzata di massimo 200 radici per pagina. Il cursore prosegue anche da una pagina vuota
 
-**Fatto quando:** un record e una cascata si ripristinano con i loro riferimenti, i casi di conflitto non lasciano modifiche e nessuno vede il cestino altrui.
+**Fatto quando:** un record e una cascata si ripristinano con i loro riferimenti, i casi di conflitto non lasciano modifiche e nessuno vede il cestino altrui. Verificato con test API end to end sui progetti, le attività, i promemoria e la convergenza dei client di sincronizzazione.
 
 ### Fase 4d: indici sul contenuto JSON
 

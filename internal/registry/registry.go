@@ -34,6 +34,7 @@ type Definition struct {
 	Unique    [][]string          `json:"unique,omitempty"`
 	Query     Query               `json:"query,omitempty"`
 	Rules     Rules               `json:"rules,omitempty"`
+	Trash     *Trash              `json:"trash,omitempty"`
 	Tests     []RuleTest          `json:"tests,omitempty"`
 }
 
@@ -77,16 +78,18 @@ type TestIdentity struct {
 	Tenant  string   `json:"tenant,omitempty"`
 }
 type TestExpectation struct {
-	Read   *bool `json:"read,omitempty"`
-	Create *bool `json:"create,omitempty"`
-	Update *bool `json:"update,omitempty"`
-	Delete *bool `json:"delete,omitempty"`
+	Read    *bool `json:"read,omitempty"`
+	Create  *bool `json:"create,omitempty"`
+	Update  *bool `json:"update,omitempty"`
+	Delete  *bool `json:"delete,omitempty"`
+	Restore *bool `json:"restore,omitempty"`
 }
 type Rules struct {
-	Read   *string `json:"read,omitempty"`
-	Create *string `json:"create,omitempty"`
-	Update *string `json:"update,omitempty"`
-	Delete *string `json:"delete,omitempty"`
+	Read    *string         `json:"read,omitempty"`
+	Create  *string         `json:"create,omitempty"`
+	Update  *string         `json:"update,omitempty"`
+	Delete  *string         `json:"delete,omitempty"`
+	Restore json.RawMessage `json:"restore,omitempty"`
 }
 type Query struct {
 	Unindexed bool `json:"unindexed,omitempty"`
@@ -131,7 +134,7 @@ func Parse(data []byte) (*Entity, error) {
 		switch k {
 		case "files", "webhooks":
 			return nil, fmt.Errorf("%s is not supported yet", k)
-		case "name", "schema", "defaults", "indexes", "relations", "unique", "query", "rules", "tests":
+		case "name", "schema", "defaults", "indexes", "relations", "unique", "query", "rules", "tests", "trash":
 		default:
 			return nil, fmt.Errorf("unknown field %q", k)
 		}
@@ -158,6 +161,9 @@ func Parse(data []byte) (*Entity, error) {
 	strict.UseNumber()
 	if err := strict.Decode(&d); err != nil {
 		return nil, err
+	}
+	if _, present := raw["trash"]; present && d.Trash == nil {
+		return nil, fmt.Errorf("trash must be an object")
 	}
 	if !validName.MatchString(d.Name) || d.Name == "schema" || d.Name == "system" || d.Name == "admin" {
 		return nil, fmt.Errorf("invalid or reserved entity name")
@@ -349,9 +355,15 @@ func Parse(data []byte) (*Entity, error) {
 			}
 		}
 	}
+	var restore *string
+	if d.Rules.Restore != nil {
+		if err := json.Unmarshal(d.Rules.Restore, &restore); err != nil {
+			return nil, fmt.Errorf("invalid restore rule: %w", err)
+		}
+	}
 	rules := map[string]*query.Rule{}
 	public := map[string]bool{}
-	for op, value := range map[string]*string{"read": d.Rules.Read, "create": d.Rules.Create, "update": d.Rules.Update, "delete": d.Rules.Delete} {
+	for op, value := range map[string]*string{"read": d.Rules.Read, "create": d.Rules.Create, "update": d.Rules.Update, "delete": d.Rules.Delete, "restore": restore} {
 		if value == nil {
 			continue
 		}
@@ -385,10 +397,10 @@ func Parse(data []byte) (*Entity, error) {
 				return nil, fmt.Errorf("tests[%d].related.%s must name a one relation", i, field)
 			}
 		}
-		if test.Expect.Read == nil && test.Expect.Create == nil && test.Expect.Update == nil && test.Expect.Delete == nil {
+		if test.Expect.Read == nil && test.Expect.Create == nil && test.Expect.Update == nil && test.Expect.Delete == nil && test.Expect.Restore == nil {
 			return nil, fmt.Errorf("tests[%d].expect must not be empty", i)
 		}
-		if test.Expect.Read != nil || test.Expect.Update != nil || test.Expect.Delete != nil {
+		if test.Expect.Read != nil || test.Expect.Update != nil || test.Expect.Delete != nil || test.Expect.Restore != nil {
 			if err := compiled.Validate(test.Record); err != nil {
 				return nil, fmt.Errorf("tests[%d]: record does not match schema: %w", i, err)
 			}
@@ -695,6 +707,10 @@ func scalarIndex(b []byte, n string) bool {
 	return kind == "string" || kind == "number" || kind == "integer" || kind == "boolean"
 }
 func (e *Entity) Hash() string { return e.hash }
+
+// HasRestoreRule reports whether restore was specified, including explicit null.
+func (e *Entity) HasRestoreRule() bool { return e.Rules.Restore != nil }
+
 func (e *Entity) Rule(op string) (rule *query.Rule, public, allowed bool) {
 	if e.public[op] {
 		return nil, true, true
@@ -880,4 +896,4 @@ func (e *Entity) CheckPatch(patch map[string]any) []Violation {
 }
 
 // Operations lists the supported data access operations.
-func Operations() []string { return []string{"read", "create", "update", "delete"} }
+func Operations() []string { return []string{"read", "create", "update", "delete", "restore"} }

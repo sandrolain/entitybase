@@ -92,3 +92,39 @@ func TestRunUsesCreateAndPatchValidation(t *testing.T) {
 		t.Fatalf("failures: %+v, error: %v", failures, err)
 	}
 }
+
+func TestRunRestoreUsesDeletedRootRules(t *testing.T) {
+	project, err := registry.Parse([]byte(`{"name":"projects","schema":{"type":"object","properties":{"owner":{"type":"string"}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, rule string
+	}{
+		{"delete fallback", `"delete":"project.owner = $auth.sub"`},
+		{"explicit override", `"delete":"$auth.sub = \"bob\"","restore":"project.owner = $auth.sub"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entity, err := registry.Parse([]byte(`{
+				"name":"orders","trash":{},
+				"schema":{"type":"object","properties":{"project":{"type":"string"}}},
+				"relations":{"project":{"entity":"projects","kind":"one"}},
+				"rules":{` + tc.rule + `},
+				"tests":[
+					{"name":"root match","as":{"sub":"alice","tenant":"a"},"record":{"project":"p"},"related":{"project":{"owner":"alice"}},"expect":{"restore":true}},
+					{"name":"other user","as":{"sub":"bob","tenant":"a"},"record":{"project":"p"},"related":{"project":{"owner":"alice"}},"expect":{"restore":false}},
+					{"name":"other tenant","as":{"sub":"alice","tenant":"b"},"record_tenant":"a","record":{"project":"p"},"related":{"project":{"owner":"alice"}},"expect":{"restore":false}},
+					{"name":"missing target","as":{"sub":"alice","tenant":"a"},"record":{"project":"p"},"expect":{"restore":false}},
+					{"name":"mismatch","as":{"sub":"bob","tenant":"a"},"record":{"project":"p"},"expect":{"restore":true}}
+				]
+			}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			failures, err := Run(t.Context(), entity, true, project)
+			if err != nil || len(failures) != 1 || failures[0].Test != "mismatch" || failures[0].Operation != "restore" {
+				t.Fatalf("restore tests: %+v, %v", failures, err)
+			}
+		})
+	}
+}

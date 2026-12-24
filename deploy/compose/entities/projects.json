@@ -1,5 +1,6 @@
 {
   "name": "projects",
+  "trash": { "retention": "30d" },
   "schema": {
     "type": "object",
     "required": ["name", "owner_id", "members", "status"],

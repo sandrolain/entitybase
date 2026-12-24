@@ -42,6 +42,9 @@ func Compile(v store.EntityVersion) (Entry, error) {
 }
 func Schema(e *registry.Entity) store.EntitySchema {
 	s := store.EntitySchema{Name: e.Name, Unique: cloneConstraints(e.Unique), Relations: map[string]store.Relation{}}
+	if e.Trash != nil {
+		s.TrashRetention = e.Trash.Duration
+	}
 	for field, relation := range e.Relations {
 		s.Relations[field] = store.Relation{Entity: relation.Entity, Kind: relation.Kind, OnDelete: relation.OnDelete}
 	}
@@ -156,6 +159,9 @@ func (c *Catalog) Publish(ctx context.Context, names []string, fn func(store.Tx)
 		if err != nil {
 			return err
 		}
+		if err := validateTrashDependencies(next); err != nil {
+			return err
+		}
 		if err := validateRuleTargets(previous, next); err != nil {
 			return err
 		}
@@ -216,6 +222,21 @@ func syncIndexes(ctx context.Context, tx store.Tx, entries snapshot) error {
 	for _, e := range entries {
 		if err := tx.SyncIndexes(ctx, e.Schema); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// Checking every cascade edge also rules out invalid transitive dependencies.
+func validateTrashDependencies(entries snapshot) error {
+	for _, entry := range entries {
+		if entry.Schema.TrashRetention == 0 {
+			continue
+		}
+		for field, relation := range entry.Schema.Relations {
+			if relation.OnDelete == "cascade" && entries[relation.Entity].Schema.TrashRetention == 0 {
+				return fmt.Errorf("%w: %s.%s depends in cascade on %s without trash", store.ErrConflict, entry.Schema.Name, field, relation.Entity)
+			}
 		}
 	}
 	return nil

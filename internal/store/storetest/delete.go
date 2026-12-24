@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"testing"
 
 	"github.com/sandrolain/entitybase/internal/store"
@@ -95,6 +96,10 @@ func deleteRelationTests(t *testing.T, f Factory) {
 	run(nil, func(tx store.Tx) error {
 		seen := map[int64]bool{}
 		for _, group := range [][]row{all[:4], all[4:5]} {
+			page, err := tx.ListTrash(ctx, store.TrashQuery{Schema: store.EntitySchema{Name: group[0].entity}, Tenant: "a"})
+			if err != nil || len(page.Roots) != 0 {
+				t.Fatalf("deletion without trash is listed: %+v, %v", page, err)
+			}
 			got, err := tx.ListTombstones(ctx, group[0].entity, int64(len(all)+2))
 			if err != nil {
 				return err
@@ -110,6 +115,10 @@ func deleteRelationTests(t *testing.T, f Factory) {
 				}
 			}
 			for _, ts := range got {
+				query := store.TrashQuery{Schema: store.EntitySchema{Name: ts.Entity}, Tenant: ts.TenantID}
+				if err := tx.RestoreTrash(ctx, query, strconv.FormatInt(ts.Seq, 10)); !errors.Is(err, store.ErrNotFound) {
+					t.Fatalf("deletion without trash can be restored: %v", err)
+				}
 				if seen[ts.Seq] || ts.TenantID != "a" || want[ts.RecordID] != string(ts.Data) {
 					t.Fatalf("invalid tombstone: %+v", ts)
 				}

@@ -114,7 +114,17 @@ func TestSyncStateMigration(t *testing.T) {
 	}
 	db := open()
 	previous := storetest.CheckSyncState(t, db)
-	_, err := db.writer.ExecContext(ctx, "DROP TABLE retired_record_ids; DROP INDEX idx_tombstones_deleted_at; DROP TABLE sync_state; DROP TABLE purged_tombstone_watermarks; DELETE FROM schema_migrations WHERE version>=4")
+	_, err := db.writer.ExecContext(ctx, `DROP TABLE trash_records;
+		DROP INDEX idx_trash_roots_entity;
+		DROP INDEX idx_trash_roots_tenant;
+		ALTER TABLE tombstones DROP COLUMN trash_root_group;
+		DROP INDEX idx_tombstones_trash_expiry;
+		ALTER TABLE tombstones DROP COLUMN trash_expires_at;
+		DROP TABLE retired_record_ids;
+		DROP INDEX idx_tombstones_deleted_at;
+		DROP TABLE sync_state;
+		DROP TABLE purged_tombstone_watermarks;
+		DELETE FROM schema_migrations WHERE version>=4`)
 	must(err)
 	must(db.Close())
 	db = open()

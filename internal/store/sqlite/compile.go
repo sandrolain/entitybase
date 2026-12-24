@@ -221,17 +221,21 @@ func exactInt64(n json.Number) (int64, bool) {
 }
 
 func compileAccess(s store.EntitySchema, access *store.Access, old []byte) (string, []any, error) {
+	return compileScopedAccess(s, access, old, false)
+}
+
+func compileScopedAccess(s store.EntitySchema, access *store.Access, old []byte, trash bool) (string, []any, error) {
 	if access == nil {
 		return "1", nil, nil
 	}
 	if access.Deny {
 		return "0", nil, nil
 	}
-	where, args, err := compileRule(s, access, access.Rule, old)
+	where, args, err := compileRule(s, access, access.Rule, old, trash)
 	if err != nil {
 		return "", nil, err
 	}
-	if access.Tenant != "" {
+	if access.Tenant != "" && (!trash || s.TenantScoped) {
 		where = "(" + where + ") AND tenant_id = ?"
 		args = append(args, access.Tenant)
 	}
@@ -258,7 +262,7 @@ func joinRules(parts []string, args []any, join string) (string, []any) {
 	return "(" + strings.Join(parts, join) + ")", args
 }
 
-func compileRule(s store.EntitySchema, access *store.Access, rule *query.Rule, old []byte) (string, []any, error) {
+func compileRule(s store.EntitySchema, access *store.Access, rule *query.Rule, old []byte, trash bool) (string, []any, error) {
 	if rule == nil {
 		return "1", nil, nil
 	}
@@ -273,7 +277,7 @@ func compileRule(s store.EntitySchema, access *store.Access, rule *query.Rule, o
 			if child == nil {
 				return "", nil, fmt.Errorf("nil rule condition")
 			}
-			part, values, err := compileRule(s, access, child, old)
+			part, values, err := compileRule(s, access, child, old, trash)
 			if err != nil {
 				return "", nil, err
 			}
@@ -306,11 +310,11 @@ func compileRule(s store.EntitySchema, access *store.Access, rule *query.Rule, o
 			return "", nil, err
 		}
 	}
-	left, leftRelation, err := scopedRuleOperand(s, access, rule.Left, old, outer, "related_left")
+	left, leftRelation, err := scopedRuleOperand(s, access, rule.Left, old, outer, "related_left", trash)
 	if err != nil {
 		return "", nil, err
 	}
-	right, rightRelation, err := scopedRuleOperand(s, access, rule.Right, old, outer, "related_right")
+	right, rightRelation, err := scopedRuleOperand(s, access, rule.Right, old, outer, "related_right", trash)
 	if err != nil {
 		return "", nil, err
 	}
@@ -413,7 +417,7 @@ type ruleRelation struct {
 	path string
 }
 
-func scopedRuleOperand(s store.EntitySchema, access *store.Access, operand query.Operand, old []byte, outer, alias string) (ruleValue, ruleRelation, error) {
+func scopedRuleOperand(s store.EntitySchema, access *store.Access, operand query.Operand, old []byte, outer, alias string, trash bool) (ruleValue, ruleRelation, error) {
 	if operand.Kind != query.RuleRelated {
 		value, err := ruleOperand(s, access, operand, old)
 		if err == nil && outer != "" && (operand.Kind == query.RuleField || operand.Kind == query.RuleOld && old == nil) {
@@ -428,6 +432,13 @@ func scopedRuleOperand(s store.EntitySchema, access *store.Access, operand query
 	target, err := table(relation.Entity)
 	if err != nil {
 		return ruleValue{}, ruleRelation{}, err
+	}
+	if trash {
+		// In a cascade the target can be in the same deleted group.
+		target = "(SELECT id,tenant_id,data FROM " + target +
+			" UNION ALL SELECT record_id,tenant_id,data FROM trash_records" +
+			" JOIN tombstones ON tombstones.seq=trash_records.seq" +
+			" WHERE trash_records.group_id=" + outer + ".group_id AND entity='" + relation.Entity + "')"
 	}
 	// The target field uses the same JSON comparison as a local field. Its
 	// declared type is checked on publication, never pinned to a schema version.
