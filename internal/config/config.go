@@ -25,6 +25,10 @@ type Config struct {
 	Telemetry       TelemetryConfig `yaml:"telemetry"`
 	Auth            AuthConfig      `yaml:"auth"`
 	RateLimit       RateLimitConfig `yaml:"rate_limit"`
+	CORS            CORSConfig      `yaml:"cors"`
+}
+type CORSConfig struct {
+	AllowedOrigins []string `yaml:"allowed_origins"`
 }
 type RateLimitConfig struct {
 	Disabled          bool    `yaml:"disabled"`
@@ -63,6 +67,9 @@ func Load(path string) (Config, error) {
 	set("DATA_DIR", &c.DataDir)
 	set("SYNCHRONOUS", &c.Synchronous)
 	set("TELEMETRY_OTLP_ENDPOINT", &c.Telemetry.OTLPEndpoint)
+	if v, ok := os.LookupEnv("ENTITYBASE_CORS_ALLOWED_ORIGINS"); ok {
+		c.CORS.AllowedOrigins = splitList(v)
+	}
 	if v, ok := os.LookupEnv("ENTITYBASE_RATE_LIMIT_DISABLED"); ok {
 		b, e := strconv.ParseBool(v)
 		if e != nil {
@@ -160,6 +167,11 @@ func (c Config) Validate() error {
 	if c.RateLimit.RequestsPerSecond <= 0 || c.RateLimit.Burst < 1 {
 		return fmt.Errorf("rate_limit requests_per_second and burst must be positive")
 	}
+	for _, origin := range c.CORS.AllowedOrigins {
+		if !validOrigin(origin) {
+			return fmt.Errorf("cors: invalid allowed origin %q", origin)
+		}
+	}
 	if c.Auth.Disabled {
 		for _, address := range []string{c.DataAddress, c.AdminAddress} {
 			host, _, err := net.SplitHostPort(address)
@@ -169,6 +181,30 @@ func (c Config) Validate() error {
 		}
 	}
 	return c.Auth.Validate()
+}
+
+func splitList(s string) []string {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	parts := strings.Split(s, ",")
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	return parts
+}
+
+func validOrigin(origin string) bool {
+	if origin == "" || origin == "null" || origin == "*" || strings.TrimSpace(origin) != origin {
+		return false
+	}
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Opaque != "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	// An origin is a serialized scheme/authority tuple; reject host forms that
+	// url.Parse accepts but browsers do not serialize as an origin.
+	return u.String() == origin && u.Hostname() != "" && !strings.ContainsAny(u.Host, "\\/\t\r\n")
 }
 
 // AuthConfig defines JWT verification and claim mapping settings.

@@ -89,20 +89,42 @@ func (s service) create(w http.ResponseWriter, r *http.Request, e catalog.Entry)
 		return s.denied(w, r)
 	}
 	identity, _ := auth.FromContext(r.Context())
-	var readable bool
 	var input map[string]any
+	clientID := r.Method == http.MethodPut
+	var id uuid.UUID
+	var err error
+	if clientID {
+		if _, present := r.Header[http.CanonicalHeaderKey("If-Match")]; present {
+			return httpx.Fail(http.StatusPreconditionFailed, "Precondition failed")
+		}
+		raw := r.PathValue("id")
+		id, err = uuid.Parse(raw)
+		if err != nil || id.Version() != 7 || id.Variant() != uuid.RFC4122 || id.String() != raw {
+			return httpx.Fail(400, "Expected canonical UUIDv7")
+		}
+	} else {
+		id, err = uuid.NewV7()
+		if err != nil {
+			return err
+		}
+	}
 	if err := httpx.Decode(r.Body, &input); err != nil {
 		return err
 	}
 	if input == nil {
 		return httpx.Fail(400, "Expected object")
 	}
-	id, err := uuid.NewV7()
-	if err != nil {
-		return err
+	var fingerprint [32]byte
+	if clientID {
+		fingerprint, err = createFingerprint(input, identity.Subject, identity.Tenant)
+		if err != nil {
+			return err
+		}
 	}
 	now := time.Now().UTC()
 	rec := store.Record{ID: id.String(), TenantID: identity.Tenant, Revision: 1, CreatedAt: now, UpdatedAt: now}
+	var readable bool
+	status := http.StatusCreated
 	for {
 		e, err = activeEntry(s.c, e.Version.Name)
 		if err != nil {
@@ -112,24 +134,52 @@ func (s service) create(w http.ResponseWriter, r *http.Request, e catalog.Entry)
 		if !allowed {
 			return s.denied(w, r)
 		}
-		doc, v := e.Entity.PrepareCreate(input, identity.Subject, identity.Tenant)
-		if err = Validation(v); err != nil {
-			return err
-		}
-		rec.SchemaVersion = e.Version.Version
-		rec.Data, err = json.Marshal(doc)
-		if err != nil {
-			return err
-		}
 		err = s.c.Store.WithTx(r.Context(), func(tx store.Tx) error {
 			if err := checkVersion(r, tx, e); err != nil {
 				return err
 			}
+			doc, violations := e.Entity.PrepareCreateInput(input, identity.Subject, identity.Tenant)
+			if !clientID {
+				if err := Validation(violations); err != nil {
+					return err
+				}
+				if err := Validation(e.Entity.Validate(doc)); err != nil {
+					return err
+				}
+			}
+			rec.SchemaVersion = e.Version.Version
+			rec.Data, err = json.Marshal(doc)
+			if err != nil {
+				return err
+			}
+			if err := requireProposedMatch(r, tx, e, rec, restriction, nil); err != nil {
+				return err
+			}
+			if clientID {
+				existing, err := tx.CheckCreate(r.Context(), e.Version.Name, rec.ID, fingerprint)
+				if err == nil {
+					rec = existing
+					status = http.StatusOK
+					readable, err = canRead(r, tx, e, rec.ID)
+					return err
+				}
+				if !errors.Is(err, store.ErrNotFound) {
+					return err
+				}
+				if err := Validation(violations); err != nil {
+					return err
+				}
+				if err := Validation(e.Entity.Validate(doc)); err != nil {
+					return err
+				}
+			}
 			if err := tx.InsertRecord(r.Context(), e.Version.Name, rec); err != nil {
 				return err
 			}
-			if err := requireMatch(r, tx, e, rec.ID, restriction, nil); err != nil {
-				return err
+			if clientID {
+				if err := tx.InsertCreateFingerprint(r.Context(), e.Version.Name, rec.ID, fingerprint); err != nil {
+					return err
+				}
 			}
 			readable, err = canRead(r, tx, e, rec.ID)
 			return err
@@ -142,8 +192,16 @@ func (s service) create(w http.ResponseWriter, r *http.Request, e catalog.Entry)
 		}
 		break
 	}
-	w.Header().Set("Location", r.URL.Path+"/"+rec.ID)
-	return writeMutation(w, e, rec, 201, readable)
+	location := r.URL.Path
+	if !clientID {
+		location += "/" + rec.ID
+	}
+	w.Header().Set("Location", location)
+	if status == http.StatusOK {
+		// A retry returns the current record without validating it again.
+		rec.InvalidSince = 0
+	}
+	return writeMutation(w, e, rec, status, readable)
 }
 func Patch(c *catalog.Catalog, w http.ResponseWriter, r *http.Request, e catalog.Entry, admin bool, sinks ...audit.Sink) error {
 	var patch map[string]any
@@ -235,6 +293,9 @@ func Patch(c *catalog.Catalog, w http.ResponseWriter, r *http.Request, e catalog
 				if err := requireMatch(r, tx, e, rec.ID, restriction, nil); err != nil {
 					return err
 				}
+				if err := requireProposedMatch(r, tx, e, rec, restriction, old.Data); err != nil {
+					return err
+				}
 			}
 			if err := tx.UpdateRecord(r.Context(), e.Version.Name, rec, rec.Revision); err != nil {
 				return err
@@ -247,9 +308,6 @@ func Patch(c *catalog.Catalog, w http.ResponseWriter, r *http.Request, e catalog
 					actor = identity.Subject
 				}
 				return tx.AppendAudit(r.Context(), store.AuditEntry{ID: uuid.NewString(), Action: "correct", Entity: e.Version.Name, EntityID: rec.ID, Actor: actor, OccurredAt: time.Now().UTC()})
-			}
-			if err := requireMatch(r, tx, e, rec.ID, restriction, old.Data); err != nil {
-				return err
 			}
 			readable, err = canRead(r, tx, e, rec.ID)
 			return err
@@ -371,6 +429,20 @@ func requireMatch(r *http.Request, tx store.Tx, e catalog.Entry, id string, rest
 		return nil
 	}
 	matched, err := tx.Match(r.Context(), e.Schema, id, restriction, old)
+	if err != nil {
+		return err
+	}
+	if !matched {
+		return &recordDenial{httpx.Fail(403, "Forbidden")}
+	}
+	return nil
+}
+
+func requireProposedMatch(r *http.Request, tx store.Tx, e catalog.Entry, rec store.Record, restriction *store.Access, old []byte) error {
+	if restriction == nil {
+		return nil
+	}
+	matched, err := tx.MatchProposed(r.Context(), e.Schema, rec.TenantID, rec.Data, restriction, old)
 	if err != nil {
 		return err
 	}

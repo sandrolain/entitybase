@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"regexp"
 	"sort"
 	"strings"
@@ -28,11 +29,32 @@ type Definition struct {
 	Name     string          `json:"name"`
 	Schema   json.RawMessage `json:"schema"`
 	Defaults map[string]any  `json:"defaults,omitempty"`
-	Indexes  []string        `json:"indexes,omitempty"`
+	Indexes  []Index         `json:"indexes,omitempty"`
+	Unique   [][]string      `json:"unique,omitempty"`
 	Query    Query           `json:"query,omitempty"`
 	Rules    Rules           `json:"rules,omitempty"`
 	Tests    []RuleTest      `json:"tests,omitempty"`
 }
+
+// Index accepts either a single field name or a compound field list.
+type Index struct {
+	Fields []string
+	Array  bool
+}
+
+func (i *Index) UnmarshalJSON(b []byte) error {
+	var one string
+	if len(b) > 0 && b[0] == '"' {
+		if err := json.Unmarshal(b, &one); err != nil {
+			return err
+		}
+		*i = Index{Fields: []string{one}}
+		return nil
+	}
+	i.Array = true
+	return json.Unmarshal(b, &i.Fields)
+}
+
 type RuleTest struct {
 	Name         string          `json:"name,omitempty"`
 	As           *TestIdentity   `json:"as"`
@@ -98,7 +120,7 @@ func Parse(data []byte) (*Entity, error) {
 		switch k {
 		case "relations", "files", "webhooks":
 			return nil, fmt.Errorf("%s is not supported yet", k)
-		case "name", "schema", "defaults", "indexes", "query", "rules", "tests":
+		case "name", "schema", "defaults", "indexes", "unique", "query", "rules", "tests":
 		default:
 			return nil, fmt.Errorf("unknown field %q", k)
 		}
@@ -204,21 +226,58 @@ func Parse(data []byte) (*Entity, error) {
 		fields[n] = FieldInfo{Kind: kind, ItemsKind: itemsKind, ReadOnly: pmap["readOnly"] == true}
 	}
 	indexed := map[string]bool{}
-	for _, n := range d.Indexes {
-		if indexed[n] {
-			return nil, fmt.Errorf("duplicate index %q", n)
+	for i, index := range d.Indexes {
+		if len(index.Fields) < 1 || len(index.Fields) > 5 || (index.Array && len(index.Fields) < 2) {
+			return nil, fmt.Errorf("indexes[%d] must contain 1 to 5 fields", i)
 		}
-		indexed[n] = true
-		_, ok := fields[n]
-		if !ok {
-			return nil, fmt.Errorf("index field %q does not exist", n)
+		seen := map[string]bool{}
+		for _, n := range index.Fields {
+			if seen[n] {
+				return nil, fmt.Errorf("duplicate field %q in index", n)
+			}
+			seen[n] = true
+			if _, ok := fields[n]; !ok {
+				return nil, fmt.Errorf("index field %q does not exist", n)
+			}
+			if !scalarIndex(d.Schema, n) {
+				return nil, fmt.Errorf("index field %q must be scalar", n)
+			}
 		}
-		if !scalarIndex(d.Schema, n) {
-			return nil, fmt.Errorf("index field %q must be scalar", n)
+		key := strings.Join(index.Fields, "\x00")
+		if indexed[key] {
+			return nil, fmt.Errorf("duplicate index %q", strings.Join(index.Fields, ","))
 		}
-		f := fields[n]
+		indexed[key] = true
+		f := fields[index.Fields[0]]
 		f.Indexed = true
-		fields[n] = f
+		fields[index.Fields[0]] = f
+	}
+	if len(d.Unique) > 10 {
+		return nil, fmt.Errorf("at most 10 unique constraints are allowed")
+	}
+	seenUnique := map[string]bool{}
+	for i, constraint := range d.Unique {
+		if len(constraint) < 1 || len(constraint) > 5 {
+			return nil, fmt.Errorf("unique[%d] must contain 1 to 5 fields", i)
+		}
+		seen := map[string]bool{}
+		for _, n := range constraint {
+			if seen[n] {
+				return nil, fmt.Errorf("duplicate field %q in unique constraint", n)
+			}
+			seen[n] = true
+			if _, ok := fields[n]; !ok {
+				return nil, fmt.Errorf("unique field %q does not exist", n)
+			}
+			if !scalarIndex(d.Schema, n) {
+				return nil, fmt.Errorf("unique field %q must be scalar", n)
+			}
+		}
+		key := strings.Join(constraint, "\x00")
+		if seenUnique[key] {
+			return nil, fmt.Errorf("duplicate unique constraint")
+		}
+		seenUnique[key] = true
 	}
 	for n, v := range d.Defaults {
 		_, ok := fields[n]
@@ -316,16 +375,37 @@ func scalarKind(p map[string]any) string {
 		}
 	}
 	if values, ok := p["enum"].([]any); ok && len(values) > 0 {
-		switch values[0].(type) {
-		case string:
-			return "string"
-		case json.Number, float64:
-			return "number"
-		case bool:
-			return "boolean"
+		found := ""
+		for _, value := range values {
+			k := enumScalarKind(value)
+			if k == "" {
+				continue
+			} // null is allowed alongside one scalar type
+			if found != "" && found != k {
+				return ""
+			}
+			found = k
+		}
+		if found != "" {
+			return found
 		}
 	}
 	return ""
+}
+
+func enumScalarKind(value any) string {
+	switch value.(type) {
+	case string:
+		return "string"
+	case json.Number, float64:
+		return "number"
+	case bool:
+		return "boolean"
+	case nil:
+		return ""
+	default:
+		return "invalid"
+	}
 }
 
 func validateRule(r *query.Rule, op string, fields map[string]FieldInfo) error {
@@ -451,35 +531,49 @@ func scalarIndex(b []byte, n string) bool {
 	_ = json.Unmarshal(b, &root)
 	props, _ := root["properties"].(map[string]any)
 	p, _ := props[n].(map[string]any)
-	t, _ := p["type"].(string)
+	declared := ""
+	if v, ok := p["type"].(string); ok {
+		declared = v
+	}
 	if types, ok := p["type"].([]any); ok {
 		for _, v := range types {
-			if v != "null" {
-				if t != "" {
-					return false
-				}
-				t, _ = v.(string)
-				if t == "" {
-					return false
-				}
+			if v == "null" {
+				continue
 			}
+			k, valid := v.(string)
+			if !valid || declared != "" {
+				return false
+			}
+			declared = k
 		}
 	}
-	if t == "string" || t == "number" || t == "integer" || t == "boolean" {
-		return true
+	enumType := ""
+	if en, ok := p["enum"].([]any); ok {
+		for _, v := range en {
+			k := enumScalarKind(v)
+			if k == "invalid" {
+				return false
+			}
+			if k == "" {
+				continue
+			}
+			if enumType != "" && enumType != k {
+				return false
+			}
+			enumType = k
+		}
 	}
-	en, ok := p["enum"].([]any)
-	if !ok {
-		return false
-	}
-	for _, v := range en {
-		switch v.(type) {
-		case string, json.Number, float64, bool:
-		default:
+	if enumType != "" && declared != "" && declared != enumType {
+		integerEnum := declared == "integer" && enumType == "number"
+		if !integerEnum {
 			return false
 		}
 	}
-	return true
+	kind := declared
+	if kind == "" {
+		kind = enumType
+	}
+	return kind == "string" || kind == "number" || kind == "integer" || kind == "boolean"
 }
 func (e *Entity) Hash() string { return e.hash }
 func (e *Entity) Rule(op string) (rule *query.Rule, public, allowed bool) {
@@ -510,6 +604,9 @@ func (e *Entity) ResolveArrayItem(name string) (query.Kind, bool) {
 func (e *Entity) Validate(doc map[string]any) []Violation {
 	if violations := numberViolations(doc, ""); len(violations) > 0 {
 		sort.Slice(violations, func(i, j int) bool { return violations[i].Path < violations[j].Path })
+		return violations
+	}
+	if violations := e.uniqueNumberViolations(doc); len(violations) > 0 {
 		return violations
 	}
 	err := e.schema.Validate(doc)
@@ -566,6 +663,29 @@ func (e *Entity) Validate(doc map[string]any) []Violation {
 	out = unique
 	return out
 }
+
+func (e *Entity) uniqueNumberViolations(doc map[string]any) []Violation {
+	limit := new(big.Rat).SetInt64(1<<53 - 1)
+	var out []Violation
+	for _, constraint := range e.Unique {
+		for _, name := range constraint {
+			f := e.fields[name]
+			if f.Kind != "number" && f.Kind != "integer" {
+				continue
+			}
+			value, ok := doc[name]
+			if !ok || value == nil {
+				continue
+			}
+			n, ok := new(big.Rat).SetString(fmt.Sprint(value))
+			if ok && new(big.Rat).Abs(n).Cmp(limit) > 0 {
+				out = append(out, Violation{Path: "/" + name, Message: "unique numeric value must have absolute value at most 2^53-1"})
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out
+}
 func numberViolations(value any, path string) []Violation {
 	var out []Violation
 	switch v := value.(type) {
@@ -587,17 +707,31 @@ func numberViolations(value any, path string) []Violation {
 }
 
 func (e *Entity) PrepareCreate(input map[string]any, subject, tenant string) (map[string]any, []Violation) {
+	out, violations := e.PrepareCreateInput(input, subject, tenant)
+	if len(violations) > 0 {
+		return nil, violations
+	}
+	return out, e.Validate(out)
+}
+
+// PrepareCreateInput applies defaults and checks which fields the caller can supply.
+func (e *Entity) PrepareCreateInput(input map[string]any, subject, tenant string) (map[string]any, []Violation) {
 	out := map[string]any{}
+	var violations []Violation
 	for k, v := range input {
 		if f, ok := e.fields[k]; ok && f.ReadOnly {
-			return nil, []Violation{{Path: "/" + k, Message: "field is read-only"}}
+			violations = append(violations, Violation{Path: "/" + k, Message: "field is read-only"})
+			continue
 		}
 		out[k] = v
 	}
 	for k, v := range e.Defaults {
 		if value, ok := v.(string); ok && (value == "$auth.sub" || value == "$auth.tenant") {
 			if _, supplied := input[k]; supplied {
-				return nil, []Violation{{Path: "/" + k, Message: "field is set by authentication"}}
+				if f, ok := e.fields[k]; !ok || !f.ReadOnly {
+					violations = append(violations, Violation{Path: "/" + k, Message: "field is set by authentication"})
+				}
+				delete(out, k)
 			}
 			claim := subject
 			if value == "$auth.tenant" {
@@ -612,7 +746,8 @@ func (e *Entity) PrepareCreate(input map[string]any, subject, tenant string) (ma
 			out[k] = v
 		}
 	}
-	return out, e.Validate(out)
+	sort.Slice(violations, func(i, j int) bool { return violations[i].Path < violations[j].Path })
+	return out, violations
 }
 func (e *Entity) CheckPatch(patch map[string]any) []Violation {
 	var out []Violation

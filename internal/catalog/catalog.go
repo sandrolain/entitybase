@@ -18,13 +18,14 @@ type Entry struct {
 }
 type snapshot map[string]Entry
 type Catalog struct {
-	Store   store.Store
-	mu      sync.RWMutex
-	current atomic.Pointer[snapshot]
+	Store        store.Store
+	tenantScoped bool
+	mu           sync.RWMutex
+	current      atomic.Pointer[snapshot]
 }
 
-func New(ctx context.Context, s store.Store) (*Catalog, error) {
-	c := &Catalog{Store: s}
+func New(ctx context.Context, s store.Store, tenantScoped ...bool) (*Catalog, error) {
+	c := &Catalog{Store: s, tenantScoped: len(tenantScoped) > 0 && tenantScoped[0]}
 	if err := c.reload(ctx); err != nil {
 		return nil, err
 	}
@@ -38,7 +39,10 @@ func Compile(v store.EntityVersion) (Entry, error) {
 	return Entry{e, v, Schema(e)}, nil
 }
 func Schema(e *registry.Entity) store.EntitySchema {
-	s := store.EntitySchema{Name: e.Name, Indexes: append([]string(nil), e.Indexes...)}
+	s := store.EntitySchema{Name: e.Name, Unique: cloneConstraints(e.Unique)}
+	for _, index := range e.Indexes {
+		s.Indexes = append(s.Indexes, append([]string(nil), index.Fields...))
+	}
 	var root struct{ Properties map[string]json.RawMessage }
 	_ = json.Unmarshal(e.Schema, &root)
 	for name := range root.Properties {
@@ -55,18 +59,38 @@ func Schema(e *registry.Entity) store.EntitySchema {
 	sort.Slice(s.Fields, func(i, j int) bool { return s.Fields[i].Name < s.Fields[j].Name })
 	return s
 }
-func (c *Catalog) reload(ctx context.Context) error {
-	versions, err := c.Store.ListEntities(ctx)
-	if err != nil {
-		return err
+func cloneConstraints(in [][]string) [][]string {
+	out := make([][]string, len(in))
+	for i := range in {
+		out[i] = append([]string(nil), in[i]...)
 	}
-	next := make(snapshot, len(versions))
-	for _, v := range versions {
-		e, err := Compile(v)
+	return out
+}
+func (c *Catalog) Schema(e *registry.Entity) store.EntitySchema {
+	s := Schema(e)
+	s.TenantScoped = c.tenantScoped
+	return s
+}
+
+func (c *Catalog) reload(ctx context.Context) error {
+	var next snapshot
+	if err := c.Store.WithTx(ctx, func(tx store.Tx) error {
+		versions, err := tx.ListEntities(ctx)
 		if err != nil {
 			return err
 		}
-		next[v.Name] = e
+		next = make(snapshot, len(versions))
+		for _, v := range versions {
+			e, err := Compile(v)
+			if err != nil {
+				return err
+			}
+			e.Schema.TenantScoped = c.tenantScoped
+			next[v.Name] = e
+		}
+		return syncIndexes(ctx, tx, next)
+	}); err != nil {
+		return err
 	}
 	c.current.Store(&next)
 	return nil
@@ -116,13 +140,23 @@ func (c *Catalog) Publish(ctx context.Context, names []string, fn func(store.Tx)
 					}
 				}
 			}
+			entry.Schema.TenantScoped = c.tenantScoped
 			entry.Version = v
 			next[name] = entry
 		}
-		return nil
+		return syncIndexes(ctx, tx, next)
 	}); err != nil {
 		return err
 	}
 	c.current.Store(&next)
+	return nil
+}
+
+func syncIndexes(ctx context.Context, tx store.Tx, entries snapshot) error {
+	for _, e := range entries {
+		if err := tx.SyncIndexes(ctx, e.Schema); err != nil {
+			return err
+		}
+	}
 	return nil
 }

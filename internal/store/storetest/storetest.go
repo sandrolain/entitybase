@@ -14,6 +14,8 @@ type Factory func(*testing.T) store.Store
 func Run(t *testing.T, f Factory) {
 	t.Helper()
 	entityTests(t, f)
+	t.Run("create fingerprints", func(t *testing.T) { fingerprintTests(t, f) })
+	t.Run("record changes", func(t *testing.T) { changeTests(t, f) })
 	t.Run("access rules", func(t *testing.T) { accessTests(t, f) })
 	t.Run("ping and audit", func(t *testing.T) {
 		s := f(t)

@@ -147,7 +147,7 @@ func register(m *http.ServeMux, c *catalog.Catalog, verifier *auth.Verifier, sin
 				body               bool
 			}{
 				{b, "get", "200", false}, {b, "post", "201", true}, {b + "/query", "post", "200", false},
-				{b + "/{id}", "get", "200", false}, {b + "/{id}", "patch", "200", true}, {b + "/{id}", "delete", "204", false}, {b + "/schema", "get", "200", false},
+				{b + "/{id}", "get", "200", false}, {b + "/{id}", "put", "201", true}, {b + "/{id}", "patch", "200", true}, {b + "/{id}", "delete", "204", false}, {b + "/schema", "get", "200", false},
 			} {
 				item, ok := paths[route.path].(map[string]any)
 				if !ok {
@@ -162,6 +162,8 @@ func register(m *http.ServeMux, c *catalog.Catalog, verifier *auth.Verifier, sin
 					if route.body {
 						ruleOp = "create"
 					}
+				case "put":
+					ruleOp = "create"
 				case "patch":
 					ruleOp = "update"
 				case "delete":
@@ -217,6 +219,20 @@ func register(m *http.ServeMux, c *catalog.Catalog, verifier *auth.Verifier, sin
 						content["application/merge-patch+json"] = patch
 					}
 					op["requestBody"] = map[string]any{"required": true, "content": content}
+				}
+				if route.method == "put" {
+					op["description"] = "Create with a client-selected UUIDv7. An identical request by the same subject and tenant returns the current record if it still exists. Data is included only when currently readable."
+					op["parameters"] = []any{map[string]any{"name": "id", "in": "path", "required": true, "schema": map[string]any{"type": "string", "format": "uuid", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"}}}
+					response["headers"] = map[string]any{"Location": map[string]any{"schema": map[string]any{"type": "string"}}, "ETag": map[string]any{"schema": map[string]any{"type": "string"}}}
+					responses := op["responses"].(map[string]any)
+					response["description"] = "Created"
+					responses["200"] = map[string]any{"description": "Identical retry", "content": response["content"], "headers": response["headers"]}
+					responses["400"] = map[string]any{"description": "Invalid UUIDv7 or JSON"}
+					responses["409"] = map[string]any{"description": "Conflict"}
+					responses["410"] = map[string]any{"description": "Previously created record deleted"}
+					responses["412"] = map[string]any{"description": "If-Match precondition failed"}
+					responses["415"] = map[string]any{"description": "Unsupported media type"}
+					responses["422"] = map[string]any{"description": "Validation failed"}
 				}
 				item[route.method] = op
 			}

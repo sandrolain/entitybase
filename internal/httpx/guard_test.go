@@ -28,6 +28,14 @@ func TestRequireJSON(t *testing.T) {
 	}
 }
 
+func TestAdminPutAcceptsMergePatchContentType(t *testing.T) {
+	r := httptest.NewRequest(http.MethodPut, "/_admin/v1/entities/items", strings.NewReader("{}"))
+	r.Header.Set("Content-Type", "application/merge-patch+json")
+	if !requireJSON(r) {
+		t.Fatal("administrative PUT rejected previously accepted content type")
+	}
+}
+
 func TestLoopbackHost(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	serve := func(listen, host string) int {

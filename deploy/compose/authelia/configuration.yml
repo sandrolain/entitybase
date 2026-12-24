@@ -36,7 +36,27 @@ identity_providers:
     claims_policies:
       entitybase:
         access_token: [groups]
+    cors:
+      endpoints: [authorization, token, revocation]
+      # Authelia excludes localhost from the redirect-URI-derived origins.
+      allowed_origins: ['http://localhost:5173']
+      allowed_origins_from_client_redirect_uris: true
     clients:
+      # Public browser client. Authorization Code + PKCE, with refresh tokens.
+      - client_id: entitybase-spa
+        public: true
+        authorization_policy: one_factor
+        consent_mode: explicit
+        require_pkce: true
+        pkce_challenge_method: S256
+        redirect_uris: ['http://localhost:5173/callback']
+        audience: [entitybase]
+        scopes: [openid, groups, offline_access]
+        grant_types: [authorization_code, refresh_token]
+        response_types: [code]
+        token_endpoint_auth_method: none
+        claims_policy: entitybase
+        access_token_signed_response_alg: RS256
       # Browser login for people: `task compose:token`.
       - client_id: entitybase-cli
         public: true

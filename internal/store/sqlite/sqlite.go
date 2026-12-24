@@ -104,43 +104,109 @@ func (d *DB) Close() error {
 }
 func (d *DB) Ping(ctx context.Context) error { return mapError(d.reader.PingContext(ctx)) }
 func (d *DB) migrate(ctx context.Context) error {
-	migrations := []string{`CREATE TABLE entities(name TEXT PRIMARY KEY,status TEXT NOT NULL,active_version INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL,updated_at TEXT NOT NULL); CREATE TABLE entity_versions(entity_name TEXT NOT NULL REFERENCES entities(name),version INTEGER NOT NULL,definition_json TEXT NOT NULL,hash TEXT NOT NULL,author TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(entity_name,version)); CREATE TABLE audit_logs(id TEXT PRIMARY KEY,action TEXT NOT NULL,entity TEXT NOT NULL,entity_id TEXT NOT NULL,actor TEXT NOT NULL,occurred_at TEXT NOT NULL,details TEXT NOT NULL); CREATE INDEX audit_logs_entity_time ON audit_logs(entity,occurred_at);`}
-	if _, err := d.writer.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY)`); err != nil {
-		return mapError(err)
+	migrations := []func(context.Context, *transaction) error{
+		func(ctx context.Context, t *transaction) error {
+			_, err := t.conn.ExecContext(ctx, migrationV1)
+			return mapError(err)
+		},
+		migrateChanges,
+		func(ctx context.Context, t *transaction) error {
+			_, err := t.conn.ExecContext(ctx, `CREATE TABLE create_fingerprints(entity TEXT NOT NULL REFERENCES entities(name), record_id TEXT NOT NULL, fingerprint BLOB NOT NULL CHECK(length(fingerprint)=32), PRIMARY KEY(entity,record_id));
+			CREATE INDEX idx_tombstones_entity_record ON tombstones(entity,record_id);`)
+			return mapError(err)
+		},
 	}
-	var current int
-	if err := d.writer.QueryRowContext(ctx, `SELECT COALESCE(MAX(version),0) FROM schema_migrations`).Scan(&current); err != nil {
-		return err
-	}
-	if current > len(migrations) {
-		return fmt.Errorf("database schema version %d is newer than supported version %d", current, len(migrations))
-	}
-	for i, migration := range migrations {
-		version := i + 1
-		if version <= current {
-			continue
-		}
-		if _, err := d.writer.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+	return d.WithTx(ctx, func(tx store.Tx) error {
+		t := tx.(*transaction)
+		if _, err := t.conn.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY)`); err != nil {
 			return mapError(err)
 		}
-		_, err := d.writer.ExecContext(ctx, migration)
-		if err == nil {
-			_, err = d.writer.ExecContext(ctx, "INSERT INTO schema_migrations(version) VALUES(?)", version)
+		var current int
+		if err := t.conn.QueryRowContext(ctx, `SELECT COALESCE(MAX(version),0) FROM schema_migrations`).Scan(&current); err != nil {
+			return mapError(err)
 		}
-		if err == nil {
-			_, err = d.writer.ExecContext(ctx, "COMMIT")
-		} else {
-			_, rbErr := d.writer.ExecContext(context.Background(), "ROLLBACK")
-			if rbErr != nil {
-				return errors.Join(mapError(err), mapError(rbErr))
+		if current > len(migrations) {
+			return fmt.Errorf("database schema version %d is newer than supported version %d", current, len(migrations))
+		}
+		for i := current; i < len(migrations); i++ {
+			if err := migrations[i](ctx, t); err != nil {
+				return err
+			}
+			if _, err := t.conn.ExecContext(ctx, "INSERT INTO schema_migrations(version) VALUES(?)", i+1); err != nil {
+				return mapError(err)
 			}
 		}
+		return nil
+	})
+}
+
+const migrationV1 = `CREATE TABLE entities(name TEXT PRIMARY KEY,status TEXT NOT NULL,active_version INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL,updated_at TEXT NOT NULL); CREATE TABLE entity_versions(entity_name TEXT NOT NULL REFERENCES entities(name),version INTEGER NOT NULL,definition_json TEXT NOT NULL,hash TEXT NOT NULL,author TEXT NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(entity_name,version)); CREATE TABLE audit_logs(id TEXT PRIMARY KEY,action TEXT NOT NULL,entity TEXT NOT NULL,entity_id TEXT NOT NULL,actor TEXT NOT NULL,occurred_at TEXT NOT NULL,details TEXT NOT NULL); CREATE INDEX audit_logs_entity_time ON audit_logs(entity,occurred_at);`
+
+func migrateChanges(ctx context.Context, t *transaction) error {
+	_, err := t.conn.ExecContext(ctx, `
+		CREATE TABLE change_counter(id INTEGER PRIMARY KEY CHECK(id=1), seq INTEGER NOT NULL CHECK(typeof(seq)='integer' AND seq>=0));
+		INSERT INTO change_counter VALUES(1,0);
+		CREATE TABLE tombstones(seq INTEGER PRIMARY KEY, entity TEXT NOT NULL, record_id TEXT NOT NULL, tenant_id TEXT, data TEXT NOT NULL, deleted_at TEXT NOT NULL);
+		CREATE INDEX idx_tombstones_entity_seq ON tombstones(entity,seq);
+		CREATE TEMP TABLE migration_records(entity TEXT NOT NULL, id TEXT NOT NULL, updated_at TEXT NOT NULL);
+	`)
+	if err != nil {
+		return mapError(err)
+	}
+	rows, err := t.conn.QueryContext(ctx, "SELECT name FROM entities ORDER BY name")
+	if err != nil {
+		return mapError(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var entities []string
+	for rows.Next() {
+		var name string
+		if err = rows.Scan(&name); err != nil {
+			return mapError(err)
+		}
+		entities = append(entities, name)
+	}
+	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
+		return mapError(err)
+	}
+	for _, name := range entities {
+		tbl, err := table(name)
 		if err != nil {
+			return err
+		}
+		if _, err = t.conn.ExecContext(ctx, "ALTER TABLE "+tbl+" ADD COLUMN change_seq INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return mapError(err)
+		}
+		if _, err = t.conn.ExecContext(ctx, "INSERT INTO migration_records SELECT ?,id,updated_at FROM "+tbl, name); err != nil {
 			return mapError(err)
 		}
 	}
-	return nil
+	// Assign one global sequence across all entities, with entity as a tie-breaker.
+	if _, err = t.conn.ExecContext(ctx, `
+		CREATE TEMP TABLE migration_sequences AS SELECT entity,id,row_number() OVER (ORDER BY updated_at,id,entity) AS seq FROM migration_records;
+		CREATE UNIQUE INDEX migration_sequences_key ON migration_sequences(entity,id);
+		UPDATE change_counter SET seq=(SELECT coalesce(max(seq),0) FROM migration_sequences) WHERE id=1;
+		DROP TABLE migration_records;
+	`); err != nil {
+		return mapError(err)
+	}
+	for _, name := range entities {
+		tbl, _ := table(name)
+		if _, err = t.conn.ExecContext(ctx, "UPDATE "+tbl+" SET change_seq=(SELECT seq FROM migration_sequences WHERE entity=? AND migration_sequences.id="+tbl+".id)", name); err != nil {
+			return mapError(err)
+		}
+		var tenantScoped bool
+		if err = t.conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pragma_index_info(?) WHERE seqno=0 AND name='tenant_id')", "idx_time_"+name).Scan(&tenantScoped); err != nil {
+			return mapError(err)
+		}
+		if _, err = t.conn.ExecContext(ctx, changeIndexSQL(name, tbl, tenantScoped)); err != nil {
+			return mapError(err)
+		}
+	}
+	_, err = t.conn.ExecContext(ctx, "DROP TABLE migration_sequences")
+	return mapError(err)
 }
+
 func (d *DB) WithTx(ctx context.Context, fn func(store.Tx) error) (err error) {
 	c, e := d.writer.Conn(ctx)
 	if e != nil {

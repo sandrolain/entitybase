@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -151,7 +153,7 @@ func TestReadOnlyAndPragmasAndReopen(t *testing.T) {
 	if e = d.reader.QueryRow("SELECT count(*) FROM schema_migrations").Scan(&n); e != nil {
 		t.Fatal(e)
 	}
-	if n != 1 {
+	if n != 3 {
 		t.Fatalf("migration count=%d", n)
 	}
 }
@@ -221,4 +223,202 @@ func TestErrorMappings(t *testing.T) {
 	if e = second.Close(); e != nil {
 		t.Fatal(e)
 	}
+}
+
+func TestChangeMigrationAndReopen(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "legacy.sqlite")
+	legacy, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = legacy.ExecContext(ctx, migrationV1+`
+		CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY);
+		INSERT INTO schema_migrations VALUES(1);
+		INSERT INTO entities VALUES('items','active',1,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z'),('others','active',1,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');
+		INSERT INTO entity_versions VALUES('items',1,'{}','h','','2026-01-01T00:00:00Z'),('others',1,'{}','h','','2026-01-01T00:00:00Z');
+		CREATE TABLE ent_items(id TEXT PRIMARY KEY NOT NULL, tenant_id TEXT NULL, revision INTEGER NOT NULL, schema_version INTEGER NOT NULL, data TEXT NOT NULL CHECK(json_valid(data) AND json_type(data)='object'), invalid_since INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+		CREATE TABLE ent_others(id TEXT PRIMARY KEY NOT NULL, tenant_id TEXT NULL, revision INTEGER NOT NULL, schema_version INTEGER NOT NULL, data TEXT NOT NULL CHECK(json_valid(data) AND json_type(data)='object'), invalid_since INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+		CREATE INDEX idx_time_items ON ent_items(tenant_id,created_at DESC,id);
+		CREATE INDEX idx_time_others ON ent_others(created_at DESC,id);
+		INSERT INTO ent_items VALUES('b','t',1,1,'{"owner":"alice"}',0,'2026-01-01T00:00:00Z','2026-01-02T00:00:00Z'),('a','t',1,1,'{"owner":"alice"}',0,'2026-01-01T00:00:00Z','2026-01-02T00:00:00Z');
+		INSERT INTO ent_others VALUES('a',NULL,1,1,'{"owner":"alice"}',0,'2026-01-01T00:00:00Z','2026-01-02T00:00:00Z'),('z',NULL,1,1,'{"owner":"alice"}',0,'2026-01-01T00:00:00Z','2026-01-01T00:00:00Z');
+	`); err != nil {
+		_ = legacy.Close()
+		t.Fatal(err)
+	}
+	if err = legacy.Close(); err != nil {
+		t.Fatal(err)
+	}
+	open := func() *DB {
+		t.Helper()
+		d, err := Open(ctx, path, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	d := open()
+	storetest.CheckChangeMigration(t, d)
+	for name, want := range map[string]string{"items": "tenant_id,change_seq", "others": "change_seq"} {
+		var columns string
+		if err = d.reader.QueryRowContext(ctx, "SELECT group_concat(name, ',') FROM (SELECT name FROM pragma_index_info(?) ORDER BY seqno)", "idx_change_"+name).Scan(&columns); err != nil || columns != want {
+			t.Fatalf("change index %s: %q (%v)", name, columns, err)
+		}
+	}
+	if err = d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	d = open()
+	storetest.CheckChangeMigration(t, d)
+	var deletedSeq int64
+	if err = d.WithTx(ctx, func(tx store.Tx) error {
+		if err := tx.DeleteRecord(ctx, "items", "b", 1); err != nil {
+			return err
+		}
+		tombs, err := tx.ListTombstones(ctx, "items", 4)
+		if err != nil {
+			return err
+		}
+		if len(tombs) != 1 || tombs[0].Seq != 5 {
+			return fmt.Errorf("unexpected migrated deletion: %+v", tombs)
+		}
+		deletedSeq = tombs[0].Seq
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err = d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	d = open()
+	defer func() {
+		if err := d.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	storetest.CheckChangeReopen(t, d, deletedSeq)
+}
+
+// A process exit inside a transaction bypasses WithTx's deferred rollback.
+func TestChangeProcessRollback(t *testing.T) {
+	ctx := context.Background()
+	const pathEnv = "ENTITYBASE_TEST_CHANGE_CRASH_PATH"
+	if path := os.Getenv(pathEnv); path != "" {
+		d, err := Open(ctx, path, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = d.WithTx(ctx, func(tx store.Tx) error {
+			if err := tx.DeleteRecord(ctx, "items", "remaining", 1); err != nil {
+				return err
+			}
+			os.Exit(77)
+			return nil
+		})
+		t.Fatalf("expected process exit: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "crash.sqlite")
+	d, err := Open(ctx, path, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = d.WithTx(ctx, func(tx store.Tx) error {
+		if _, err := tx.PublishEntity(ctx, store.EntitySchema{Name: "items"}, []byte(`{}`), "h", ""); err != nil {
+			return err
+		}
+		for _, id := range []string{"remaining", "b"} {
+			if err := tx.InsertRecord(ctx, "items", store.Record{ID: id, Data: []byte(`{}`)}); err != nil {
+				return err
+			}
+		}
+		return tx.DeleteRecord(ctx, "items", "b", 1)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err = d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestChangeProcessRollback$")
+	cmd.Env = append(os.Environ(), pathEnv+"="+path)
+	out, err := cmd.CombinedOutput()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 77 {
+		t.Fatalf("child exit: %v (%s)", err, out)
+	}
+	d, err = Open(ctx, path, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := d.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	r, err := d.GetRecord(ctx, "items", "remaining")
+	if err != nil || r.Seq != 1 {
+		t.Fatalf("record after process rollback: %+v (%v)", r, err)
+	}
+	storetest.CheckChangeReopen(t, d, 3)
+}
+
+func TestFingerprintMigrationAndReopen(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "v2.sqlite")
+	open := func() *DB {
+		t.Helper()
+		d, err := Open(ctx, path, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := open()
+	must(d.WithTx(ctx, func(tx store.Tx) error {
+		_, err := tx.PublishEntity(ctx, store.EntitySchema{Name: "items"}, []byte(`{}`), "h", "")
+		must(err)
+		for _, id := range []string{"existing", "deleted"} {
+			must(tx.InsertRecord(ctx, "items", store.Record{ID: id, TenantID: "tenant", Data: []byte(`{}`)}))
+		}
+		return tx.DeleteRecord(ctx, "items", "deleted", 1)
+	}))
+	// Reconstruct v2 with both live records and deletion history.
+	_, err := d.writer.ExecContext(ctx, `DROP TABLE create_fingerprints; DROP INDEX idx_tombstones_entity_record; DELETE FROM schema_migrations WHERE version=3`)
+	must(err)
+	must(d.Close())
+	d = open()
+	fingerprint := [32]byte{1, 2, 3}
+	must(d.WithTx(ctx, func(tx store.Tx) error {
+		for _, id := range []string{"existing", "deleted"} {
+			if _, err := tx.CheckCreate(ctx, "items", id, fingerprint); !errors.Is(err, store.ErrConflict) {
+				t.Fatalf("legacy ID %s: %v", id, err)
+			}
+		}
+		must(tx.InsertRecord(ctx, "items", store.Record{ID: "put", TenantID: "tenant", Data: []byte(`{}`)}))
+		return tx.InsertCreateFingerprint(ctx, "items", "put", fingerprint)
+	}))
+	must(d.Close())
+	d = open()
+	defer func() { must(d.Close()) }()
+	must(d.WithTx(ctx, func(tx store.Tx) error {
+		got, err := tx.CheckCreate(ctx, "items", "put", fingerprint)
+		must(err)
+		if got.ID != "put" || got.TenantID != "tenant" {
+			t.Fatal(got)
+		}
+		must(tx.DeleteRecord(ctx, "items", "put", 1))
+		return nil
+	}))
+	must(d.WithTx(ctx, func(tx store.Tx) error {
+		if _, err := tx.CheckCreate(ctx, "items", "put", fingerprint); !errors.Is(err, store.ErrGone) {
+			t.Fatal(err)
+		}
+		return nil
+	}))
 }

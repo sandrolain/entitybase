@@ -212,38 +212,38 @@ Dipende da: fase 3. Va prima delle relazioni: la cascata deve già registrare le
 
 ID scelti dal client:
 
-- [ ] `PUT /api/v1/entities/{entity}/{id}` solo per creare, con UUIDv7 validato; regole `create` e default invariati
-- [ ] Ritentativo riconosciuto dall'impronta della richiesta originale, anche se il record è cambiato nel frattempo: stessa impronta `200`, contenuto diverso `409`
-- [ ] Il `409` non rivela il contenuto né il tenant del record esistente
-- [ ] Un ritentativo non ricrea un record cancellato
+- [x] `PUT /api/v1/entities/{entity}/{id}` solo per creare, con UUIDv7 validato; regole `create` e default invariati
+- [x] Ritentativo riconosciuto dall'impronta della richiesta originale, anche se il record è cambiato nel frattempo: stessa impronta `200`, contenuto diverso `409`
+- [x] Il `409` non rivela il contenuto né il tenant del record esistente
+- [x] Un ritentativo non ricrea un record cancellato
 
 Indici (prima di `unique`, che usa lo stesso meccanismo):
 
 Oggi il filtro dei client usa l'indice; le regole (es. `owner_id = $auth.sub`) e l'ordinamento su un campo indicizzato scorrono l'intera tabella.
 
-- [ ] Regole semplici (campo confrontato con `$auth.*` o un letterale) compilate in condizioni che usano l'indice, con la stessa semantica di tipi, `null` e valori assenti
-- [ ] Ordinamenti compatibili con l'indice, anche per `created_at` insieme a un filtro
-- [ ] Indici composti nella definizione (es. `["project_id", "status"]`), accanto a quelli su un campo
-- [ ] Con il tenant configurato, `tenant_id` in testa agli indici
-- [ ] Test con `EXPLAIN QUERY PLAN` per filtri, regole, ordinamenti e tenant, che falliscono se un indice smette di essere usato
-- [ ] Migrazione degli indici delle entità esistenti
+- [x] Regole semplici (campo confrontato con `$auth.*` o un letterale) compilate in condizioni che usano l'indice, con la stessa semantica di tipi, `null` e valori assenti
+- [x] Ordinamenti compatibili con l'indice, anche per `created_at` insieme a un filtro
+- [x] Indici composti nella definizione (es. `["project_id", "status"]`), accanto a quelli su un campo
+- [x] Con il tenant configurato, `tenant_id` in testa agli indici
+- [x] Test con `EXPLAIN QUERY PLAN` per filtri, regole, ordinamenti e tenant, che falliscono se un indice smette di essere usato
+- [x] Migrazione degli indici delle entità esistenti
 
 Vincoli di unicità:
 
-- [ ] `unique` nella definizione, su uno o più campi scalari, valido per tenant; semantica di `null` e campi assenti documentata
-- [ ] Pubblicazione rifiutata se esistono duplicati, anche con `force`, con l'elenco dei record coinvolti
-- [ ] Violazione in scrittura: `409` con i campi del vincolo; documentare che rivela l'esistenza del valore anche in record non leggibili
+- [x] `unique` nella definizione, su uno o più campi scalari, valido per tenant; semantica di `null` e campi assenti documentata
+- [x] Pubblicazione rifiutata se esistono duplicati, anche con `force`, con l'elenco dei record coinvolti
+- [x] Violazione in scrittura: `409` con i campi del vincolo; documentare che rivela l'esistenza del valore anche in record non leggibili
 
 Registro delle modifiche (senza endpoint):
 
-- [ ] Numero di sequenza assegnato nella transazione di scrittura, quindi monotono nell'ordine dei commit
-- [ ] Cancellazioni registrate nella stessa transazione, con quanto serve a valutare le regole di lettura
-- [ ] Migrazione delle tabelle `ent_<nome>` esistenti e test di conformità in `storetest`
+- [x] Numero di sequenza assegnato nella transazione di scrittura, quindi monotono nell'ordine dei commit
+- [x] Cancellazioni registrate nella stessa transazione, con quanto serve a valutare le regole di lettura
+- [x] Migrazione delle tabelle `ent_<nome>` esistenti e test di conformità in `storetest`
 
 Uso da browser:
 
-- [ ] CORS sul solo listener dati, con elenco di origini in configurazione (nessuna per default) ed esposizione di `ETag`, `Location` e `Retry-After`
-- [ ] Login da SPA con Authorization Code e PKCE documentato e provato dal browser: client pubblico, CORS di Authelia, refresh token
+- [x] CORS sul solo listener dati, con elenco di origini in configurazione (nessuna per default) ed esposizione di `ETag`, `Location` e `Retry-After`
+- [ ] Login da SPA con Authorization Code e PKCE documentato e provato dal browser (documentato e provato con uno script che simula la SPA; manca la prova in un browser): client pubblico, CORS di Authelia, refresh token
 
 **Fatto quando:** un client web su un'altra origine accede con PKCE, crea un record con ID proprio e ripete la richiesta senza duplicarlo; un duplicato su un campo `unique` è rifiutato; i test sui piani di esecuzione confermano l'uso degli indici; ogni scrittura e cancellazione ha il suo numero di sequenza.
 

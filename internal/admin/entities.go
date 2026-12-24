@@ -24,8 +24,9 @@ type service struct {
 	c *catalog.Catalog
 }
 type result struct {
-	Count    int             `json:"count"`
-	Examples []invalidRecord `json:"examples"`
+	Count      int                    `json:"count"`
+	Examples   []invalidRecord        `json:"examples"`
+	Duplicates []store.DuplicateGroup `json:"duplicates,omitempty"`
 }
 type invalidRecord struct {
 	ID     string               `json:"id"`
@@ -157,7 +158,16 @@ func (s service) publish(w http.ResponseWriter, r *http.Request) error {
 					return &httpx.Failure{Code: 409, Message: "Incompatible records", Details: map[string]any{"count": out.Count, "examples": out.Examples}}
 				}
 			}
-			v, err := tx.PublishEntity(ctx, catalog.Schema(e), raws[i], e.Hash(), "")
+			if exists {
+				duplicates, err := tx.FindUniqueDuplicates(ctx, s.c.Schema(e), 20)
+				if err != nil {
+					return err
+				}
+				if len(duplicates) > 0 {
+					return &httpx.Failure{Code: 422, Message: "Unique constraints would be violated", Details: map[string]any{"duplicates": duplicates}}
+				}
+			}
+			v, err := tx.PublishEntity(ctx, s.c.Schema(e), raws[i], e.Hash(), "")
 			if err != nil {
 				return err
 			}
@@ -272,6 +282,12 @@ func (s service) validate(w http.ResponseWriter, r *http.Request) error {
 		return &httpx.Failure{Code: 422, Message: "Rule tests failed", Details: map[string]any{"failures": failures}}
 	}
 	out, err := scan(r.Context(), s.c.Store, e, 0, nil)
+	if err == nil {
+		err = s.c.Store.WithTx(r.Context(), func(tx store.Tx) error {
+			out.Duplicates, err = tx.FindUniqueDuplicates(r.Context(), s.c.Schema(e), 20)
+			return err
+		})
+	}
 	if err == nil {
 		httpx.JSON(w, 200, out)
 	}

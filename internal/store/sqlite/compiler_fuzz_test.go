@@ -39,7 +39,11 @@ func FuzzCompiler(f *testing.F) {
 				t.Error(err)
 			}
 		}()
-		schema := store.EntitySchema{Name: "items", Fields: []store.Field{{Name: "name", Kind: "string"}, {Name: "number", Kind: "integer"}}, Indexes: e.Indexes}
+		indexes := make([][]string, len(e.Indexes))
+		for i := range e.Indexes {
+			indexes[i] = append([]string(nil), e.Indexes[i].Fields...)
+		}
+		schema := store.EntitySchema{Name: "items", Fields: []store.Field{{Name: "name", Kind: "string"}, {Name: "number", Kind: "integer"}}, Indexes: indexes}
 		ctx := context.Background()
 		if err = db.WithTx(ctx, func(tx store.Tx) error { _, err := tx.PublishEntity(ctx, schema, raw, e.Hash(), ""); return err }); err != nil {
 			t.Fatal(err)

@@ -63,18 +63,8 @@ func (d *DB) Find(ctx context.Context, q store.FindQuery) (page store.Page, err 
 	if limit > 200 {
 		limit = 200
 	}
-	columns := []string{recordColumns}
-	order := []string{}
-	for _, k := range keys {
-		columns = append(columns, k.expr)
-		direction := " ASC"
-		if k.desc {
-			direction = " DESC"
-		}
-		order = append(order, k.expr+direction)
-	}
 	args = append(args, limit+1)
-	rows, err := tx.QueryContext(ctx, "SELECT "+strings.Join(columns, ",")+" FROM "+tbl+" WHERE "+where+" ORDER BY "+strings.Join(order, ",")+" LIMIT ?", args...)
+	rows, err := tx.QueryContext(ctx, pageSQL(tbl, where, keys), args...)
 	if err != nil {
 		return page, mapError(err)
 	}
@@ -122,4 +112,18 @@ func (d *DB) Find(ctx context.Context, q store.FindQuery) (page store.Page, err 
 // FindInvalid reads a bounded page in ID order using the read pool.
 func (d *DB) FindInvalid(ctx context.Context, name string, limit int, cursor string) (store.Page, error) {
 	return d.Find(ctx, store.FindQuery{Schema: store.EntitySchema{Name: name}, Filter: &query.Filter{Field: "invalid_since", Op: "gt", Value: 0}, Sort: []query.SortKey{{Field: "id"}}, Limit: limit, Cursor: cursor})
+}
+
+func pageSQL(tbl, where string, keys []orderKey) string {
+	columns := []string{recordColumns}
+	order := []string{}
+	for _, k := range keys {
+		columns = append(columns, k.expr)
+		direction := " ASC"
+		if k.desc {
+			direction = " DESC"
+		}
+		order = append(order, k.expr+direction)
+	}
+	return "SELECT " + strings.Join(columns, ",") + " FROM " + tbl + " WHERE " + where + " ORDER BY " + strings.Join(order, ",") + " LIMIT ?"
 }

@@ -106,7 +106,7 @@ func setup(t *testing.T, tenant bool, sinks ...audit.Sink) fixture {
 			t.Error(err)
 		}
 	})
-	c, err := catalog.New(ctx, db)
+	c, err := catalog.New(ctx, db, tenant)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,9 @@ func (f fixture) req(t *testing.T, h http.Handler, user, method, path, body, mat
 	t.Helper()
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
 	r.Header.Set("Content-Type", "application/json")
-	r.Header.Set("If-Match", match)
+	if match != "" {
+		r.Header.Set("If-Match", match)
+	}
 	if token := f.tokens[user]; token != "" {
 		r.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -426,5 +428,29 @@ func TestDefinitionAuditFailureRollsBackPublication(t *testing.T) {
 	}
 	if _, err := f.db.GetEntity(context.Background(), "orders"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("definition persisted: %v", err)
+	}
+}
+
+func TestMutationRulesPrecedeUniqueConflicts(t *testing.T) {
+	f := setup(t, true)
+	def := strings.Replace(definition, `"defaults":`, `"unique":[["state"]],"defaults":`, 1)
+	def = strings.Replace(def, `state != \"blocked\" && $auth.roles`, `(state != \"blocked\" || $auth.sub = \"bob\") && $auth.roles`, 1)
+	f.publish(t, def, 201)
+	f.create(t, "other", "blocked", 201)
+	draft := f.create(t, "owner", "draft", 201).Header().Get("Location")
+
+	const blocked = `{"state":"blocked"}`
+	for _, tc := range []struct{ method, path string }{
+		{"POST", base},
+		{"PUT", putPath(t)},
+		{"PATCH", draft},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			f.req(t, f.data, "owner", tc.method, tc.path, blocked, "", 403)
+		})
+	}
+	f.req(t, f.data, "other", "POST", base, blocked, "", 409)
+	if got := f.req(t, f.data, "owner", "GET", draft, "", "", 200).Header().Get("ETag"); got != `"1"` {
+		t.Fatalf("denied patch changed revision: %s", got)
 	}
 }

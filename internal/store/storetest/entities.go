@@ -16,6 +16,7 @@ import (
 
 func entityTests(t *testing.T, f Factory) {
 	t.Run("pagination regressions", func(t *testing.T) { paginationRegressions(t, f) })
+	t.Run("compound and unique indexes", func(t *testing.T) { uniqueIndexTests(t, f) })
 	t.Helper()
 	t.Run("catalog records and queries", func(t *testing.T) {
 		ctx := context.Background()
@@ -25,7 +26,7 @@ func entityTests(t *testing.T, f Factory) {
 				t.Error(err)
 			}
 		})
-		schema := store.EntitySchema{Name: "items", Fields: []store.Field{{Name: "n", Kind: "integer"}, {Name: "label", Kind: "string"}, {Name: "flag", Kind: "boolean"}, {Name: "tags", Kind: "array"}, {Name: "scores", Kind: "array"}}, Indexes: []string{"n", "label"}}
+		schema := store.EntitySchema{Name: "items", Fields: []store.Field{{Name: "n", Kind: "integer"}, {Name: "label", Kind: "string"}, {Name: "flag", Kind: "boolean"}, {Name: "tags", Kind: "array"}, {Name: "scores", Kind: "array"}}, Indexes: [][]string{{"n"}, {"label"}}}
 		tx := func(fn func(store.Tx) error) {
 			t.Helper()
 			if err := s.WithTx(ctx, fn); err != nil {
@@ -169,7 +170,7 @@ func entityTests(t *testing.T, f Factory) {
 		_, e = s.Find(ctx, q)
 		check(e != nil, true)
 		tx(func(w store.Tx) error {
-			schema.Indexes = []string{"flag"}
+			schema.Indexes = [][]string{{"flag"}}
 			v, e := w.PublishEntity(ctx, schema, []byte(`{"two":2}`), "new", "author")
 			must(e)
 			check(v, 2)
@@ -210,6 +211,100 @@ func entityTests(t *testing.T, f Factory) {
 			return e
 		})
 	})
+}
+
+func uniqueIndexTests(t *testing.T, f Factory) {
+	t.Helper()
+	ctx := context.Background()
+	s := f(t)
+	t.Cleanup(func() {
+		if err := s.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	schema := store.EntitySchema{Name: "unique_items", TenantScoped: true, Fields: []store.Field{{Name: "group", Kind: "string"}, {Name: "code", Kind: "integer"}, {Name: "optional", Kind: "string"}}, Indexes: [][]string{{"group", "code"}}, Unique: [][]string{{"group", "code"}, {"optional"}}}
+	// Legacy data can contain duplicates before a unique constraint is published.
+	legacy := store.EntitySchema{Name: "legacy_unique", TenantScoped: true, Fields: []store.Field{{Name: "group", Kind: "string"}, {Name: "code", Kind: "integer"}}}
+	if err := s.WithTx(ctx, func(tx store.Tx) error {
+		if _, err := tx.PublishEntity(ctx, legacy, []byte(`{}`), "old", ""); err != nil {
+			return err
+		}
+		for _, id := range []string{"x", "y"} {
+			if err := tx.InsertRecord(ctx, "legacy_unique", store.Record{ID: id, TenantID: "tenant", Data: []byte(`{"group":"dup","code":1}`), SchemaVersion: 1}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	candidate := legacy
+	candidate.Unique = [][]string{{"group", "code"}}
+	if err := s.WithTx(ctx, func(tx store.Tx) error {
+		groups, err := tx.FindUniqueDuplicates(ctx, candidate, 20)
+		if err != nil {
+			return err
+		}
+		if len(groups) != 1 || !reflect.DeepEqual(groups[0].IDs, []string{"x", "y"}) {
+			t.Fatalf("duplicate scan: %#v", groups)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	err := s.WithTx(ctx, func(tx store.Tx) error {
+		if _, err := tx.PublishEntity(ctx, schema, []byte(`{"name":"unique_items","schema":{"type":"object","properties":{"group":{"type":"string"},"code":{"type":"integer"},"optional":{"type":"string"}}},"unique":[["group","code"],["optional"]]}`), "h", ""); err != nil {
+			return err
+		}
+		dup, err := tx.FindUniqueDuplicates(ctx, schema, 20)
+		if err != nil || len(dup) != 0 {
+			t.Fatalf("fresh duplicates: %#v %v", dup, err)
+		}
+		docs := []struct{ id, tenant, data string }{{"a", "t1", `{"group":"g","code":1}`}, {"b", "t1", `{"group":"g","code":2}`}, {"c", "t2", `{"group":"g","code":1}`}, {"e", "t1", `{}`}, {"f", "t1", `{}`}}
+		for _, d := range docs {
+			if err := tx.InsertRecord(ctx, "unique_items", store.Record{ID: d.id, TenantID: d.tenant, Data: []byte(d.data), SchemaVersion: 1}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = s.WithTx(ctx, func(tx store.Tx) error {
+		return tx.InsertRecord(ctx, "unique_items", store.Record{ID: "g", TenantID: "t1", Data: []byte(`{"group":"g","code":1}`), SchemaVersion: 1})
+	})
+	var unique *store.UniqueViolation
+	if !errors.As(err, &unique) || !reflect.DeepEqual(unique.Fields, []string{"group", "code"}) {
+		t.Fatalf("got %T %v, want compound unique violation", err, err)
+	}
+	if err = s.WithTx(ctx, func(tx store.Tx) error {
+		return tx.InsertRecord(ctx, "unique_items", store.Record{ID: "h", TenantID: "t2", Data: []byte(`{"optional":"same"}`), SchemaVersion: 1})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.WithTx(ctx, func(tx store.Tx) error {
+		return tx.InsertRecord(ctx, "unique_items", store.Record{ID: "i", TenantID: "t1", Data: []byte(`{"optional":"same"}`), SchemaVersion: 1})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.WithTx(ctx, func(tx store.Tx) error {
+		return tx.InsertRecord(ctx, "unique_items", store.Record{ID: "j", TenantID: "t1", Data: []byte(`{"optional":"same"}`), SchemaVersion: 1})
+	}); !errors.As(err, &unique) || !reflect.DeepEqual(unique.Fields, []string{"optional"}) {
+		t.Fatalf("got %T %v, want unique violation", err, err)
+	}
+	schema.Unique = nil
+	if err = s.WithTx(ctx, func(tx store.Tx) error {
+		_, err := tx.PublishEntity(ctx, schema, []byte(`{"name":"unique_items","schema":{"type":"object","properties":{"group":{"type":"string"},"code":{"type":"integer"},"optional":{"type":"string"}}}}`), "next", "")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.WithTx(ctx, func(tx store.Tx) error {
+		return tx.InsertRecord(ctx, "unique_items", store.Record{ID: "k", TenantID: "t1", Data: []byte(`{"optional":"same"}`), SchemaVersion: 2})
+	}); err != nil {
+		t.Fatalf("removed unique index still active: %v", err)
+	}
 }
 
 func paginationRegressions(t *testing.T, f Factory) {

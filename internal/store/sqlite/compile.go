@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +16,13 @@ import (
 func jsonExpr(field string) string { return "json_extract(data,'$." + field + "')" }
 
 type fieldSQL struct{ value, kind, guard string }
+
+func (f fieldSQL) canonical() string {
+	if f.guard == "1" {
+		return f.value
+	}
+	return "CASE WHEN " + f.guard + " THEN " + f.value + " END"
+}
 
 func resolve(s store.EntitySchema, name string) (fieldSQL, error) {
 	switch name {
@@ -101,19 +109,20 @@ func compileFilter(s store.EntitySchema, f *query.Filter) (string, []any, error)
 			parts = append(parts, part)
 			args = append(args, values...)
 		}
-		return "(" + strings.Join(parts, join) + ")", args, nil
+		where, args := joinRules(parts, args, join)
+		return where, args, nil
 	}
 	field, err := resolve(s, f.Field)
 	if err != nil {
 		return "", nil, err
 	}
-	expr := field.value
+	expr := field.canonical()
 	if f.Value == nil {
 		switch f.Op {
 		case "eq":
-			return expr + " IS NULL", nil, nil
+			return "(" + expr + " IS NULL AND " + field.value + " IS NULL)", nil, nil
 		case "ne":
-			return expr + " IS NOT NULL", nil, nil
+			return "(" + expr + " IS NOT NULL OR (" + expr + " IS NULL AND " + field.value + " IS NOT NULL))", nil, nil
 		default:
 			return "", nil, fmt.Errorf("invalid null operator")
 		}
@@ -130,7 +139,7 @@ func compileFilter(s store.EntitySchema, f *query.Filter) (string, []any, error)
 		if err != nil {
 			return "", nil, err
 		}
-		return "(" + field.guard + " AND (SELECT " + predicate + " FROM (SELECT " + expr + " AS lhs, json(?) AS rhs)))", []any{string(encoded)}, nil
+		return "(SELECT " + predicate + " FROM (SELECT " + expr + " AS lhs, json(?) AS rhs))", []any{string(encoded)}, nil
 	}
 	if f.Op == "in" {
 		values, ok := f.Value.([]any)
@@ -147,7 +156,7 @@ func compileFilter(s store.EntitySchema, f *query.Filter) (string, []any, error)
 			args = append(args, arg)
 			marks = append(marks, "?")
 		}
-		return "(" + field.guard + " AND " + expr + " IN (" + strings.Join(marks, ",") + "))", args, nil
+		return expr + " IN (" + strings.Join(marks, ",") + ")", args, nil
 	}
 	ops := map[string]string{"eq": "=", "ne": "<>", "lt": "<", "lte": "<=", "gt": ">", "gte": ">="}
 	op, ok := ops[f.Op]
@@ -158,9 +167,9 @@ func compileFilter(s store.EntitySchema, f *query.Filter) (string, []any, error)
 	if err != nil {
 		return "", nil, err
 	}
-	predicate := "(" + field.guard + " AND " + expr + " " + op + " ?)"
+	predicate := expr + " " + op + " ?"
 	if f.Op == "ne" {
-		predicate = "(" + expr + " IS NULL OR " + predicate + ")"
+		predicate = "(" + field.value + " IS NULL OR " + predicate + ")"
 	}
 	return predicate, []any{arg}, nil
 }
@@ -184,11 +193,7 @@ func orderKeys(s store.EntitySchema, sort []query.SortKey) ([]query.SortKey, []o
 		if err != nil {
 			return nil, nil, err
 		}
-		expr := f.value
-		if f.guard != "1" {
-			expr = "CASE WHEN " + f.guard + " THEN " + expr + " END"
-		}
-		keys = append(keys, orderKey{expr, k.Desc})
+		keys = append(keys, orderKey{f.canonical(), k.Desc})
 	}
 	return sort, keys, nil
 }
@@ -233,6 +238,26 @@ func compileAccess(s store.EntitySchema, access *store.Access, old []byte) (stri
 	return where, args, nil
 }
 
+// joinRules folds constant parts ("1" and "0", which bind no arguments) so that
+// a role check cannot hide an otherwise indexable condition from the planner.
+func joinRules(parts []string, args []any, join string) (string, []any) {
+	neutral, absorbing := "1", "0"
+	if join == " OR " {
+		neutral, absorbing = "0", "1"
+	}
+	if slices.Contains(parts, absorbing) {
+		return absorbing, nil
+	}
+	parts = slices.DeleteFunc(parts, func(p string) bool { return p == neutral })
+	switch len(parts) {
+	case 0:
+		return neutral, nil
+	case 1:
+		return parts[0], args
+	}
+	return "(" + strings.Join(parts, join) + ")", args
+}
+
 func compileRule(s store.EntitySchema, access *store.Access, rule *query.Rule, old []byte) (string, []any, error) {
 	if rule == nil {
 		return "1", nil, nil
@@ -255,7 +280,23 @@ func compileRule(s store.EntitySchema, access *store.Access, rule *query.Rule, o
 			parts = append(parts, part)
 			args = append(args, values...)
 		}
-		return "(" + strings.Join(parts, join) + ")", args, nil
+		where, args := joinRules(parts, args, join)
+		return where, args, nil
+	}
+	// The caller's roles are known here: no need to ask the database.
+	if rule.Op == "contains" && rule.Left.Kind == query.RuleAuth && rule.Left.Name == "roles" {
+		wanted, ok := rule.Right.Value.(string)
+		if rule.Right.Kind == query.RuleAuth {
+			wanted = access.Subject
+			if rule.Right.Name == "tenant" {
+				wanted = access.Tenant
+			}
+			ok = wanted != ""
+		}
+		if ok && slices.Contains(access.Roles, wanted) {
+			return "1", nil, nil
+		}
+		return "0", nil, nil
 	}
 	left, err := ruleOperand(s, access, rule.Left, old)
 	if err != nil {
@@ -274,7 +315,73 @@ func compileRule(s store.EntitySchema, access *store.Access, rule *query.Rule, o
 	}
 	// Keep both operands as JSON until comparison so SQLite cannot confuse
 	// booleans with numbers, or strings with their numeric representations.
-	return "(SELECT " + predicate + " FROM (SELECT " + left.expr + " AS lhs, " + right.expr + " AS rhs))", append(left.args, right.args...), nil
+	legacy := "(SELECT " + predicate + " FROM (SELECT " + left.expr + " AS lhs, " + right.expr + " AS rhs))"
+	args := append(left.args, right.args...)
+	return indexedRule(s, rule, left, right, legacy, args)
+}
+
+// indexedRule retains the JSON comparison for values outside the schema type.
+// In particular, legacy records may contain a different type that matches the
+// literal, and fractional numbers remain comparable in integer fields.
+func indexedRule(s store.EntitySchema, rule *query.Rule, left, right ruleValue, legacy string, args []any) (string, []any, error) {
+	field, constant, value, op := rule.Left, rule.Right, right, rule.Op
+	if field.Kind != query.RuleField {
+		field, constant, value = rule.Right, rule.Left, left
+		switch op {
+		case "<":
+			op = ">"
+		case "<=":
+			op = ">="
+		case ">":
+			op = "<"
+		case ">=":
+			op = "<="
+		}
+	}
+	if field.Kind != query.RuleField || op == "!=" || op == "contains" || value.expr != "?" {
+		return legacy, args, nil
+	}
+	f, err := resolve(s, field.Name)
+	if err != nil {
+		return "", nil, err
+	}
+	if f.guard == "1" || f.kind == "array" {
+		return legacy, args, nil
+	}
+	expr := f.canonical()
+	kind := constant.Kind
+	if kind == query.RuleAuth && constant.Name != "roles" {
+		kind = query.RuleString
+	}
+	if kind == query.RuleNull {
+		if op == "=" {
+			return "(" + expr + " IS NULL AND " + f.value + " IS NULL)", nil, nil
+		}
+		return "0", nil, nil
+	}
+	compatible := (f.kind == "string" && kind == query.RuleString) ||
+		(f.kind == "boolean" && kind == query.RuleBool) ||
+		((f.kind == "integer" || f.kind == "number") && kind == query.RuleNumber)
+	fallback := "(" + expr + " IS NULL AND " + legacy + ")"
+	if !compatible {
+		return fallback, args, nil
+	}
+	if kind == query.RuleBool && op != "=" {
+		return "0", nil, nil
+	}
+	direct := expr + " " + op + " json_extract(?,'$')"
+	if f.kind != "integer" {
+		return direct, value.args, nil
+	}
+	// An integral equality can never match a non-integral JSON number.
+	if op == "=" {
+		if n, ok := constant.Value.(json.Number); ok {
+			if _, exact := exactInt64(n); exact {
+				return direct, value.args, nil
+			}
+		}
+	}
+	return "(" + direct + " OR " + fallback + ")", append(append([]any(nil), value.args...), args...), nil
 }
 
 type ruleValue struct {

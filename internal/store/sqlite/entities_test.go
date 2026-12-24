@@ -17,7 +17,7 @@ func TestEntityIndexes(t *testing.T) {
 		}
 	})
 	ctx := context.Background()
-	schema := store.EntitySchema{Name: "items", Fields: []store.Field{{Name: "first", Kind: "string"}, {Name: "second", Kind: "number"}}, Indexes: []string{"first"}}
+	schema := store.EntitySchema{Name: "items", Fields: []store.Field{{Name: "first", Kind: "string"}, {Name: "second", Kind: "number"}}, Indexes: [][]string{{"first"}}}
 	publish := func() {
 		t.Helper()
 		if err := d.WithTx(ctx, func(tx store.Tx) error {
@@ -41,7 +41,7 @@ func TestEntityIndexes(t *testing.T) {
 	index("idx_time_items", 1)
 	index(indexName("items", "first"), 1)
 	index(indexName("items", "second"), 0)
-	schema.Indexes = []string{"second"}
+	schema.Indexes = [][]string{{"second"}}
 	rollback := errors.New("rollback")
 	err := d.WithTx(ctx, func(tx store.Tx) error {
 		if _, err := tx.PublishEntity(ctx, schema, []byte("{}"), "hash", "author"); err != nil {
@@ -58,6 +58,43 @@ func TestEntityIndexes(t *testing.T) {
 	index("idx_time_items", 1)
 	index(indexName("items", "first"), 0)
 	index(indexName("items", "second"), 1)
+}
+
+func TestUniqueDuplicateCheckIncludesWrongTypeLegacyValues(t *testing.T) {
+	db := factory(t)
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	ctx := context.Background()
+	base := store.EntitySchema{Name: "items", Fields: []store.Field{{Name: "key", Kind: "number"}}}
+	if err := db.WithTx(ctx, func(tx store.Tx) error {
+		if _, err := tx.PublishEntity(ctx, base, []byte(`{"name":"items"}`), "v1", ""); err != nil {
+			return err
+		}
+		for _, id := range []string{"a", "b"} {
+			if err := tx.InsertRecord(ctx, "items", store.Record{ID: id, SchemaVersion: 1, Data: []byte(`{"key":"legacy"}`)}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	unique := store.EntitySchema{Name: "items", Fields: []store.Field{{Name: "key", Kind: "string"}}, Unique: [][]string{{"key"}}}
+	if err := db.WithTx(ctx, func(tx store.Tx) error {
+		groups, err := tx.FindUniqueDuplicates(ctx, unique, 20)
+		if err != nil {
+			return err
+		}
+		if len(groups) != 1 || len(groups[0].IDs) != 2 {
+			t.Fatalf("wrong type duplicates ignored: %+v", groups)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestInvalidPageDuringWrite(t *testing.T) {

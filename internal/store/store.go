@@ -9,11 +9,23 @@ import (
 )
 
 var (
-	ErrNotFound      = errors.New("not found")
-	ErrConflict      = errors.New("conflict")
-	ErrInvalidCursor = errors.New("invalid cursor")
-	ErrReferenced    = errors.New("referenced")
+	ErrNotFound        = errors.New("not found")
+	ErrGone            = errors.New("gone")
+	ErrConflict        = errors.New("conflict")
+	ErrInvalidCursor   = errors.New("invalid cursor")
+	ErrReferenced      = errors.New("referenced")
+	ErrUniqueViolation = errors.New("unique constraint violation")
 )
+
+type UniqueViolation struct{ Fields []string }
+
+func (e *UniqueViolation) Error() string { return ErrUniqueViolation.Error() }
+func (e *UniqueViolation) Unwrap() error { return ErrUniqueViolation }
+
+type DuplicateGroup struct {
+	Fields []string `json:"fields"`
+	IDs    []string `json:"ids"`
+}
 
 type AuditEntry struct {
 	ID         string
@@ -28,9 +40,11 @@ type AuditEntry struct {
 // Field describes a document property available to queries.
 type Field struct{ Name, Kind string }
 type EntitySchema struct {
-	Name    string
-	Fields  []Field
-	Indexes []string
+	Name         string
+	Fields       []Field
+	Indexes      [][]string
+	Unique       [][]string
+	TenantScoped bool
 }
 
 // EntityVersion contains a published definition and the current entity status.
@@ -48,6 +62,16 @@ type Record struct {
 	Data                    []byte
 	CreatedAt, UpdatedAt    time.Time
 	InvalidSince            int
+	// Seq identifies the last committed change when read outside a write transaction.
+	Seq int64 `json:"-"`
+}
+
+// Tombstone preserves the document as it was immediately before deletion.
+type Tombstone struct {
+	Seq                        int64
+	Entity, RecordID, TenantID string
+	Data                       []byte
+	DeletedAt                  time.Time
 }
 
 // Access restricts records by tenant and a rule evaluated against the caller.
@@ -91,10 +115,19 @@ type Store interface {
 	AppendAudit(context.Context, AuditEntry) error
 }
 type Tx interface {
+	ListEntities(context.Context) ([]EntityVersion, error)
+	SyncIndexes(context.Context, EntitySchema) error
+	FindUniqueDuplicates(context.Context, EntitySchema, int) ([]DuplicateGroup, error)
 	PublishEntity(context.Context, EntitySchema, []byte, string, string) (int, error)
 	SetEntityStatus(context.Context, string, string) error
 	GetEntity(context.Context, string) (EntityVersion, error)
 	InsertRecord(context.Context, string, Record) error
+	// CheckCreate returns an existing matching record, ErrGone for a deleted matching
+	// record, ErrConflict for an occupied ID, or ErrNotFound for an unused ID.
+	CheckCreate(context.Context, string, string, [32]byte) (Record, error)
+	InsertCreateFingerprint(context.Context, string, string, [32]byte) error
+	// MatchProposed evaluates access against an unwritten document and its tenant.
+	MatchProposed(ctx context.Context, schema EntitySchema, tenant string, data []byte, access *Access, old []byte) (bool, error)
 	// Match reports whether an existing record satisfies access. Old references use the supplied JSON when non-nil.
 	Match(context.Context, EntitySchema, string, *Access, []byte) (bool, error)
 	GetRecord(context.Context, string, string) (Record, error)
@@ -102,6 +135,8 @@ type Tx interface {
 	// UpdateRecord increments the stored revision and preserves the creation timestamp.
 	UpdateRecord(context.Context, string, Record, int) error
 	DeleteRecord(context.Context, string, string, int) error
+	// ListTombstones returns deletions for an entity strictly after the supplied sequence, in sequence order.
+	ListTombstones(context.Context, string, int64) ([]Tombstone, error)
 	// ScanRecords visits records in ID order in bounded batches.
 	ScanRecords(context.Context, string, func(Record) error) error
 	SetRecordInvalid(context.Context, string, string, int) error

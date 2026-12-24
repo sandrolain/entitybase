@@ -40,10 +40,30 @@ func validateSchema(s store.EntitySchema) error {
 		}
 		fields[f.Name] = true
 	}
-	for _, n := range s.Indexes {
-		if !fields[n] {
-			return fmt.Errorf("unknown index field %q", n)
+	kinds := map[string]string{}
+	for _, f := range s.Fields {
+		kinds[f.Name] = f.Kind
+	}
+	for _, group := range append(append([][]string{}, s.Indexes...), s.Unique...) {
+		if len(group) < 1 || len(group) > 5 {
+			return fmt.Errorf("invalid index field count")
 		}
+		seen := map[string]bool{}
+		for _, n := range group {
+			if !fields[n] {
+				return fmt.Errorf("unknown index field %q", n)
+			}
+			if kinds[n] == "array" {
+				return fmt.Errorf("index field %q must be scalar", n)
+			}
+			if seen[n] {
+				return fmt.Errorf("duplicate index field %q", n)
+			}
+			seen[n] = true
+		}
+	}
+	if len(s.Unique) > 10 {
+		return fmt.Errorf("too many unique constraints")
 	}
 	return nil
 }
@@ -86,7 +106,13 @@ func (d *DB) GetEntityVersion(ctx context.Context, name string, version int) (st
 	return scanEntity(d.reader.QueryRowContext(ctx, entitySelect+" WHERE e.name=? AND v.version=?", name, version))
 }
 func (d *DB) ListEntities(ctx context.Context) ([]store.EntityVersion, error) {
-	rows, err := d.reader.QueryContext(ctx, entitySelect+" WHERE v.version=e.active_version ORDER BY e.name")
+	return listEntities(ctx, d.reader)
+}
+func (t *transaction) ListEntities(ctx context.Context) ([]store.EntityVersion, error) {
+	return listEntities(ctx, t.conn)
+}
+func listEntities(ctx context.Context, q querier) ([]store.EntityVersion, error) {
+	rows, err := q.QueryContext(ctx, entitySelect+" WHERE v.version=e.active_version ORDER BY e.name")
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -113,16 +139,13 @@ func (t *transaction) PublishEntity(ctx context.Context, s store.EntitySchema, d
 		if _, err = t.conn.ExecContext(ctx, "INSERT INTO entities(name,status,created_at,updated_at) VALUES(?,?,?,?)", s.Name, "active", now, now); err != nil {
 			return 0, mapError(err)
 		}
-		if _, err = t.conn.ExecContext(ctx, "CREATE TABLE "+tbl+" (id TEXT PRIMARY KEY NOT NULL, tenant_id TEXT NULL, revision INTEGER NOT NULL, schema_version INTEGER NOT NULL, data TEXT NOT NULL CHECK(json_valid(data) AND json_type(data)='object'), invalid_since INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"); err != nil {
-			return 0, mapError(err)
-		}
-		if _, err = t.conn.ExecContext(ctx, "CREATE INDEX "+quote("idx_time_"+s.Name)+" ON "+tbl+" (created_at,id)"); err != nil {
+		if _, err = t.conn.ExecContext(ctx, "CREATE TABLE "+tbl+" (id TEXT PRIMARY KEY NOT NULL, tenant_id TEXT NULL, revision INTEGER NOT NULL, schema_version INTEGER NOT NULL, data TEXT NOT NULL CHECK(json_valid(data) AND json_type(data)='object'), invalid_since INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, change_seq INTEGER NOT NULL CHECK(change_seq>0))"); err != nil {
 			return 0, mapError(err)
 		}
 	} else if err != nil {
 		return 0, err
 	}
-	if err = t.syncIndexes(ctx, s, tbl); err != nil {
+	if err = t.SyncIndexes(ctx, s); err != nil {
 		return 0, err
 	}
 	if _, err = t.conn.ExecContext(ctx, "INSERT INTO entity_versions(entity_name,version,definition_json,hash,author,created_at) VALUES(?,?,?,?,?,?)", s.Name, version, string(definition), hash, author, now); err != nil {
@@ -131,42 +154,174 @@ func (t *transaction) PublishEntity(ctx context.Context, s store.EntitySchema, d
 	_, err = t.conn.ExecContext(ctx, "UPDATE entities SET active_version=?,updated_at=? WHERE name=?", version, now, s.Name)
 	return version, mapError(err)
 }
-func indexName(entity, field string) string {
-	return fmt.Sprintf("idx_field_%d_%s_%s", len(entity), entity, field)
+func indexName(entity, field string) string { return indexNameFor(entity, []string{field}) }
+func indexNameFor(entity string, fields []string) string {
+	key := strings.Join(fields, "_")
+	if len(fields) > 1 {
+		var b strings.Builder
+		for _, f := range fields {
+			fmt.Fprintf(&b, "_%d_%s", len(f), f)
+		}
+		key = b.String()
+	}
+	return fmt.Sprintf("idx_field_%d_%s_%s", len(entity), entity, strings.TrimPrefix(key, "_"))
 }
-func (t *transaction) syncIndexes(ctx context.Context, s store.EntitySchema, tbl string) error {
-	rows, err := t.conn.QueryContext(ctx, "SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name=? AND sql IS NOT NULL AND name<>?", "ent_"+s.Name, "idx_time_"+s.Name)
+func (t *transaction) SyncIndexes(ctx context.Context, s store.EntitySchema) error {
+	if err := validateSchema(s); err != nil {
+		return err
+	}
+	tbl, _ := table(s.Name)
+	prefix := ""
+	if s.TenantScoped {
+		prefix = "tenant_id,"
+	}
+	definition := func(name, columns string) string {
+		return "CREATE INDEX " + quote(name) + " ON " + tbl + " (" + prefix + columns + ")"
+	}
+	desired := map[string]string{}
+	timeName := "idx_time_" + s.Name
+	desired[timeName] = definition(timeName, "created_at DESC,id")
+	changeName := "idx_change_" + s.Name
+	desired[changeName] = changeIndexSQL(s.Name, tbl, s.TenantScoped)
+	for _, fields := range s.Indexes {
+		var exprs []string
+		for _, field := range fields {
+			f, err := resolve(s, field)
+			if err != nil {
+				return err
+			}
+			exprs = append(exprs, f.canonical())
+		}
+		cols := strings.Join(exprs, ",")
+		// Preserve an efficient first-field sort index. The declared index itself
+		// supports equality on the full key and newest-first pagination.
+		sortName := indexName(s.Name, fields[0])
+		first, err := resolve(s, fields[0])
+		if err != nil {
+			return err
+		}
+		desired[sortName] = definition(sortName, first.canonical()+",id")
+		if len(fields) == 1 {
+			filterName := "idx_eq_" + strings.TrimPrefix(sortName, "idx_field_")
+			desired[filterName] = definition(filterName, cols+",created_at DESC,id")
+		} else {
+			name := compoundIndexName(s.Name, fields)
+			desired[name] = definition(name, cols+",created_at DESC,id")
+		}
+	}
+	for i, fields := range s.Unique {
+		var exprs []string
+		if s.TenantScoped {
+			exprs = append(exprs, "ifnull(tenant_id,'')")
+		}
+		for _, field := range fields {
+			f, err := resolve(s, field)
+			if err != nil {
+				return err
+			}
+			exprs = append(exprs, f.canonical())
+		}
+		name := fmt.Sprintf("idx_unique_%s_%d", s.Name, i)
+		desired[name] = "CREATE UNIQUE INDEX " + quote(name) + " ON " + tbl + " (" + strings.Join(exprs, ",") + ")"
+	}
+	rows, err := t.conn.QueryContext(ctx, "SELECT name,sql FROM sqlite_schema WHERE type='index' AND tbl_name=? AND sql IS NOT NULL", "ent_"+s.Name)
 	if err != nil {
 		return mapError(err)
 	}
-	existing := map[string]bool{}
+	existing := map[string]string{}
 	for rows.Next() {
-		var name string
-		if err = rows.Scan(&name); err != nil {
+		var name, sql string
+		if err = rows.Scan(&name, &sql); err != nil {
 			_ = rows.Close()
 			return mapError(err)
 		}
-		existing[name] = true
+		existing[name] = sql
 	}
 	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
 		return mapError(err)
 	}
-	for _, field := range s.Indexes {
-		name := indexName(s.Name, field)
-		if !existing[name] {
-			if _, err = t.conn.ExecContext(ctx, "CREATE INDEX IF NOT EXISTS "+quote(name)+" ON "+tbl+" ("+jsonExpr(field)+")"); err != nil {
-				return mapError(err)
-			}
+	for name, sql := range existing {
+		if desired[name] == sql {
+			delete(desired, name)
+			continue
 		}
-		delete(existing, name)
-	}
-	for name := range existing {
-		// Index names are generated internally; quote names obtained from SQLite as well.
 		if _, err = t.conn.ExecContext(ctx, "DROP INDEX "+quote(name)); err != nil {
 			return mapError(err)
 		}
 	}
+	for _, sql := range desired {
+		if _, err = t.conn.ExecContext(ctx, sql); err != nil {
+			return mapError(err)
+		}
+	}
 	return nil
+}
+func changeIndexSQL(entity, tbl string, tenantScoped bool) string {
+	columns := "change_seq"
+	if tenantScoped {
+		columns = "tenant_id," + columns
+	}
+	return "CREATE INDEX " + quote("idx_change_"+entity) + " ON " + tbl + " (" + columns + ")"
+}
+
+func compoundIndexName(entity string, fields []string) string {
+	var key strings.Builder
+	for _, field := range fields {
+		fmt.Fprintf(&key, "_%d_%s", len(field), field)
+	}
+	return fmt.Sprintf("idx_compound_%d_%s%s", len(entity), entity, key.String())
+}
+func (t *transaction) FindUniqueDuplicates(ctx context.Context, s store.EntitySchema, limit int) ([]store.DuplicateGroup, error) {
+	if err := validateSchema(s); err != nil {
+		return nil, err
+	}
+	if limit < 1 {
+		return []store.DuplicateGroup{}, nil
+	}
+	tbl, _ := table(s.Name)
+	out := []store.DuplicateGroup{}
+	for _, fields := range s.Unique {
+		exprs := []string{}
+		if s.TenantScoped {
+			exprs = append(exprs, "ifnull(tenant_id,'')")
+		}
+		for _, name := range fields {
+			f, err := resolve(s, name)
+			if err != nil {
+				return nil, err
+			}
+			// Publication checks must include legacy values that do not match the
+			// newly declared scalar type. The write index still guards valid writes.
+			exprs = append(exprs, f.value)
+		}
+		where := make([]string, len(exprs))
+		for i, e := range exprs {
+			where[i] = e + " IS NOT NULL"
+		}
+		q := "SELECT group_concat(id, char(31)) FROM " + tbl + " WHERE " + strings.Join(where, " AND ") + " GROUP BY " + strings.Join(exprs, ",") + " HAVING count(*)>1 LIMIT ?"
+		rows, err := t.conn.QueryContext(ctx, q, limit-len(out))
+		if err != nil {
+			return nil, mapError(err)
+		}
+		for rows.Next() {
+			var ids sql.NullString
+			if err := rows.Scan(&ids); err != nil {
+				_ = rows.Close()
+				return nil, mapError(err)
+			}
+			if ids.Valid {
+				out = append(out, store.DuplicateGroup{Fields: append([]string(nil), fields...), IDs: strings.Split(ids.String, string(rune(31)))})
+			}
+		}
+		err = errors.Join(rows.Err(), rows.Close())
+		if err != nil {
+			return nil, mapError(err)
+		}
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
 }
 func (t *transaction) SetEntityStatus(ctx context.Context, name, status string) error {
 	if status != "active" && status != "disabled" {

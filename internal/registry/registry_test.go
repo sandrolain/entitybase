@@ -45,6 +45,9 @@ func TestParseCases(t *testing.T) {
 		{"schema type", `{"name":"items","schema":{"type":"string","properties":{"title":{"type":"string"}}}}`, true},
 		{"bad field name", `{"name":"items","schema":{"type":"object","properties":{"Bad":{"type":"string"}}}}`, true},
 		{"valid enum index", `{"name":"items","indexes":["state"],"schema":{"type":"object","properties":{"state":{"enum":["a","b"]}}}}`, false},
+		{"mixed enum index without type", `{"name":"items","indexes":["state"],"schema":{"type":"object","properties":{"state":{"enum":["a",1]}}}}`, true},
+		{"mixed enum unique with type", `{"name":"items","unique":[["state"]],"schema":{"type":"object","properties":{"state":{"type":"string","enum":["a",1]}}}}`, true},
+		{"mixed enum unique without type", `{"name":"items","unique":[["state"]],"schema":{"type":"object","properties":{"state":{"enum":["a",true]}}}}`, true},
 		{"non scalar index", `{"name":"items","indexes":["obj"],"schema":{"type":"object","properties":{"obj":{"type":"object"}}}}`, true},
 	}
 	for _, tc := range cases {
@@ -54,6 +57,28 @@ func TestParseCases(t *testing.T) {
 				t.Fatalf("err=%v wantErr=%v", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestUniqueNumbersStayWithinExactIntegerRange(t *testing.T) {
+	e, err := Parse([]byte(`{"name":"items","unique":[["n"]],"schema":{"type":"object","properties":{"n":{"type":"number"}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		value string
+		valid bool
+	}{{"9007199254740991", true}, {"9007199254740993", false}, {"9007199254740993.0", false}, {"-9007199254740993", false}} {
+		var value any
+		dec := json.NewDecoder(strings.NewReader(tc.value))
+		dec.UseNumber()
+		if err := dec.Decode(&value); err != nil {
+			t.Fatal(err)
+		}
+		got := e.Validate(map[string]any{"n": value})
+		if (len(got) == 0) != tc.valid {
+			t.Errorf("%s: violations=%v", tc.value, got)
+		}
 	}
 }
 

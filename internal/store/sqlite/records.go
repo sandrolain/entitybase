@@ -1,21 +1,25 @@
 package sqlite
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/sandrolain/entitybase/internal/store"
 )
 
-const recordColumns = "id,revision,schema_version,data,created_at,updated_at,invalid_since,tenant_id"
+const recordColumns = "id,revision,schema_version,data,created_at,updated_at,invalid_since,tenant_id,change_seq"
 
 func recordScan(row scanner, extra ...any) (store.Record, error) {
 	var r store.Record
 	var created, updated string
 	var tenant sql.NullString
-	args := []any{&r.ID, &r.Revision, &r.SchemaVersion, &r.Data, &created, &updated, &r.InvalidSince, &tenant}
+	args := []any{&r.ID, &r.Revision, &r.SchemaVersion, &r.Data, &created, &updated, &r.InvalidSince, &tenant, &r.Seq}
 	if err := row.Scan(append(args, extra...)...); err != nil {
 		return r, readError(err)
 	}
@@ -61,8 +65,12 @@ func (t *transaction) InsertRecord(ctx context.Context, entity string, r store.R
 	if r.UpdatedAt.IsZero() {
 		r.UpdatedAt = r.CreatedAt
 	}
-	_, err = t.conn.ExecContext(ctx, "INSERT INTO "+tbl+" ("+recordColumns+") VALUES(?,?,?,?,?,?,?,NULLIF(?, ''))", r.ID, r.Revision, r.SchemaVersion, string(r.Data), stamp(r.CreatedAt), stamp(r.UpdatedAt), r.InvalidSince, r.TenantID)
-	return mapError(err)
+	seq, err := t.nextChangeSeq(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = t.conn.ExecContext(ctx, "INSERT INTO "+tbl+" ("+recordColumns+") VALUES(?,?,?,?,?,?,?,NULLIF(?, ''),?)", r.ID, r.Revision, r.SchemaVersion, string(r.Data), stamp(r.CreatedAt), stamp(r.UpdatedAt), r.InvalidSince, r.TenantID, seq)
+	return t.writeError(ctx, entity, err)
 }
 func affected(result sql.Result, err error) error {
 	if err != nil {
@@ -89,8 +97,54 @@ func (t *transaction) UpdateRecord(ctx context.Context, entity string, r store.R
 	if r.UpdatedAt.IsZero() {
 		r.UpdatedAt = time.Now()
 	}
-	result, err := t.conn.ExecContext(ctx, "UPDATE "+tbl+" SET revision=?,schema_version=?,data=?,updated_at=?,invalid_since=?,tenant_id=NULLIF(?, '') WHERE id=?", expectedRevision+1, r.SchemaVersion, string(r.Data), stamp(r.UpdatedAt), r.InvalidSince, r.TenantID, r.ID)
-	return affected(result, err)
+	seq, err := t.nextChangeSeq(ctx)
+	if err != nil {
+		return err
+	}
+	result, err := t.conn.ExecContext(ctx, "UPDATE "+tbl+" SET revision=?,schema_version=?,data=?,updated_at=?,invalid_since=?,tenant_id=NULLIF(?, ''),change_seq=? WHERE id=?", expectedRevision+1, r.SchemaVersion, string(r.Data), stamp(r.UpdatedAt), r.InvalidSince, r.TenantID, seq, r.ID)
+	if err != nil {
+		return t.writeError(ctx, entity, err)
+	}
+	return affected(result, nil)
+}
+
+func (t *transaction) writeError(ctx context.Context, entity string, err error) error {
+	mapped := mapError(err)
+	if !errors.Is(mapped, store.ErrConflict) {
+		return mapped
+	}
+	var detail string
+	if err != nil {
+		detail = err.Error()
+	}
+	marker := "idx_unique_" + entity + "_"
+	pos := strings.Index(detail, marker)
+	if pos < 0 {
+		return mapped
+	}
+	tail := detail[pos+len(marker):]
+	end := 0
+	for end < len(tail) && tail[end] >= '0' && tail[end] <= '9' {
+		end++
+	}
+	if end == 0 {
+		return mapped
+	}
+	idx := 0
+	for _, c := range tail[:end] {
+		idx = idx*10 + int(c-'0')
+	}
+	var raw []byte
+	if e := t.conn.QueryRowContext(ctx, "SELECT v.definition_json FROM entities e JOIN entity_versions v ON v.entity_name=e.name AND v.version=e.active_version WHERE e.name=?", entity).Scan(&raw); e != nil {
+		return mapped
+	}
+	var def struct {
+		Unique [][]string `json:"unique"`
+	}
+	if json.Unmarshal(raw, &def) != nil || idx >= len(def.Unique) {
+		return mapped
+	}
+	return &store.UniqueViolation{Fields: append([]string(nil), def.Unique[idx]...)}
 }
 func (t *transaction) DeleteRecord(ctx context.Context, entity, id string, expectedRevision int) error {
 	old, err := t.GetRecord(ctx, entity, id)
@@ -100,22 +154,70 @@ func (t *transaction) DeleteRecord(ctx context.Context, entity, id string, expec
 	if expectedRevision != 0 && old.Revision != expectedRevision {
 		return store.ErrConflict
 	}
+	seq, err := t.nextChangeSeq(ctx)
+	if err != nil {
+		return err
+	}
+	if _, err = t.conn.ExecContext(ctx, "INSERT INTO tombstones(seq,entity,record_id,tenant_id,data,deleted_at) VALUES(?,?,?,NULLIF(?, ''),?,?)", seq, entity, id, old.TenantID, string(old.Data), stamp(time.Now())); err != nil {
+		return mapError(err)
+	}
 	tbl, _ := table(entity)
 	result, err := t.conn.ExecContext(ctx, "DELETE FROM "+tbl+" WHERE id=?", id)
 	return affected(result, err)
 }
-func (t *transaction) SetRecordInvalid(ctx context.Context, entity, id string, version int) error {
-	tbl, err := table(entity)
+
+// nextChangeSeq runs under BEGIN IMMEDIATE. The counter and its changes
+// commit together; a rolled-back allocation is provisional.
+func (t *transaction) nextChangeSeq(ctx context.Context) (int64, error) {
+	var seq int64
+	err := t.conn.QueryRowContext(ctx, "UPDATE change_counter SET seq=seq+1 WHERE id=1 RETURNING seq").Scan(&seq)
+	return seq, mapError(err)
+}
+
+func (t *transaction) ListTombstones(ctx context.Context, entity string, after int64) ([]store.Tombstone, error) {
+	if _, err := t.GetEntity(ctx, entity); err != nil {
+		return nil, err
+	}
+	rows, err := t.conn.QueryContext(ctx, "SELECT seq,entity,record_id,tenant_id,data,deleted_at FROM tombstones WHERE entity=? AND seq>? ORDER BY seq", entity, after)
 	if err != nil {
-		return err
+		return nil, mapError(err)
 	}
-	if _, err = t.GetEntity(ctx, entity); err != nil {
-		return err
+	defer func() { _ = rows.Close() }()
+	out := []store.Tombstone{}
+	for rows.Next() {
+		var ts store.Tombstone
+		var tenant sql.NullString
+		var deleted string
+		if err = rows.Scan(&ts.Seq, &ts.Entity, &ts.RecordID, &tenant, &ts.Data, &deleted); err != nil {
+			return nil, mapError(err)
+		}
+		ts.TenantID = tenant.String
+		ts.DeletedAt, err = time.Parse(time.RFC3339Nano, deleted)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, ts)
 	}
+	return out, mapError(rows.Err())
+}
+
+func (t *transaction) SetRecordInvalid(ctx context.Context, entity, id string, version int) error {
 	if version < 0 {
 		return fmt.Errorf("invalid version")
 	}
-	result, err := t.conn.ExecContext(ctx, "UPDATE "+tbl+" SET invalid_since=? WHERE id=?", version, id)
+	old, err := t.GetRecord(ctx, entity, id)
+	if err != nil {
+		return err
+	}
+	if old.InvalidSince == version {
+		return nil
+	}
+	seq, err := t.nextChangeSeq(ctx)
+	if err != nil {
+		return err
+	}
+	tbl, _ := table(entity)
+	result, err := t.conn.ExecContext(ctx, "UPDATE "+tbl+" SET invalid_since=?,change_seq=? WHERE id=?", version, seq, id)
 	return affected(result, err)
 }
 func (t *transaction) ScanRecords(ctx context.Context, entity string, fn func(store.Record) error) error {
@@ -219,4 +321,55 @@ func (d *DB) GetVisibleRecord(ctx context.Context, schema store.EntitySchema, id
 }
 func (t *transaction) GetVisibleRecord(ctx context.Context, schema store.EntitySchema, id string, access *store.Access) (store.Record, error) {
 	return getVisibleRecord(ctx, t.conn, schema, id, access)
+}
+
+// CheckCreate runs inside the same writer transaction as the subsequent insert.
+func (t *transaction) CheckCreate(ctx context.Context, entity, id string, fingerprint [32]byte) (store.Record, error) {
+	var saved []byte
+	err := t.conn.QueryRowContext(ctx, "SELECT fingerprint FROM create_fingerprints WHERE entity=? AND record_id=?", entity, id).Scan(&saved)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return store.Record{}, mapError(err)
+	}
+	if err == nil {
+		if !bytes.Equal(saved, fingerprint[:]) {
+			return store.Record{}, store.ErrConflict
+		}
+		rec, err := t.GetRecord(ctx, entity, id)
+		if errors.Is(err, store.ErrNotFound) {
+			return store.Record{}, store.ErrGone
+		}
+		return rec, err
+	}
+	if _, err := t.GetRecord(ctx, entity, id); err == nil {
+		return store.Record{}, store.ErrConflict
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return store.Record{}, err
+	}
+	var deleted bool
+	err = t.conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM tombstones WHERE entity=? AND record_id=?)", entity, id).Scan(&deleted)
+	if err != nil {
+		return store.Record{}, mapError(err)
+	}
+	if deleted {
+		return store.Record{}, store.ErrConflict
+	}
+	return store.Record{}, store.ErrNotFound
+}
+
+func (t *transaction) InsertCreateFingerprint(ctx context.Context, entity, id string, fingerprint [32]byte) error {
+	_, err := t.conn.ExecContext(ctx, "INSERT INTO create_fingerprints(entity,record_id,fingerprint) VALUES(?,?,?)", entity, id, fingerprint[:])
+	return mapError(err)
+}
+
+func (t *transaction) MatchProposed(ctx context.Context, schema store.EntitySchema, tenant string, data []byte, access *store.Access, old []byte) (bool, error) {
+	if err := validateSchema(schema); err != nil {
+		return false, err
+	}
+	where, args, err := compileAccess(schema, access, old)
+	if err != nil {
+		return false, err
+	}
+	var matched bool
+	err = t.conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM (SELECT ? AS data, NULLIF(?, '') AS tenant_id) WHERE ("+where+"))", append([]any{string(data), tenant}, args...)...).Scan(&matched)
+	return matched, mapError(err)
 }

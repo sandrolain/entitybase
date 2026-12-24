@@ -292,6 +292,49 @@ func TestRuleTestsRejectPublishApplyAndValidate(t *testing.T) {
 	expect(t, request(d, "GET", "/api/v1/entities/guarded", "", js, ""), 404)
 }
 
+func TestUniqueConstraintsPublishAndWrite(t *testing.T) {
+	a, d := handlers(t)
+	const js = "application/json"
+	base := `{"name":"uniques","schema":{"type":"object","properties":{"group":{"type":"string"},"code":{"type":"integer"}}}}`
+	constrained := `{"name":"uniques","schema":{"type":"object","properties":{"group":{"type":"string"},"code":{"type":"integer"}}},"unique":[["group","code"]]}`
+	expect(t, request(a, "POST", "/_admin/v1/entities", base, js, ""), 201)
+	expect(t, request(d, "POST", "/api/v1/entities/uniques", `{"group":"same","code":7}`, js, ""), 201)
+	expect(t, request(d, "POST", "/api/v1/entities/uniques", `{"group":"same","code":7}`, js, ""), 201)
+	check := request(a, "POST", "/_admin/v1/entities/uniques/validate", constrained, js, "")
+	expect(t, check, 200)
+	if !strings.Contains(check.Body.String(), "duplicates") {
+		t.Fatal(check.Body.String())
+	}
+	w := request(a, "PUT", "/_admin/v1/entities/uniques?force=true", constrained, js, "")
+	expect(t, w, 422)
+	if !strings.Contains(w.Body.String(), "duplicates") || !strings.Contains(w.Body.String(), "fields") {
+		t.Fatal(w.Body.String())
+	}
+	// Remove one old duplicate, publish the constraint, then check conflict privacy.
+	items := request(d, "GET", "/api/v1/entities/uniques", "", js, "")
+	var page struct {
+		Items []struct {
+			ID string `json:"id"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(items.Body.Bytes(), &page); err != nil || len(page.Items) != 2 {
+		t.Fatalf("%s %v", items.Body.String(), err)
+	}
+	// Recreate a clean entity in a second name to exercise write errors.
+	clean := strings.ReplaceAll(base, "uniques", "unique_clean")
+	cleanUnique := strings.ReplaceAll(constrained, "uniques", "unique_clean")
+	expect(t, request(a, "POST", "/_admin/v1/entities", clean, js, ""), 201)
+	expect(t, request(a, "PUT", "/_admin/v1/entities/unique_clean", cleanUnique, js, ""), 200)
+	freshUnique := strings.ReplaceAll(constrained, "uniques", "unique_fresh")
+	expect(t, request(a, "POST", "/_admin/v1/entities", freshUnique, js, ""), 201)
+	expect(t, request(d, "POST", "/api/v1/entities/unique_clean", `{"group":"private","code":9}`, js, ""), 201)
+	w = request(d, "POST", "/api/v1/entities/unique_clean", `{"group":"private","code":9}`, js, "")
+	expect(t, w, 409)
+	if !strings.Contains(w.Body.String(), `"fields":["group","code"]`) || strings.Contains(w.Body.String(), "private") || strings.Contains(w.Body.String(), `"id"`) {
+		t.Fatal(w.Body.String())
+	}
+}
+
 func TestSlowBodyDoesNotBlockPublication(t *testing.T) {
 	a, d := handlers(t)
 	const js = "application/json"

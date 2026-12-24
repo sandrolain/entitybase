@@ -28,6 +28,7 @@ func Error(w http.ResponseWriter, r *http.Request, err error) {
 	var fail *Failure
 	var qe *query.Error
 	var tooLarge *http.MaxBytesError
+	var unique *store.UniqueViolation
 	switch {
 	case errors.As(err, &fail):
 		body := map[string]any{"type": "about:blank", "status": fail.Code, "title": fail.Message}
@@ -37,8 +38,14 @@ func Error(w http.ResponseWriter, r *http.Request, err error) {
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(fail.Code)
 		_ = json.NewEncoder(w).Encode(body)
+	case errors.As(err, &unique):
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]any{"type": "about:blank", "status": http.StatusConflict, "title": "Unique constraint violation", "fields": unique.Fields})
 	case errors.Is(err, store.ErrNotFound):
 		WriteProblem(w, 404, "Not Found")
+	case errors.Is(err, store.ErrGone):
+		WriteProblem(w, 410, "Gone")
 	case errors.Is(err, store.ErrConflict):
 		WriteProblem(w, 409, "Conflict")
 	case errors.Is(err, store.ErrInvalidCursor), errors.As(err, &qe):

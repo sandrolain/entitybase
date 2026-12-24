@@ -74,7 +74,7 @@ func run(ctx context.Context, c config.Config, version string, ready func(data, 
 		}
 	}()
 
-	cat, err := catalog.New(ctx, s)
+	cat, err := catalog.New(ctx, s, !c.Auth.Disabled && c.Auth.Claims.Tenant != "")
 	if err != nil {
 		return fmt.Errorf("load catalog: %w", err)
 	}
@@ -103,7 +103,7 @@ func run(ctx context.Context, c config.Config, version string, ready func(data, 
 	}
 
 	servers := []*http.Server{
-		newServer(telemetry.Instrument(httpx.LoopbackHost(dataListener.Addr(), api.HandlerWithOptions(c.MaxBodySize, verifier, limiter, sink, cat)), "data")),
+		newServer(telemetry.Instrument(httpx.CORS(httpx.LoopbackHost(dataListener.Addr(), api.HandlerWithOptions(c.MaxBodySize, verifier, limiter, sink, cat)), c.CORS.AllowedOrigins), "data")),
 		newServer(telemetry.Instrument(httpx.LoopbackHost(adminListener.Addr(), admin.HandlerWithOptions(s, c.MaxBodySize, verifier, limiter, sink, cat)), "admin")),
 	}
 	if c.Auth.JWKSFile != "" {

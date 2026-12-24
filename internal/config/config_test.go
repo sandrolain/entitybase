@@ -60,6 +60,33 @@ func TestRateLimitEnvironmentAndValidation(t *testing.T) {
 		t.Fatal("expected invalid rate limit")
 	}
 }
+
+func TestCORSAllowedOriginsConfig(t *testing.T) {
+	t.Setenv("ENTITYBASE_AUTH_DISABLED", "true")
+	t.Setenv("ENTITYBASE_CORS_ALLOWED_ORIGINS", "http://localhost:5173, https://spa.example:8443")
+	c, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"http://localhost:5173", "https://spa.example:8443"}
+	if !reflect.DeepEqual(c.CORS.AllowedOrigins, want) {
+		t.Fatalf("allowed origins = %#v, want %#v", c.CORS.AllowedOrigins, want)
+	}
+	t.Setenv("ENTITYBASE_CORS_ALLOWED_ORIGINS", "  ")
+	c, err = Load("")
+	if err != nil || len(c.CORS.AllowedOrigins) != 0 {
+		t.Fatalf("empty origins should disable CORS: origins=%#v err=%v", c.CORS.AllowedOrigins, err)
+	}
+	for _, origin := range []string{"*", "null", "http://spa.example/", "https://spa.example/path", "ftp://spa.example", "http://user@spa.example", "http://spa.example?x=1", "https://spa.example#fragment", "http://spa.example:abc", " http://spa.example"} {
+		t.Run(origin, func(t *testing.T) {
+			c := Defaults()
+			c.CORS.AllowedOrigins = []string{origin}
+			if err := c.Validate(); err == nil {
+				t.Fatalf("expected invalid origin %q", origin)
+			}
+		})
+	}
+}
 func TestLoadRejectsUnknownAndInvalid(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "bad.yaml")
 	if err := os.WriteFile(p, []byte("unknown: true\n"), 0600); err != nil {

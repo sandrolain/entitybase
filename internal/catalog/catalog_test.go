@@ -77,3 +77,42 @@ func TestSchemaIncludesScalarArrays(t *testing.T) {
 		t.Fatal("array should be declared but disabled for filters without query.unindexed")
 	}
 }
+
+func TestEntityDefinitionsCanBeReadFromSyncTransaction(t *testing.T) {
+	ctx := context.Background()
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "db.sqlite"), sqlite.Options{ReadPoolSize: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	raw := []byte(`{"name":"items","schema":{"type":"object","properties":{"name":{"type":"string"}}}}`)
+	e, err := registry.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rollback := errors.New("rollback")
+	err = db.WithTx(ctx, func(tx store.Tx) error {
+		if _, err := tx.PublishEntity(ctx, catalog.Schema(e), raw, e.Hash(), ""); err != nil {
+			return err
+		}
+		versions, err := tx.ListEntities(ctx)
+		if err != nil {
+			return err
+		}
+		if len(versions) != 1 || versions[0].Name != "items" {
+			t.Fatalf("transactional definitions: %+v", versions)
+		}
+		return rollback
+	})
+	if !errors.Is(err, rollback) {
+		t.Fatal(err)
+	}
+	versions, err := db.ListEntities(ctx)
+	if err != nil || len(versions) != 0 {
+		t.Fatalf("rolled back definitions: %+v err=%v", versions, err)
+	}
+}
