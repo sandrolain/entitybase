@@ -19,9 +19,69 @@ import (
 	"time"
 
 	"github.com/sandrolain/entitybase/internal/config"
+	"github.com/sandrolain/entitybase/internal/files"
 	"github.com/sandrolain/entitybase/internal/store"
 	"github.com/sandrolain/entitybase/internal/store/sqlite"
 )
+
+func TestFileCleanupRunsImmediatelyAndPeriodically(t *testing.T) {
+	ctx := context.Background()
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "db.sqlite"), sqlite.Options{ReadPoolSize: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	blobRoot := filepath.Join(t.TempDir(), "files")
+	blobs, err := files.Open(blobRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = blobs.Close() }()
+	oldOrphan := func() string {
+		t.Helper()
+		blob, err := blobs.Save(ctx, strings.NewReader("orphan"), 100, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(blobRoot, blob.ID[len(blob.ID)-2:], blob.ID)
+		old := time.Now().Add(-time.Hour)
+		// The running cleanup may already have removed the new blob.
+		if err := os.Chtimes(path, old, old); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		return blob.ID
+	}
+	first := oldOrphan()
+	stop := startFileCleanupEvery(ctx, db, blobs, 0, 100*time.Millisecond)
+	deadline := time.Now().Add(time.Second)
+	for {
+		body, err := blobs.Open(first)
+		if err != nil {
+			break
+		}
+		_ = body.Close()
+		if time.Now().After(deadline) {
+			stop()
+			t.Fatal("startup sweep did not remove orphan")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	second := oldOrphan()
+	deadline = time.Now().Add(time.Second)
+	for {
+		body, err := blobs.Open(second)
+		if err != nil {
+			break
+		}
+		_ = body.Close()
+		if time.Now().After(deadline) {
+			stop()
+			t.Fatal("periodic sweep did not remove orphan")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	stop()
+}
 
 func TestDataDirectoryLockSurvivesLockFileRemoval(t *testing.T) {
 	dir := t.TempDir()

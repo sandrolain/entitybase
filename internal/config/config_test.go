@@ -22,6 +22,9 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 	if Defaults().RateLimit.RequestsPerSecond != 20 || Defaults().RateLimit.Burst != 40 {
 		t.Fatalf("unexpected rate defaults: %#v", Defaults().RateLimit)
 	}
+	if Defaults().Files.MaxSize != 100<<20 {
+		t.Fatalf("unexpected files.max_size default: %d", Defaults().Files.MaxSize)
+	}
 	t.Setenv("ENTITYBASE_AUTH_DISABLED", "true")
 	c, err := Load("")
 	if err != nil {
@@ -41,6 +44,29 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 	}
 	if c.DataDir != "./env" {
 		t.Fatalf("override not applied: %q", c.DataDir)
+	}
+}
+
+func TestFilesMaxSizeConfig(t *testing.T) {
+	t.Setenv("ENTITYBASE_AUTH_DISABLED", "true")
+	path := filepath.Join(t.TempDir(), "files.yaml")
+	if err := os.WriteFile(path, []byte("files:\n  max_size: 5242880\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil || cfg.Files.MaxSize != 5242880 {
+		t.Fatalf("yaml max size = %d, err=%v", cfg.Files.MaxSize, err)
+	}
+	t.Setenv("ENTITYBASE_FILES_MAX_SIZE", "7340032")
+	cfg, err = Load(path)
+	if err != nil || cfg.Files.MaxSize != 7340032 {
+		t.Fatalf("env max size = %d, err=%v", cfg.Files.MaxSize, err)
+	}
+	for _, value := range []string{"0", "-1", "bad"} {
+		t.Setenv("ENTITYBASE_FILES_MAX_SIZE", value)
+		if _, err := Load(""); err == nil {
+			t.Errorf("expected invalid files max size %q", value)
+		}
 	}
 }
 func TestSyncTombstoneRetention(t *testing.T) {

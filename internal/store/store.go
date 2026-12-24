@@ -157,6 +157,9 @@ type SyncState struct {
 }
 
 type Store interface {
+	ListFiles(context.Context, string, string) ([]File, error)
+	GetFile(context.Context, string, string, string) (File, error)
+	ExistingFiles(context.Context, []string) (map[string]bool, error)
 	ListTrash(context.Context, TrashQuery) (TrashPage, error)
 	ReadSnapshot(context.Context, func(ReadSnapshot) error) error
 	ListEntities(context.Context) ([]EntityVersion, error)
@@ -182,6 +185,8 @@ type Store interface {
 
 // ReadSnapshot provides a consistent, read-only view for a group of reads.
 type ReadSnapshot interface {
+	ListFiles(context.Context, string, string) ([]File, error)
+	GetFile(context.Context, string, string, string) (File, error)
 	ListTrash(context.Context, TrashQuery) (TrashPage, error)
 	GetEntity(context.Context, string) (EntityVersion, error)
 	GetVisibleRecord(context.Context, EntitySchema, string, *Access) (Record, error)
@@ -192,6 +197,10 @@ type ReadSnapshot interface {
 	GetSyncState(context.Context) (SyncState, error)
 }
 type Tx interface {
+	ListFiles(context.Context, string, string) ([]File, error)
+	GetFile(context.Context, string, string, string) (File, error)
+	AddFile(context.Context, File) error
+	RemoveFile(context.Context, string, string, string) error
 	ListEntities(context.Context) ([]EntityVersion, error)
 	SyncIndexes(context.Context, EntitySchema) error
 	ValidateEntityChanges(context.Context, []EntitySchema) error

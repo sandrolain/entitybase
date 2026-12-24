@@ -352,15 +352,17 @@ Dipende da: fase 4.
 
 Dipende da: fase 3 (la pulizia dopo cascata anche dalla fase 4).
 
-- [ ] Tabella `ent_<nome>_files` (metadati, hash, percorso), con cascata dal record
-- [ ] `files` nella definizione: `multiple`, `maxSize`, `types`, tetto globale
-- [ ] Upload `multipart/form-data` in streaming: file temporaneo, `fsync`, rinomina, poi commit dei metadati
-- [ ] Percorsi generati dal server, mai dal nome fornito dal client
-- [ ] Permessi: lettura per il download, modifica per upload e rimozione; l'upload incrementa `revision`
-- [ ] Download in streaming con range, tipo rilevato dal contenuto, `Content-Disposition: attachment`, `nosniff`
-- [ ] Pulizia periodica dei file orfani, con periodo di grazia
+- [x] Tabella unica `record_files` (metadati e hash; il percorso deriva dall’ID), svuotata dalle cancellazioni nella stessa transazione. Niente chiave esterna verso il record, perché i record nel cestino conservano i file
+- [x] `files` nella definizione: `multiple`, `maxSize`, `types`, tetto globale
+- [x] Upload `multipart/form-data` in streaming: file temporaneo, `fsync`, rinomina, poi commit dei metadati
+- [x] Percorsi generati dal server, mai dal nome fornito dal client
+- [x] Permessi: lettura per il download, modifica per upload e rimozione; l'upload incrementa `revision`
+- [x] Download in streaming con range, tipo rilevato dal contenuto, `Content-Disposition: attachment`, `nosniff`
+- [x] Pulizia periodica dei file orfani, con periodo di grazia
 
 **Fatto quando:** un file grande viene caricato e scaricato con memoria costante; un upload interrotto non lascia metadati; i file di record cancellati vengono rimossi.
+
+Aperti dopo la revisione: quota complessiva per tenant e limite ai trasferimenti simultanei; con `synchronous=NORMAL` un blackout può annullare una sostituzione il cui vecchio file è già stato cancellato.
 
 ### Fase 7: webhook
 

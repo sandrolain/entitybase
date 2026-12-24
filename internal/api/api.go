@@ -7,6 +7,7 @@ import (
 	"github.com/sandrolain/entitybase/internal/audit"
 	"github.com/sandrolain/entitybase/internal/auth"
 	"github.com/sandrolain/entitybase/internal/catalog"
+	fileblob "github.com/sandrolain/entitybase/internal/files"
 	"github.com/sandrolain/entitybase/internal/httpx"
 	"github.com/sandrolain/entitybase/internal/policy"
 	"github.com/sandrolain/entitybase/internal/registry"
@@ -16,6 +17,11 @@ import (
 // Service returns the data API without authentication: the caller must have put
 // a verified identity in the request context.
 func Service(maxBody int64, tenantClaim string, sink audit.Sink, catalogs ...*catalog.Catalog) http.Handler {
+	return ServiceWithFiles(maxBody, tenantClaim, sink, nil, 0, catalogs...)
+}
+
+// ServiceWithFiles returns the data API with optional file upload support.
+func ServiceWithFiles(maxBody int64, tenantClaim string, sink audit.Sink, blobs *fileblob.Store, maxFileSize int64, catalogs ...*catalog.Catalog) http.Handler {
 	base := httpx.New(httpx.Routes{Health: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }),
 		Ready: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if len(catalogs) > 0 && catalogs[0].Store.Ping(r.Context()) != nil {
@@ -24,11 +30,12 @@ func Service(maxBody int64, tenantClaim string, sink audit.Sink, catalogs ...*ca
 			}
 			w.WriteHeader(http.StatusNoContent)
 		}),
+		MaxUpload: maxFileSize,
 		Register: func(m *http.ServeMux) {
 			if len(catalogs) == 0 {
 				return
 			}
-			s := service{catalogs[0], sink}
+			s := service{c: catalogs[0], sink: sink, blobs: blobs, maxFileSize: maxFileSize}
 			base := "/api/v1/entities/{entity}"
 			m.HandleFunc("POST "+base, s.handle(s.create))
 			m.HandleFunc("GET "+base, s.handle(s.list))
@@ -36,12 +43,15 @@ func Service(maxBody int64, tenantClaim string, sink audit.Sink, catalogs ...*ca
 			m.HandleFunc("GET "+base+"/schema", s.handle(s.schema))
 			m.HandleFunc("GET "+base+"/changes", s.changes(tenantClaim))
 			m.HandleFunc("GET "+base+"/trash", s.listTrash)
-			m.HandleFunc("POST "+base+"/trash/{id}/restore", s.writeTrash)
+			m.HandleFunc("POST "+base+"/{id}/{a}/{b}", s.postNested)
 			m.HandleFunc("DELETE "+base+"/trash/{id}", s.writeTrash)
 			m.HandleFunc("GET "+base+"/{id}", s.handle(s.get))
 			m.HandleFunc("PUT "+base+"/{id}", s.handle(s.create))
 			m.HandleFunc("PATCH "+base+"/{id}", s.handle(s.patch))
 			m.HandleFunc("DELETE "+base+"/{id}", s.handle(s.remove))
+			m.HandleFunc("GET "+base+"/{id}/files", s.handle(s.listFiles))
+			m.HandleFunc("GET "+base+"/{id}/files/{field}/{fileId}", s.handle(s.downloadFile))
+			m.HandleFunc("DELETE "+base+"/{id}/files/{field}/{fileId}", s.handle(s.deleteFile))
 		}}, maxBody)
 	return base
 }
@@ -55,6 +65,14 @@ func Handler(maxBody int64, verifier *auth.Verifier, catalogs ...*catalog.Catalo
 }
 func HandlerWithOptions(maxBody int64, verifier *auth.Verifier, limiter *auth.Limiter, sink audit.Sink, catalogs ...*catalog.Catalog) http.Handler {
 	base := Service(maxBody, verifier.TenantClaim(), sink, catalogs...)
+	return protect(base, verifier, limiter, sink)
+}
+
+// HandlerWithFiles enables file endpoints while preserving the original constructors for callers without a file store.
+func HandlerWithFiles(maxBody int64, verifier *auth.Verifier, limiter *auth.Limiter, sink audit.Sink, blobs *fileblob.Store, maxFileSize int64, catalogs ...*catalog.Catalog) http.Handler {
+	return protect(ServiceWithFiles(maxBody, verifier.TenantClaim(), sink, blobs, maxFileSize, catalogs...), verifier, limiter, sink)
+}
+func protect(base http.Handler, verifier *auth.Verifier, limiter *auth.Limiter, sink audit.Sink) http.Handler {
 	denied := func(r *http.Request, actor string, status int) {
 		if sink != nil {
 			sink.Record(audit.Entry("access_denied", actor, r.Method, r.URL.Path, status))
@@ -67,8 +85,10 @@ func HandlerWithOptions(maxBody int64, verifier *auth.Verifier, limiter *auth.Li
 }
 
 type service struct {
-	c    *catalog.Catalog
-	sink audit.Sink
+	c           *catalog.Catalog
+	sink        audit.Sink
+	blobs       *fileblob.Store
+	maxFileSize int64
 }
 type action func(http.ResponseWriter, *http.Request, catalog.Entry) error
 

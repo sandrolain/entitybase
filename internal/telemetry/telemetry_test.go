@@ -68,3 +68,12 @@ func TestInstrumentRedactsSpans(t *testing.T) {
 		}
 	}
 }
+
+func TestInstrumentWriterUnwraps(t *testing.T) {
+	h := Instrument(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if _, ok := w.(interface{ Unwrap() http.ResponseWriter }); !ok {
+			t.Fatal("telemetry writer does not unwrap")
+		}
+	}), "test")
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+}

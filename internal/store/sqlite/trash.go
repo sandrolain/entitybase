@@ -207,6 +207,13 @@ func (t *transaction) PurgeTrash(ctx context.Context, q store.TrashQuery, group 
 }
 
 func (t *transaction) clearTrash(ctx context.Context, selection string, args ...any) error {
+	if _, err := t.conn.ExecContext(ctx, "DELETE FROM record_files WHERE (entity,record_id) IN (SELECT entity,record_id FROM tombstones WHERE seq IN ("+selection+"))", args...); err != nil {
+		return mapError(err)
+	}
+	return t.clearTrashRecords(ctx, selection, args...)
+}
+
+func (t *transaction) clearTrashRecords(ctx context.Context, selection string, args ...any) error {
 	_, err := t.conn.ExecContext(ctx, "DELETE FROM trash_records WHERE seq IN ("+selection+")", args...)
 	return mapError(err)
 }
@@ -269,7 +276,7 @@ func (t *transaction) RestoreTrash(ctx context.Context, q store.TrashQuery, grou
 			}
 		}
 		// The original sequence still belongs to the incremental feed.
-		return t.clearTrash(ctx, "SELECT seq FROM trash_records WHERE group_id=?", group)
+		return t.clearTrashRecords(ctx, "SELECT seq FROM trash_records WHERE group_id=?", group)
 	})
 }
 

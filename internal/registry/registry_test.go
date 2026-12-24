@@ -43,7 +43,22 @@ func TestParseCases(t *testing.T) {
 		{"invalid test record", `{"name":"items","tests":[{"as":null,"record":{"title":3},"expect":{"read":true}}],"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
 		{"invalid updated record accepted for rule test", `{"name":"items","tests":[{"as":null,"record":{"title":"ok"},"changes":{"title":3},"expect":{"update":true}}],"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, false},
 		{"too many tests", `{"name":"items","tests":[` + strings.Repeat(`{"as":null,"record":{"title":"ok"},"expect":{"read":true}},`, 50) + `{"as":null,"record":{"title":"ok"},"expect":{"read":true}}],"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
-		{"files unsupported", `{"name":"items","files":{},"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
+		{"valid files", `{"name":"items","files":{"attachments":{"multiple":true,"maxSize":"100MB","types":["application/pdf","image/*"]}},"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, false},
+		{"files default size", `{"name":"items","files":{"attachment":{}},"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, false},
+		{"files invalid name", `{"name":"items","files":{"Bad":{}},"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
+		{"files reserved name", `{"name":"items","files":{"id":{}},"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
+		{"files conflicts with property", `{"name":"items","files":{"title":{}},"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
+		{"files conflicts with relation", `{"name":"items","files":{"owner":{}},"relations":{"owner":{"entity":"users","kind":"one"}},"schema":{"type":"object","properties":{"owner":{"type":"string"}}}}`, true},
+		{"too many file fields", `{"name":"items","files":{"a":{},"b":{},"c":{},"d":{},"e":{},"f":{},"g":{},"h":{},"i":{},"j":{},"k":{}},"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
+		{"files null", `{"name":"items","files":null,"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
+		{"file field null", `{"name":"items","files":{"attachment":null},"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
+		{"unknown file field option", `{"name":"items","files":{"attachment":{"other":true}},"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
+		{"null file field option", `{"name":"items","files":{"attachment":{"multiple":null}},"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
+		{"invalid file size", `{"name":"items","files":{"attachment":{"maxSize":"1mb"}},"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
+		{"zero file size", `{"name":"items","files":{"attachment":{"maxSize":"0MB"}},"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
+		{"overflow file size", `{"name":"items","files":{"attachment":{"maxSize":"8589934592GB"}},"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
+		{"invalid MIME type", `{"name":"items","files":{"attachment":{"types":["Image/*"]}},"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
+		{"too many MIME types", `{"name":"items","files":{"attachment":{"types":[` + strings.TrimSuffix(strings.Repeat(`"image/png",`, 20), ",") + `,"image/jpeg"]}},"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
 		{"webhooks unsupported", `{"name":"items","webhooks":[],"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
 		{"trailing", `{"name":"items","schema":{"type":"object","properties":{"title":{"type":"string"}}}} {}`, true},
 		{"reserved field", `{"name":"items","schema":{"type":"object","properties":{"id":{"type":"string"}}}}`, true},
@@ -91,6 +106,19 @@ func TestUniqueNumbersStayWithinExactIntegerRange(t *testing.T) {
 		if (len(got) == 0) != tc.valid {
 			t.Errorf("%s: violations=%v", tc.value, got)
 		}
+	}
+}
+
+func TestFileMaxSizeBytes(t *testing.T) {
+	e, err := Parse([]byte(`{"name":"items","files":{"attachment":{"maxSize":"100MB"},"other":{}},"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := e.Files["attachment"].MaxSizeBytes; got != 100<<20 {
+		t.Fatalf("MaxSizeBytes = %d, want %d", got, 100<<20)
+	}
+	if got := e.Files["other"].MaxSizeBytes; got != 0 {
+		t.Fatalf("unset MaxSizeBytes = %d, want 0 (global limit)", got)
 	}
 }
 

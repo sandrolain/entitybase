@@ -26,17 +26,18 @@ const maxDefinitionSize = 256 << 10
 var validName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
 
 type Definition struct {
-	Name      string              `json:"name"`
-	Schema    json.RawMessage     `json:"schema"`
-	Defaults  map[string]any      `json:"defaults,omitempty"`
-	Indexes   []Index             `json:"indexes,omitempty"`
-	Search    []string            `json:"search,omitempty"`
-	Relations map[string]Relation `json:"relations,omitempty"`
-	Unique    [][]string          `json:"unique,omitempty"`
-	Query     Query               `json:"query,omitempty"`
-	Rules     Rules               `json:"rules,omitempty"`
-	Trash     *Trash              `json:"trash,omitempty"`
-	Tests     []RuleTest          `json:"tests,omitempty"`
+	Name      string               `json:"name"`
+	Schema    json.RawMessage      `json:"schema"`
+	Defaults  map[string]any       `json:"defaults,omitempty"`
+	Indexes   []Index              `json:"indexes,omitempty"`
+	Search    []string             `json:"search,omitempty"`
+	Relations map[string]Relation  `json:"relations,omitempty"`
+	Unique    [][]string           `json:"unique,omitempty"`
+	Query     Query                `json:"query,omitempty"`
+	Rules     Rules                `json:"rules,omitempty"`
+	Trash     *Trash               `json:"trash,omitempty"`
+	Files     map[string]FileField `json:"files,omitempty"`
+	Tests     []RuleTest           `json:"tests,omitempty"`
 }
 
 type Relation struct {
@@ -149,9 +150,9 @@ func Parse(data []byte) (*Entity, error) {
 	}
 	for k := range raw {
 		switch k {
-		case "files", "webhooks":
+		case "webhooks":
 			return nil, fmt.Errorf("%s is not supported yet", k)
-		case "name", "schema", "defaults", "indexes", "search", "relations", "unique", "query", "rules", "tests", "trash":
+		case "name", "schema", "defaults", "indexes", "search", "relations", "unique", "query", "rules", "tests", "trash", "files":
 		default:
 			return nil, fmt.Errorf("unknown field %q", k)
 		}
@@ -181,6 +182,9 @@ func Parse(data []byte) (*Entity, error) {
 	}
 	if _, present := raw["trash"]; present && d.Trash == nil {
 		return nil, fmt.Errorf("trash must be an object")
+	}
+	if _, present := raw["files"]; present && d.Files == nil {
+		return nil, fmt.Errorf("files must be an object")
 	}
 	if !validName.MatchString(d.Name) || d.Name == "schema" || d.Name == "system" || d.Name == "admin" {
 		return nil, fmt.Errorf("invalid or reserved entity name")
@@ -282,6 +286,9 @@ func Parse(data []byte) (*Entity, error) {
 		if err := addNestedFields(fields, n, pmap, 1); err != nil {
 			return nil, err
 		}
+	}
+	if err := validateFiles(d.Files, props, d.Relations); err != nil {
+		return nil, err
 	}
 	for name, relation := range d.Relations {
 		field, ok := fields[name]

@@ -265,6 +265,56 @@ func register(m *http.ServeMux, c *catalog.Catalog, verifier *auth.Verifier, sin
 				}
 				item[route.method] = op
 			}
+			if len(e.Entity.Files) > 0 {
+				fileMeta := map[string]any{"type": "object", "required": []string{"id", "field", "name", "content_type", "size", "sha256", "created_at"}, "properties": map[string]any{
+					"id": map[string]any{"type": "string"}, "field": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}, "content_type": map[string]any{"type": "string"}, "size": map[string]any{"type": "integer", "format": "int64"}, "sha256": map[string]any{"type": "string"}, "created_at": map[string]any{"type": "string", "format": "date-time"},
+				}}
+				fileRoutes := []struct{ path, method, operation string }{
+					{b + "/{id}/files", "get", "read"},
+					{b + "/{id}/files/{field}", "post", "update"},
+					{b + "/{id}/files/{field}/{fileId}", "get", "read"},
+					{b + "/{id}/files/{field}/{fileId}", "delete", "update"},
+				}
+				for _, route := range fileRoutes {
+					item, ok := paths[route.path].(map[string]any)
+					if !ok {
+						item = map[string]any{}
+						paths[route.path] = item
+					}
+					responses := map[string]any{"401": map[string]any{"description": "Unauthorized"}, "403": map[string]any{"description": "Forbidden"}, "429": map[string]any{"description": "Too many requests"}}
+					op := map[string]any{"responses": responses, "security": []any{map[string]any{"BearerAuth": []any{}}}, "parameters": []any{map[string]any{"name": "id", "in": "path", "required": true, "schema": map[string]any{"type": "string"}}}}
+					if _, public, _ := e.Entity.Rule(route.operation); public {
+						op["security"] = []any{map[string]any{}, map[string]any{"BearerAuth": []any{}}}
+					}
+					switch route.method {
+					case "get":
+						if strings.HasSuffix(route.path, "/files") {
+							responses["200"] = map[string]any{"description": "File metadata", "content": map[string]any{"application/json": map[string]any{"schema": map[string]any{"type": "object", "required": []string{"items"}, "properties": map[string]any{"items": map[string]any{"type": "array", "items": fileMeta}}}}}}
+						} else {
+							responses["200"] = map[string]any{"description": "File content", "content": map[string]any{"application/octet-stream": map[string]any{"schema": map[string]any{"type": "string", "format": "binary"}}}}
+							op["parameters"] = append(op["parameters"].([]any), map[string]any{"name": "field", "in": "path", "required": true, "schema": map[string]any{"type": "string"}}, map[string]any{"name": "fileId", "in": "path", "required": true, "schema": map[string]any{"type": "string"}})
+						}
+						responses["404"] = map[string]any{"description": "Record, field, or file unavailable"}
+					case "post":
+						responses["201"] = map[string]any{"description": "File uploaded", "content": map[string]any{"application/json": map[string]any{"schema": fileMeta}}}
+						responses["404"] = map[string]any{"description": "Record, field, or entity unavailable"}
+						responses["409"] = map[string]any{"description": "File limit reached or record changed"}
+						responses["412"] = map[string]any{"description": "If-Match precondition failed"}
+						responses["413"] = map[string]any{"description": "File exceeds the configured size limit"}
+						responses["415"] = map[string]any{"description": "Unsupported multipart or file media type"}
+						responses["422"] = map[string]any{"description": "Record validation failed"}
+						op["parameters"] = append(op["parameters"].([]any), map[string]any{"name": "field", "in": "path", "required": true, "schema": map[string]any{"type": "string"}})
+						op["requestBody"] = map[string]any{"required": true, "content": map[string]any{"multipart/form-data": map[string]any{"schema": map[string]any{"type": "object", "required": []string{"file"}, "properties": map[string]any{"file": map[string]any{"type": "string", "format": "binary"}}}}}}
+					case "delete":
+						responses["204"] = map[string]any{"description": "File removed"}
+						responses["404"] = map[string]any{"description": "Record, field, or file unavailable"}
+						responses["409"] = map[string]any{"description": "Record changed"}
+						responses["412"] = map[string]any{"description": "If-Match precondition failed"}
+						op["parameters"] = append(op["parameters"].([]any), map[string]any{"name": "field", "in": "path", "required": true, "schema": map[string]any{"type": "string"}}, map[string]any{"name": "fileId", "in": "path", "required": true, "schema": map[string]any{"type": "string"}})
+					}
+					item[route.method] = op
+				}
+			}
 		}
 		httpx.JSON(w, 200, doc)
 	})

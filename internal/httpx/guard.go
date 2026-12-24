@@ -22,7 +22,26 @@ func requireJSON(r *http.Request) bool {
 		return true
 	}
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	return err == nil && (mediaType == "application/json" || mediaType == "application/merge-patch+json")
+	if err != nil {
+		return false
+	}
+	if mediaType == "multipart/form-data" {
+		return isUploadRoute(r) && (r.Header.Get("Authorization") != "" || !browserMutation(r))
+	}
+	return mediaType == "application/json" || mediaType == "application/merge-patch+json"
+}
+
+// isUploadRoute recognizes only POST /api/v1/entities/{entity}/{id}/files/{field}.
+func isUploadRoute(r *http.Request) bool {
+	if r.Method != http.MethodPost {
+		return false
+	}
+	path, ok := strings.CutPrefix(r.URL.Path, "/api/v1/entities/")
+	if !ok {
+		return false
+	}
+	parts := strings.Split(path, "/")
+	return len(parts) == 4 && parts[0] != "" && parts[1] != "" && parts[2] == "files" && parts[3] != ""
 }
 
 // LoopbackHost protects a listener bound to loopback against DNS rebinding, by

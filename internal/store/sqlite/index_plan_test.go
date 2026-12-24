@@ -401,3 +401,29 @@ func TestStringOperatorPlans(t *testing.T) {
 		}
 	}
 }
+
+func TestClearTrashRecordFilesUsesRecordIndex(t *testing.T) {
+	db := factory(t)
+	defer func() { _ = db.Close() }()
+	query := `EXPLAIN QUERY PLAN DELETE FROM record_files WHERE (entity,record_id) IN (SELECT entity,record_id FROM tombstones WHERE seq IN (SELECT seq FROM trash_records WHERE group_id=?))`
+	rows, err := db.reader.QueryContext(context.Background(), query, "group")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var plan strings.Builder
+	for rows.Next() {
+		var a, b, c int
+		var detail string
+		if err := rows.Scan(&a, &b, &c, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan.WriteString(detail + "\n")
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan.String(), "idx_record_files_record") {
+		t.Fatalf("record_files index not used:\n%s", plan.String())
+	}
+}

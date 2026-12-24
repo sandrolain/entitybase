@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"math"
 	"net/http"
 	"strings"
 
@@ -20,9 +21,10 @@ type Problem struct {
 
 // Routes are the handlers of a listener. A nil Ready leaves /readyz unregistered.
 type Routes struct {
-	Health   http.Handler
-	Ready    http.Handler
-	Register func(*http.ServeMux)
+	Health    http.Handler
+	Ready     http.Handler
+	Register  func(*http.ServeMux)
+	MaxUpload int64
 }
 
 // WriteProblem writes a problem+json response.
@@ -55,10 +57,14 @@ func New(routes Routes, maxBody int64) http.Handler {
 	if routes.Register != nil {
 		routes.Register(mux)
 	}
-	return wrap(mux, maxBody)
+	return wrapWithUploadLimit(mux, maxBody, routes.MaxUpload)
 }
 
 func wrap(mux *http.ServeMux, maxBody int64) http.Handler {
+	return wrapWithUploadLimit(mux, maxBody, 0)
+}
+
+func wrapWithUploadLimit(mux *http.ServeMux, maxBody, maxUpload int64) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := r.Header.Get("X-Request-ID")
 		if id == "" || len(id) > 128 {
@@ -81,11 +87,19 @@ func wrap(mux *http.ServeMux, maxBody int64) http.Handler {
 			}
 			WriteProblem(w, http.StatusInternalServerError, "Internal Server Error")
 		}()
-		if r.ContentLength > maxBody {
+		bodyLimit := maxBody
+		if maxUpload > 0 && isUploadRoute(r) {
+			if maxUpload > math.MaxInt64-(1<<20) {
+				bodyLimit = math.MaxInt64
+			} else {
+				bodyLimit = maxUpload + (1 << 20)
+			}
+		}
+		if r.ContentLength > bodyLimit {
 			WriteProblem(w, http.StatusRequestEntityTooLarge, "Request Entity Too Large")
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+		r.Body = http.MaxBytesReader(w, r.Body, bodyLimit)
 		if _, pattern := mux.Handler(r); pattern == "" {
 			status := http.StatusNotFound
 			if allow := allowed(mux, r); allow != "" {

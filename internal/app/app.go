@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/sandrolain/entitybase/internal/auth"
 	"github.com/sandrolain/entitybase/internal/catalog"
 	"github.com/sandrolain/entitybase/internal/config"
+	"github.com/sandrolain/entitybase/internal/files"
 	"github.com/sandrolain/entitybase/internal/httpx"
 	"github.com/sandrolain/entitybase/internal/store/sqlite"
 	"github.com/sandrolain/entitybase/internal/telemetry"
@@ -111,7 +113,13 @@ func run(ctx context.Context, c config.Config, version string, ready func(data, 
 		return errors.Join(fmt.Errorf("auth.disabled requires loopback listeners"), dataListener.Close(), adminListener.Close())
 	}
 
-	dataHandler := api.HandlerWithOptions(c.MaxBodySize, verifier, limiter, sink, cat)
+	blobs, err := files.Open(filepath.Join(c.DataDir, "files"))
+	if err != nil {
+		return errors.Join(fmt.Errorf("open file store: %w", err), dataListener.Close(), adminListener.Close())
+	}
+	defer func() { err = errors.Join(err, blobs.Close()) }()
+	defer startFileCleanup(ctx, s, blobs)()
+	dataHandler := api.HandlerWithFiles(c.MaxBodySize, verifier, limiter, sink, blobs, c.Files.MaxSize, cat)
 	if c.MCP.Enabled {
 		tokens, err := mcpVerifier(ctx, c)
 		if err != nil {
@@ -181,6 +189,38 @@ func startTombstoneCleanupEvery(ctx context.Context, db *sqlite.DB, retention, i
 				if err := db.PurgeTombstones(ctx, time.Now().Add(-retention)); err != nil && ctx.Err() == nil {
 					slog.ErrorContext(ctx, "purge tombstones", "error", err)
 				}
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
+func startFileCleanup(ctx context.Context, db *sqlite.DB, blobs *files.Store) func() {
+	return startFileCleanupEvery(ctx, db, blobs, 24*time.Hour, time.Hour)
+}
+
+func startFileCleanupEvery(ctx context.Context, db *sqlite.DB, blobs *files.Store, grace, interval time.Duration) func() {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		sweep := func() {
+			if _, err := blobs.Sweep(ctx, time.Now().Add(-grace), db.ExistingFiles); err != nil && ctx.Err() == nil {
+				slog.ErrorContext(ctx, "sweep orphan files", "error", err)
+			}
+		}
+		sweep()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				sweep()
 			}
 		}
 	}()

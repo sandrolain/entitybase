@@ -216,5 +216,11 @@ func (t *transaction) deleteRecord(ctx context.Context, key deleteKey, seq int64
 		}
 	}
 	result, err := t.conn.ExecContext(ctx, "DELETE FROM "+tbl+" WHERE id=?", key.id)
-	return affected(result, err)
+	if err := affected(result, err); err != nil {
+		return err
+	}
+	if expiry == nil {
+		_, err = t.conn.ExecContext(ctx, "DELETE FROM record_files WHERE entity=? AND record_id=?", key.entity, key.id)
+	}
+	return mapError(err)
 }

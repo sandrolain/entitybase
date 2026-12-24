@@ -177,6 +177,42 @@ func TestOpenAPISecurity(t *testing.T) {
 	}
 }
 
+func TestOpenAPIFileRoutes(t *testing.T) {
+	a, _ := handlers(t)
+	definition := `{"name":"with_files","schema":{"type":"object","properties":{"title":{"type":"string"}}},"files":{"attachments":{"multiple":true,"maxSize":"1MB","types":["application/pdf"]}}}`
+	expect(t, request(a, "POST", "/_admin/v1/entities", definition, "application/json", ""), 201)
+	expect(t, request(a, "POST", "/_admin/v1/entities", initial, "application/json", ""), 201)
+	spec := request(a, "GET", "/openapi.json", "", "application/json", "")
+	expect(t, spec, 200)
+	var doc map[string]any
+	if err := json.Unmarshal(spec.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	paths := doc["paths"].(map[string]any)
+	base := "/api/v1/entities/with_files"
+	list := paths[base+"/{id}/files"].(map[string]any)["get"].(map[string]any)
+	if list["security"] == nil || list["responses"].(map[string]any)["200"] == nil {
+		t.Fatalf("bad list operation: %#v", list)
+	}
+	upload := paths[base+"/{id}/files/{field}"].(map[string]any)["post"].(map[string]any)
+	uploadBody := upload["requestBody"].(map[string]any)["content"].(map[string]any)["multipart/form-data"].(map[string]any)["schema"].(map[string]any)
+	if upload["responses"].(map[string]any)["201"] == nil || uploadBody["properties"].(map[string]any)["file"].(map[string]any)["format"] != "binary" {
+		t.Fatalf("bad upload operation: %#v", upload)
+	}
+	for _, code := range []string{"404", "409", "412", "413", "415", "422"} {
+		if upload["responses"].(map[string]any)[code] == nil {
+			t.Errorf("missing upload response %s", code)
+		}
+	}
+	filePath := paths[base+"/{id}/files/{field}/{fileId}"].(map[string]any)
+	if filePath["get"].(map[string]any)["responses"].(map[string]any)["200"].(map[string]any)["content"].(map[string]any)["application/octet-stream"] == nil || filePath["delete"].(map[string]any)["responses"].(map[string]any)["204"] == nil {
+		t.Fatalf("bad file operations: %#v", filePath)
+	}
+	if _, exists := paths["/api/v1/entities/orders/{id}/files"]; exists {
+		t.Fatal("file routes documented for entity without files")
+	}
+}
+
 type blockedStore struct {
 	store.Store
 	inserted, release chan struct{}

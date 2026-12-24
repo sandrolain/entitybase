@@ -22,12 +22,16 @@ type Config struct {
 	ReadPoolSize    int             `yaml:"read_pool_size"`
 	ShutdownTimeout time.Duration   `yaml:"shutdown_timeout"`
 	MaxBodySize     int64           `yaml:"max_body_size"`
+	Files           FilesConfig     `yaml:"files"`
 	Telemetry       TelemetryConfig `yaml:"telemetry"`
 	Auth            AuthConfig      `yaml:"auth"`
 	RateLimit       RateLimitConfig `yaml:"rate_limit"`
 	CORS            CORSConfig      `yaml:"cors"`
 	Sync            SyncConfig      `yaml:"sync"`
 	MCP             MCPConfig       `yaml:"mcp"`
+}
+type FilesConfig struct {
+	MaxSize int64 `yaml:"max_size"`
 }
 type SyncConfig struct {
 	TombstoneRetention time.Duration `yaml:"tombstone_retention"`
@@ -58,7 +62,7 @@ type TelemetryConfig struct {
 }
 
 func Defaults() Config {
-	return Config{DataAddress: "127.0.0.1:8080", AdminAddress: "127.0.0.1:8081", DataDir: "./data", BusyTimeout: 5 * time.Second, Synchronous: "NORMAL", ReadPoolSize: 4, ShutdownTimeout: 10 * time.Second, MaxBodySize: 10 << 20, Telemetry: TelemetryConfig{Headers: map[string]string{}}, Auth: DefaultAuthConfig(), RateLimit: RateLimitConfig{RequestsPerSecond: 20, Burst: 40}, Sync: SyncConfig{TombstoneRetention: 720 * time.Hour}}
+	return Config{DataAddress: "127.0.0.1:8080", AdminAddress: "127.0.0.1:8081", DataDir: "./data", BusyTimeout: 5 * time.Second, Synchronous: "NORMAL", ReadPoolSize: 4, ShutdownTimeout: 10 * time.Second, MaxBodySize: 10 << 20, Files: FilesConfig{MaxSize: 100 << 20}, Telemetry: TelemetryConfig{Headers: map[string]string{}}, Auth: DefaultAuthConfig(), RateLimit: RateLimitConfig{RequestsPerSecond: 20, Burst: 40}, Sync: SyncConfig{TombstoneRetention: 720 * time.Hour}}
 }
 
 // Load reads an optional YAML file, applies ENTITYBASE_* overrides, and validates the result.
@@ -161,6 +165,13 @@ func Load(path string) (Config, error) {
 		}
 		c.MaxBodySize = n
 	}
+	if v, ok := os.LookupEnv("ENTITYBASE_FILES_MAX_SIZE"); ok {
+		n, e := strconv.ParseInt(v, 10, 64)
+		if e != nil {
+			return Config{}, fmt.Errorf("FILES_MAX_SIZE: %w", e)
+		}
+		c.Files.MaxSize = n
+	}
 	if v, ok := os.LookupEnv("ENTITYBASE_TELEMETRY_INSECURE"); ok {
 		b, e := strconv.ParseBool(v)
 		if e != nil {
@@ -184,8 +195,8 @@ func (c Config) Validate() error {
 	if c.DataAddress == "" || c.AdminAddress == "" || c.DataDir == "" {
 		return fmt.Errorf("addresses and data_dir are required")
 	}
-	if c.BusyTimeout < 0 || c.ShutdownTimeout <= 0 || c.ReadPoolSize < 1 || c.MaxBodySize < 1 {
-		return fmt.Errorf("timeouts, pool size, and body size must be positive")
+	if c.BusyTimeout < 0 || c.ShutdownTimeout <= 0 || c.ReadPoolSize < 1 || c.MaxBodySize < 1 || c.Files.MaxSize <= 0 {
+		return fmt.Errorf("timeouts, pool size, body size, and files.max_size must be positive")
 	}
 	if c.Synchronous != "NORMAL" && c.Synchronous != "FULL" {
 		return fmt.Errorf("synchronous must be NORMAL or FULL")

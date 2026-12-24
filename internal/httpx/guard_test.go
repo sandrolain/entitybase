@@ -28,6 +28,36 @@ func TestRequireJSON(t *testing.T) {
 	}
 }
 
+func TestMultipartAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		name, method, path, auth, origin string
+		want                             bool
+	}{
+		{"upload", "POST", "/api/v1/entities/docs/42/files/image", "", "", true},
+		{"authenticated browser upload", "POST", "/api/v1/entities/docs/42/files/image", "Bearer token", "https://foreign.example", true},
+		{"browser upload denied", "POST", "/api/v1/entities/docs/42/files/image", "", "https://foreign.example", false},
+		{"missing field", "POST", "/api/v1/entities/docs/42/files/", "", "", false},
+		{"empty entity", "POST", "/api/v1/entities//42/files/image", "", "", false},
+		{"extra segment", "POST", "/api/v1/entities/docs/42/files/image/extra", "", "", false},
+		{"wrong method", "PUT", "/api/v1/entities/docs/42/files/image", "", "", false},
+		{"other route", "POST", "/api/v1/entities/docs/42", "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(tc.method, tc.path, nil)
+			r.Header.Set("Content-Type", "multipart/form-data; boundary=x")
+			if tc.auth != "" {
+				r.Header.Set("Authorization", tc.auth)
+			}
+			if tc.origin != "" {
+				r.Header.Set("Origin", tc.origin)
+			}
+			if got := requireJSON(r); got != tc.want {
+				t.Fatalf("got %v want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestAdminPutAcceptsMergePatchContentType(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPut, "/_admin/v1/entities/items", strings.NewReader("{}"))
 	r.Header.Set("Content-Type", "application/merge-patch+json")

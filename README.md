@@ -6,6 +6,8 @@ Entitybase è un server HTTP per definire entità JSON, validarne i record e con
 
 L'autenticazione è attiva per impostazione predefinita. Per collegare il proprio IdP configura `ENTITYBASE_AUTH_ISSUER`, `ENTITYBASE_AUTH_AUDIENCE`, `ENTITYBASE_AUTH_ADMIN_ROLE` e una sorgente JWKS (`ENTITYBASE_AUTH_JWKS_URL` oppure `ENTITYBASE_AUTH_JWKS_FILE`).
 
+Il limite globale dichiarativo per la dimensione dei file è configurabile in byte con `ENTITYBASE_FILES_MAX_SIZE` (default: 104857600).
+
 Per una prova solo locale puoi disabilitare l'autenticazione. Il nome esatto dell'opzione è `ENTITYBASE_AUTH_DISABLED`; la configurazione impone che entrambe le API ascoltino su loopback:
 
 ```bash
@@ -114,6 +116,20 @@ docker compose start entitybase
 ```
 
 Il backup ha permessi `0600`: l'utente non root del container non può leggerlo, perciò si copia nel volume una versione leggibile. Il restore conserva il database precedente in `/data/entitybase.db.bak`.
+
+## File
+
+Un'entità può dichiarare campi file nella proprietà `files`. Ogni campo supporta `multiple` (più file, predefinito `false`), `maxSize` (limite in byte, per esempio `"5MB"`) e `types` (lista di MIME type consentiti, anche wildcard come `image/*`). Il limite globale è configurabile con `ENTITYBASE_FILES_MAX_SIZE`.
+
+I file si elencano con `GET /api/v1/entities/{entità}/{id}/files`, si caricano con `POST /api/v1/entities/{entità}/{id}/files/{campo}` come multipart con una parte `file`, e si scaricano o rimuovono con `GET` o `DELETE /api/v1/entities/{entità}/{id}/files/{campo}/{fileId}`. Per esempio:
+
+```bash
+curl -X POST "http://127.0.0.1:8080/api/v1/entities/notes/$RECORD_ID/files/attachments" \
+  -H "Authorization: Bearer $ENTITYBASE_TOKEN" \
+  -F "file=@allegato.pdf"
+```
+
+La regola `read` consente di scaricare e vedere i metadati; `update` consente di caricare e rimuovere file. Il tipo MIME viene rilevato dal contenuto, quindi i formati Office possono risultare `application/zip`. Un file rimosso o sostituito viene cancellato subito. I file di un record nel cestino restano e tornano con il ripristino. Quelli dei record eliminati definitivamente, o rimasti da un upload interrotto, li cancella la pulizia oraria quando hanno più di 24 ore. `entitybase backup` copia solo il database: dopo aver copiato il database, copia separatamente anche la cartella `<data_dir>/files`.
 
 ## Server MCP
 
