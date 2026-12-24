@@ -28,6 +28,39 @@ func factory(t *testing.T) *DB {
 func TestConformance(t *testing.T) {
 	storetest.Run(t, func(t *testing.T) store.Store { return factory(t) })
 }
+
+func TestWebhookOutboxPersistence(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "outbox.sqlite")
+	db, err := Open(ctx, path, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := store.EntitySchema{Name: "persistent_hooks"}
+	definition := []byte(`{"name":"persistent_hooks","schema":{"type":"object","properties":{"value":{"type":"string"}}},"webhooks":[{"name":"hook","events":["create"],"url":"https://example.test/hook","secretEnv":"HOOK_SECRET"}]}`)
+	err = db.WithTx(ctx, func(tx store.Tx) error {
+		if _, err := tx.PublishEntity(ctx, schema, definition, "v1", "test"); err != nil {
+			return err
+		}
+		return tx.InsertRecord(ctx, schema.Name, store.Record{ID: "record", Data: []byte(`{}`), SchemaVersion: 1})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(ctx, path, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	got, err := db.ListDeliveries(ctx, "pending", 10)
+	if err != nil || len(got) != 1 || got[0].Event != "create" || got[0].RecordID != "record" {
+		t.Fatalf("persisted delivery: %#v, %v", got, err)
+	}
+}
+
 func TestPanicRollback(t *testing.T) {
 	d := factory(t)
 	defer func() {
@@ -402,6 +435,7 @@ func TestFingerprintMigrationAndReopen(t *testing.T) {
 		DROP TABLE purged_tombstone_watermarks;
 		DROP TABLE create_fingerprints;
 		DROP INDEX idx_tombstones_entity_record;
+		DROP TABLE outbox;
 		DELETE FROM schema_migrations WHERE version>=3`)
 	must(err)
 	must(d.Close())

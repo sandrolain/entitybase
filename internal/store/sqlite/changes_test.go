@@ -124,6 +124,7 @@ func TestSyncStateMigration(t *testing.T) {
 		DROP INDEX idx_tombstones_deleted_at;
 		DROP TABLE sync_state;
 		DROP TABLE purged_tombstone_watermarks;
+		DROP TABLE outbox;
 		DELETE FROM schema_migrations WHERE version>=4`)
 	must(err)
 	must(db.Close())

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sandrolain/entitybase/internal/registry"
 	"github.com/sandrolain/entitybase/internal/store"
 )
 
@@ -138,6 +139,13 @@ func (t *transaction) PublishEntity(ctx context.Context, s store.EntitySchema, d
 	tbl, _ := table(s.Name)
 	now := stamp(time.Now())
 	v, err := t.GetEntity(ctx, s.Name)
+	var oldWebhooks []registry.Webhook
+	if err == nil {
+		oldWebhooks, err = activeWebhooks(v.Definition)
+		if err != nil {
+			return 0, err
+		}
+	}
 	version := v.Version + 1
 	if errors.Is(err, store.ErrNotFound) {
 		if _, err = t.conn.ExecContext(ctx, "INSERT INTO entities(name,status,created_at,updated_at) VALUES(?,?,?,?)", s.Name, "active", now, now); err != nil {
@@ -156,7 +164,17 @@ func (t *transaction) PublishEntity(ctx context.Context, s store.EntitySchema, d
 		return 0, mapError(err)
 	}
 	_, err = t.conn.ExecContext(ctx, "UPDATE entities SET active_version=?,updated_at=? WHERE name=?", version, now, s.Name)
-	return version, mapError(err)
+	if err = mapError(err); err != nil {
+		return 0, err
+	}
+	newWebhooks, err := activeWebhooks(definition)
+	if err != nil {
+		return 0, err
+	}
+	if err = t.reconcileSchedules(ctx, s.Name, oldWebhooks, newWebhooks); err != nil {
+		return 0, err
+	}
+	return version, nil
 }
 func indexName(entity, field string) string { return indexNameFor(entity, []string{field}) }
 func indexNameFor(entity string, fields []string) string {

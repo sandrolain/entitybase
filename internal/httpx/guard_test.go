@@ -94,6 +94,7 @@ func TestBodylessAdminMutationRejectsBrowserRequests(t *testing.T) {
 		{"POST", "/_admin/v1/entities/orders/enable"},
 		{"DELETE", "/_admin/v1/entities/orders"},
 		{"POST", "/_admin/v1/jwks/reload"},
+		{"POST", "/_admin/v1/deliveries/123/retry"},
 	}
 	for _, route := range routes {
 		mux.HandleFunc(route.method+" "+route.path, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })

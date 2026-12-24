@@ -368,15 +368,24 @@ Aperti dopo la revisione: quota complessiva per tenant e limite ai trasferimenti
 
 Dipende da: fasi 4 e 6.
 
-- [ ] Tabella `outbox` scritta nella stessa transazione della modifica, cascate comprese
-- [ ] Worker con ritentativi a backoff, stato finale di fallimento e ripresa dopo riavvio
-- [ ] Firma HMAC, ID evento per la deduplica, segreto letto dall'ambiente
-- [ ] API admin per elencare e ripetere le consegne fallite
-- [ ] Webhook pianificati: nella definizione, campo data indicizzato, filtro facoltativo, nome evento e destinazione (es. `remind` quando `remind_at` è passato)
-- [ ] Scheduler che scrive in `outbox` gli eventi scaduti, una sola volta per record e valore del campo; la modifica della data ripianifica, la cancellazione annulla
-- [ ] Recupero al riavvio degli eventi scaduti mentre il processo era fermo
+- [x] Tabella `outbox` scritta nella stessa transazione della modifica, cascate comprese
+- [x] Worker con ritentativi a backoff, stato finale di fallimento e ripresa dopo riavvio
+- [x] Firma HMAC, ID evento per la deduplica, segreto letto dall'ambiente
+- [x] API admin per elencare e ripetere le consegne fallite
+- [x] Webhook pianificati: nella definizione, campo data indicizzato, filtro facoltativo, nome evento e destinazione (es. `remind` quando `remind_at` è passato)
+- [x] Scheduler che scrive in `outbox` gli eventi scaduti, una sola volta per record e valore del campo; la modifica della data ripianifica, la cancellazione annulla
+- [x] Recupero al riavvio degli eventi scaduti mentre il processo era fermo
 
 **Fatto quando:** uccidendo il processo tra commit e invio, l'evento viene consegnato al riavvio; un promemoria scaduto a processo fermo viene emesso una sola volta alla ripartenza.
+
+Scelte fatte durante l’implementazione: il payload contiene i dati del record; un ripristino vale come `create`; un webhook pianificato appena aggiunto non emette date già passate; dopo 10 tentativi la consegna è fallita e si conserva 7 giorni.
+
+Aperti dopo la revisione:
+
+- Un admin di tenant può pubblicare un webhook che riceve i dati di tutti i tenant, perché le definizioni sono globali.
+- Le URL di loopback e di rete privata sono ammesse.
+- La coda non ha un tetto (fase 8).
+- L’elenco delle consegne non ha un cursore oltre le 200 righe.
 
 ### Fase 8: esercizio e rilascio
 

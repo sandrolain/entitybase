@@ -3,6 +3,7 @@ package catalog_test
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -55,6 +56,56 @@ func TestSnapshotAfterCommit(t *testing.T) {
 	}
 	if entry, ok := c.Get("items"); !ok || entry.Version.Version != 1 {
 		t.Fatal(entry, ok)
+	}
+}
+
+func TestWebhookSecretCheckedOnlyOnPublication(t *testing.T) {
+	ctx := context.Background()
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "db.sqlite"), sqlite.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	definition := []byte(`{"name":"hooked","schema":{"type":"object","properties":{}},"webhooks":[{"name":"push","events":["create"],"url":"https://example.test/hook","secretEnv":"TEST_HOOK_SECRET"}]}`)
+	e, err := registry.Parse(definition)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Setenv("TEST_HOOK_SECRET", "present"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Unsetenv("TEST_HOOK_SECRET") })
+	c, err := catalog.New(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Publish(ctx, []string{e.Name}, func(tx store.Tx) error {
+		_, err := tx.PublishEntity(ctx, catalog.Schema(e), definition, e.Hash(), "")
+		return err
+	}, e); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Unsetenv("TEST_HOOK_SECRET")
+	if _, err := catalog.New(ctx, db); err != nil {
+		t.Fatalf("catalog startup should not require webhook secrets: %v", err)
+	}
+	err = c.Publish(ctx, []string{e.Name}, func(tx store.Tx) error {
+		return tx.SetEntityStatus(ctx, e.Name, "disabled")
+	})
+	if err != nil {
+		t.Fatalf("status-only publish should not require webhook secret: %v", err)
+	}
+	updated := []byte(`{"name":"hooked","schema":{"type":"object","properties":{"value":{"type":"string"}}},"webhooks":[{"name":"push","events":["create"],"url":"https://example.test/hook","secretEnv":"TEST_HOOK_SECRET"}]}`)
+	updatedEntity, err := registry.Parse(updated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = c.Publish(ctx, []string{e.Name}, func(tx store.Tx) error {
+		_, err := tx.PublishEntity(ctx, catalog.Schema(updatedEntity), updated, updatedEntity.Hash(), "")
+		return err
+	}, updatedEntity)
+	if !errors.Is(err, catalog.ErrWebhookSecret) {
+		t.Fatalf("definition publish error=%v", err)
 	}
 }
 

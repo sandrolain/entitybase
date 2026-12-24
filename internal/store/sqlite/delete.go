@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sandrolain/entitybase/internal/registry"
 	"github.com/sandrolain/entitybase/internal/store"
 )
 
@@ -23,10 +24,11 @@ type incomingRelation struct {
 
 type deleteRelations struct {
 	cascade, restrict map[string][]incomingRelation
+	webhooks          map[string][]registry.Webhook
 }
 
 func (t *transaction) loadDeleteRelations(ctx context.Context) (deleteRelations, error) {
-	out := deleteRelations{make(map[string][]incomingRelation), make(map[string][]incomingRelation)}
+	out := deleteRelations{cascade: make(map[string][]incomingRelation), restrict: make(map[string][]incomingRelation), webhooks: make(map[string][]registry.Webhook)}
 	versions, err := t.ListEntities(ctx)
 	if err != nil {
 		return out, err
@@ -34,10 +36,12 @@ func (t *transaction) loadDeleteRelations(ctx context.Context) (deleteRelations,
 	for _, version := range versions {
 		var def struct {
 			Relations map[string]store.Relation `json:"relations"`
+			Webhooks  []registry.Webhook        `json:"webhooks"`
 		}
 		if err := json.Unmarshal(version.Definition, &def); err != nil {
 			return out, err
 		}
+		out.webhooks[version.Name] = def.Webhooks
 		for _, field := range slices.Sorted(maps.Keys(def.Relations)) {
 			rel := def.Relations[field]
 			if !validName.MatchString(field) {
@@ -190,15 +194,23 @@ func (t *transaction) DeleteRecord(ctx context.Context, schema store.EntitySchem
 		if err != nil {
 			return err
 		}
-		if err := t.deleteRecord(ctx, key, seq, group, key == root, stamp(now), expiry); err != nil {
+		if err := t.deleteRecord(ctx, key, seq, group, key == root, stamp(now), expiry, relations.webhooks[key.entity]); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (t *transaction) deleteRecord(ctx context.Context, key deleteKey, seq int64, group string, isRoot bool, deletedAt string, expiry any) error {
+func (t *transaction) deleteRecord(ctx context.Context, key deleteKey, seq int64, group string, isRoot bool, deletedAt string, expiry any, hooks []registry.Webhook) error {
 	tbl, _ := table(key.entity)
+	var deleted store.Record
+	if hasWebhookEvent(hooks, "delete") {
+		var err error
+		deleted, err = getRecord(ctx, t.conn, key.entity, key.id)
+		if err != nil {
+			return err
+		}
+	}
 	var rootGroup any
 	if isRoot && expiry != nil {
 		rootGroup = group
@@ -222,5 +234,14 @@ func (t *transaction) deleteRecord(ctx context.Context, key deleteKey, seq int64
 	if expiry == nil {
 		_, err = t.conn.ExecContext(ctx, "DELETE FROM record_files WHERE entity=? AND record_id=?", key.entity, key.id)
 	}
-	return mapError(err)
+	if err = mapError(err); err != nil {
+		return err
+	}
+	if _, err = t.conn.ExecContext(ctx, "DELETE FROM schedules WHERE entity=? AND record_id=? AND state!='fired'", key.entity, key.id); err != nil {
+		return mapError(err)
+	}
+	if hasWebhookEvent(hooks, "delete") {
+		return t.enqueueWebhooks(ctx, key.entity, "delete", deleted, hooks)
+	}
+	return nil
 }

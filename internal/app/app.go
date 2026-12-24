@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/sandrolain/entitybase/internal/httpx"
 	"github.com/sandrolain/entitybase/internal/store/sqlite"
 	"github.com/sandrolain/entitybase/internal/telemetry"
+	"github.com/sandrolain/entitybase/internal/webhook"
 )
 
 // Run serves until ctx is canceled or a listener fails.
@@ -108,6 +110,7 @@ func run(ctx context.Context, c config.Config, version string, ready func(data, 
 	if err != nil {
 		return errors.Join(fmt.Errorf("admin listener: %w", err), dataListener.Close())
 	}
+	defer startWebhookWorker(ctx, s, cat)()
 
 	if c.Auth.Disabled && (!dataListener.Addr().(*net.TCPAddr).IP.IsLoopback() || !adminListener.Addr().(*net.TCPAddr).IP.IsLoopback()) {
 		return errors.Join(fmt.Errorf("auth.disabled requires loopback listeners"), dataListener.Close(), adminListener.Close())
@@ -175,6 +178,62 @@ func run(ctx context.Context, c config.Config, version string, ready func(data, 
 		err = errors.Join(err, <-failures)
 	}
 	return err
+}
+
+func startWebhookWorker(ctx context.Context, db *sqlite.DB, cat *catalog.Catalog) func() {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		webhook.New(db, cat, slog.Default()).Run(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		fire := func() {
+			for {
+				n, err := db.FireSchedules(ctx, time.Now(), 100)
+				if err != nil {
+					if ctx.Err() == nil {
+						slog.ErrorContext(ctx, "fire scheduled webhooks", "error", err)
+					}
+					return
+				}
+				if n < 100 {
+					return
+				}
+			}
+		}
+		fire()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				fire()
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if err := db.PurgeDeliveries(ctx, time.Now().UTC().Add(-7*24*time.Hour)); err != nil && ctx.Err() == nil {
+					slog.ErrorContext(ctx, "purge webhook deliveries", "error", err)
+				}
+			}
+		}
+	}()
+	go func() { wg.Wait(); close(done) }()
+	return func() { cancel(); <-done }
 }
 
 func startTombstoneCleanup(ctx context.Context, db *sqlite.DB, retention time.Duration) func() {

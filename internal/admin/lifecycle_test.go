@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -21,6 +22,18 @@ import (
 	"github.com/sandrolain/entitybase/internal/store"
 	"github.com/sandrolain/entitybase/internal/store/sqlite"
 )
+
+func TestPublishRejectsMissingWebhookSecret(t *testing.T) {
+	const secretName = "ENTITYBASE_WEBHOOK_TEST_MISSING_SECRET"
+	_ = os.Unsetenv(secretName)
+	h, _ := handlers(t)
+	body := `{"name":"hooked","schema":{"type":"object","properties":{}},"webhooks":[{"name":"push","events":["create"],"url":"https://example.test/hook","secretEnv":"` + secretName + `"}]}`
+	w := request(h, "POST", "/_admin/v1/entities", body, "application/json", "")
+	expect(t, w, 422)
+	if !strings.Contains(w.Body.String(), secretName) || !strings.Contains(w.Body.String(), "missing or empty") {
+		t.Fatalf("unclear webhook secret error: %s", w.Body.String())
+	}
+}
 
 const initial = `{"name":"orders","schema":{"type":"object","required":["status"],"properties":{"status":{"type":"string"},"number":{"type":"integer"},"owner":{"type":"string","readOnly":true}}},"defaults":{"owner":"server"},"indexes":["status","number"]}`
 const changed = `{"name":"orders","schema":{"type":"object","required":["status"],"properties":{"status":{"enum":["paid"]},"number":{"type":"integer"},"owner":{"type":"string","readOnly":true}}},"defaults":{"owner":"server"},"indexes":["status","number"]}`

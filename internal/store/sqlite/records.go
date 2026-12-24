@@ -76,7 +76,21 @@ func (t *transaction) InsertRecord(ctx context.Context, entity string, r store.R
 		seq = 1
 	}
 	_, err = t.conn.ExecContext(ctx, "INSERT INTO "+tbl+" ("+recordColumns+") VALUES(?,?,?,?,?,?,?,NULLIF(?, ''),?)", r.ID, r.Revision, r.SchemaVersion, string(r.Data), stamp(r.CreatedAt), stamp(r.UpdatedAt), r.InvalidSince, r.TenantID, seq)
-	return t.writeError(ctx, entity, err)
+	if err = t.writeError(ctx, entity, err); err != nil {
+		return err
+	}
+	version, err := t.GetEntity(ctx, entity)
+	if err != nil {
+		return err
+	}
+	webhooks, err := activeWebhooks(version.Definition)
+	if err != nil {
+		return err
+	}
+	if err := t.updateSchedules(ctx, entity, r, webhooks); err != nil {
+		return err
+	}
+	return t.enqueueWebhooks(ctx, entity, "create", r, webhooks)
 }
 func affected(result sql.Result, err error) error {
 	if err != nil {
@@ -111,7 +125,22 @@ func (t *transaction) UpdateRecord(ctx context.Context, entity string, r store.R
 	if err != nil {
 		return t.writeError(ctx, entity, err)
 	}
-	return affected(result, nil)
+	if err := affected(result, nil); err != nil {
+		return err
+	}
+	version, err := t.GetEntity(ctx, entity)
+	if err != nil {
+		return err
+	}
+	webhooks, err := activeWebhooks(version.Definition)
+	if err != nil {
+		return err
+	}
+	r.Revision = expectedRevision + 1
+	if err := t.updateSchedules(ctx, entity, r, webhooks); err != nil {
+		return err
+	}
+	return t.enqueueWebhooks(ctx, entity, "update", r, webhooks)
 }
 
 func (t *transaction) writeError(ctx context.Context, entity string, err error) error {

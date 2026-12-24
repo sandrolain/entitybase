@@ -17,7 +17,7 @@ import (
 	"github.com/sandrolain/entitybase/internal/store"
 )
 
-func register(m *http.ServeMux, c *catalog.Catalog, verifier *auth.Verifier, sink audit.Sink, reload func(context.Context) error) {
+func register(m *http.ServeMux, st store.Store, c *catalog.Catalog, verifier *auth.Verifier, sink audit.Sink, reload func(context.Context) error) {
 	cfg := huma.DefaultConfig("Entitybase", "1.0")
 	cfg.OpenAPIPath = ""
 	cfg.DocsPath = ""
@@ -106,6 +106,9 @@ func register(m *http.ServeMux, c *catalog.Catalog, verifier *auth.Verifier, sin
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
+	deliveries := deliveryService{store: st, sink: sink}
+	m.HandleFunc("GET /_admin/v1/deliveries", deliveries.list)
+	m.HandleFunc("POST /_admin/v1/deliveries/{id}/retry", deliveries.retry)
 	m.HandleFunc("GET /openapi.json", func(w http.ResponseWriter, r *http.Request) {
 		raw, err := json.Marshal(h.OpenAPI())
 		if err != nil {
@@ -119,6 +122,8 @@ func register(m *http.ServeMux, c *catalog.Catalog, verifier *auth.Verifier, sin
 		}
 		paths := doc["paths"].(map[string]any)
 		paths["/_admin/v1/jwks/reload"] = map[string]any{"post": map[string]any{"operationId": "reloadJWKS", "security": []any{map[string]any{"BearerAuth": []any{}}}, "responses": map[string]any{"204": map[string]any{"description": "Success"}, "401": map[string]any{"description": "Unauthorized"}, "403": map[string]any{"description": "Forbidden"}, "429": map[string]any{"description": "Too many requests"}, "503": map[string]any{"description": "JWKS reload failed"}}}}
+		paths["/_admin/v1/deliveries"] = map[string]any{"get": map[string]any{"operationId": "listDeliveries", "security": []any{map[string]any{"BearerAuth": []any{}}}, "parameters": []any{map[string]any{"name": "status", "in": "query", "schema": map[string]any{"type": "string", "enum": []string{"failed", "pending"}}}, map[string]any{"name": "limit", "in": "query", "schema": map[string]any{"type": "integer", "maximum": 200}}}, "responses": map[string]any{"200": map[string]any{"description": "Webhook deliveries"}, "400": map[string]any{"description": "Invalid query"}}}}
+		paths["/_admin/v1/deliveries/{id}/retry"] = map[string]any{"post": map[string]any{"operationId": "retryDelivery", "security": []any{map[string]any{"BearerAuth": []any{}}}, "parameters": []any{map[string]any{"name": "id", "in": "path", "required": true, "schema": map[string]any{"type": "string"}}}, "responses": map[string]any{"204": map[string]any{"description": "Success"}, "404": map[string]any{"description": "Delivery not found"}}}}
 		components, ok := doc["components"].(map[string]any)
 		if !ok {
 			components = map[string]any{}

@@ -39,6 +39,18 @@ type AuditEntry struct {
 	Details    string
 }
 
+// Delivery is a webhook event waiting for delivery or a failed attempt.
+type Delivery struct {
+	ID, Entity, Webhook, Event, RecordID, TenantID string
+	Revision                                       int
+	Data                                           []byte
+	OccurredAt                                     time.Time
+	Attempts                                       int
+	NextAttempt                                    time.Time
+	Status                                         string
+	LastError                                      string
+}
+
 // Field describes a document property available to queries.
 type Field struct{ Name, Kind string }
 type EntitySchema struct {
@@ -157,6 +169,15 @@ type SyncState struct {
 }
 
 type Store interface {
+	FireSchedules(context.Context, time.Time, int) (int, error)
+	DueDeliveries(context.Context, time.Time, int) ([]Delivery, error)
+	CompleteDelivery(context.Context, string) error
+	FailDelivery(context.Context, string, string, time.Time, bool) error
+	ListDeliveries(context.Context, string, int) ([]Delivery, error)
+	ListDeliveriesForTenant(context.Context, string, int, *string) ([]Delivery, error)
+	RetryDelivery(context.Context, string) error
+	RetryDeliveryForTenant(context.Context, string, *string) error
+	PurgeDeliveries(context.Context, time.Time) error
 	ListFiles(context.Context, string, string) ([]File, error)
 	GetFile(context.Context, string, string, string) (File, error)
 	ExistingFiles(context.Context, []string) (map[string]bool, error)

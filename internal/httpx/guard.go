@@ -71,6 +71,12 @@ func bodylessAdminMutation(r *http.Request) bool {
 	if r.Method == http.MethodPost && r.URL.Path == "/_admin/v1/jwks/reload" {
 		return true
 	}
+	if r.Method == http.MethodPost {
+		if id, ok := strings.CutPrefix(r.URL.Path, "/_admin/v1/deliveries/"); ok {
+			id, ok = strings.CutSuffix(id, "/retry")
+			return ok && id != "" && !strings.Contains(id, "/")
+		}
+	}
 	name, ok := strings.CutPrefix(r.URL.Path, "/_admin/v1/entities/")
 	if !ok {
 		return false

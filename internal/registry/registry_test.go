@@ -59,7 +59,7 @@ func TestParseCases(t *testing.T) {
 		{"overflow file size", `{"name":"items","files":{"attachment":{"maxSize":"8589934592GB"}},"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
 		{"invalid MIME type", `{"name":"items","files":{"attachment":{"types":["Image/*"]}},"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
 		{"too many MIME types", `{"name":"items","files":{"attachment":{"types":[` + strings.TrimSuffix(strings.Repeat(`"image/png",`, 20), ",") + `,"image/jpeg"]}},"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
-		{"webhooks unsupported", `{"name":"items","webhooks":[],"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
+		{"webhooks empty array", `{"name":"items","webhooks":[],"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, false},
 		{"trailing", `{"name":"items","schema":{"type":"object","properties":{"title":{"type":"string"}}}} {}`, true},
 		{"reserved field", `{"name":"items","schema":{"type":"object","properties":{"id":{"type":"string"}}}}`, true},
 		{"duplicate index", `{"name":"items","indexes":["title","title"],"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`, true},
@@ -85,6 +85,64 @@ func TestParseCases(t *testing.T) {
 				t.Fatalf("err=%v wantErr=%v", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestWebhooks(t *testing.T) {
+	base := `"name":"items","indexes":["remind_at"],"schema":{"type":"object","properties":{"remind_at":{"type":"string","format":"date-time"},"sent":{"type":"boolean"},"title":{"type":"string"}}}`
+	cases := []struct {
+		name, webhook string
+		wantErr       bool
+	}{
+		{"event webhook", `{"name":"audit","events":["create","update","delete"],"url":"https://hooks.example/a","secretEnv":"ORDERS_HOOK_SECRET"}`, false},
+		{"schedule webhook", `{"name":"remind","schedule":{"field":"remind_at","filter":"sent = false"},"url":"https://hooks.example/a","secretEnv":"ORDERS_HOOK_SECRET"}`, false},
+		{"missing name", `{"events":["create"],"url":"https://hooks.example","secretEnv":"HOOK"}`, true},
+		{"invalid name", `{"name":"Bad","events":["create"],"url":"https://hooks.example","secretEnv":"HOOK"}`, true},
+		{"duplicate names", `{"name":"audit","events":["create"],"url":"https://hooks.example","secretEnv":"HOOK"},{"name":"audit","events":["delete"],"url":"https://hooks.example","secretEnv":"HOOK"}`, true},
+		{"both forms", `{"name":"audit","events":["create"],"schedule":{"field":"remind_at"},"url":"https://hooks.example","secretEnv":"HOOK"}`, true},
+		{"neither form", `{"name":"audit","url":"https://hooks.example","secretEnv":"HOOK"}`, true},
+		{"empty events", `{"name":"audit","events":[],"url":"https://hooks.example","secretEnv":"HOOK"}`, true},
+		{"duplicate event", `{"name":"audit","events":["create","create"],"url":"https://hooks.example","secretEnv":"HOOK"}`, true},
+		{"unsupported event", `{"name":"audit","events":["restore"],"url":"https://hooks.example","secretEnv":"HOOK"}`, true},
+		{"reserved scheduled name", `{"name":"create","schedule":{"field":"remind_at"},"url":"https://hooks.example","secretEnv":"HOOK"}`, true},
+		{"relative URL", `{"name":"audit","events":["create"],"url":"/hook","secretEnv":"HOOK"}`, true},
+		{"URL userinfo", `{"name":"audit","events":["create"],"url":"https://user@hooks.example","secretEnv":"HOOK"}`, true},
+		{"URL fragment", `{"name":"audit","events":["create"],"url":"https://hooks.example/#","secretEnv":"HOOK"}`, true},
+		{"URL scheme", `{"name":"audit","events":["create"],"url":"ftp://hooks.example","secretEnv":"HOOK"}`, true},
+		{"secret reserved", `{"name":"audit","events":["create"],"url":"https://hooks.example","secretEnv":"ENTITYBASE_SECRET"}`, true},
+		{"secret webhook reserved prefix", `{"name":"audit","events":["create"],"url":"https://hooks.example","secretEnv":"ENTITYBASE_WEBHOOK_SECRET"}`, false},
+		{"unknown webhook key", `{"name":"audit","events":["create"],"url":"https://hooks.example","secretEnv":"HOOK","extra":true}`, true},
+		{"null webhook value", `{"name":"audit","events":null,"url":"https://hooks.example","secretEnv":"HOOK"}`, true},
+		{"unknown schedule key", `{"name":"remind","schedule":{"field":"remind_at","other":1},"url":"https://hooks.example","secretEnv":"HOOK"}`, true},
+		{"filter auth rejected", `{"name":"remind","schedule":{"field":"remind_at","filter":"sent = $auth.sub"},"url":"https://hooks.example","secretEnv":"HOOK"}`, true},
+		{"filter old rejected", `{"name":"remind","schedule":{"field":"remind_at","filter":"sent = $old.sent"},"url":"https://hooks.example","secretEnv":"HOOK"}`, true},
+		{"filter relation rejected", `{"name":"remind","schedule":{"field":"remind_at","filter":"sent = owner.name"},"url":"https://hooks.example","secretEnv":"HOOK"}`, true},
+		{"filter unknown field rejected", `{"name":"remind","schedule":{"field":"remind_at","filter":"missing = true"},"url":"https://hooks.example","secretEnv":"HOOK"}`, true},
+		{"empty filter rejected", `{"name":"remind","schedule":{"field":"remind_at","filter":""},"url":"https://hooks.example","secretEnv":"HOOK"}`, true},
+		{"not date-time", `{"name":"remind","schedule":{"field":"title"},"url":"https://hooks.example","secretEnv":"HOOK"}`, true},
+		{"not indexed", `{"name":"remind","schedule":{"field":"sent"},"url":"https://hooks.example","secretEnv":"HOOK"}`, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			input := `{"name":"items","schema":{"type":"object","properties":{"title":{"type":"string"}}},"webhooks":[` + tc.webhook + `]}`
+			if tc.name == "duplicate names" {
+				input = `{"name":"items","schema":{"type":"object","properties":{"title":{"type":"string"}}},"webhooks":[` + tc.webhook + `]}`
+			}
+			if strings.Contains(tc.webhook, "remind_at") || tc.name == "not indexed" || tc.name == "not date-time" {
+				input = "{" + base + `,"webhooks":[` + tc.webhook + `]}`
+			}
+			_, err := Parse([]byte(input))
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err=%v wantErr=%t", err, tc.wantErr)
+			}
+		})
+	}
+	e, err := Parse([]byte("{" + base + `,"webhooks":[{"name":"remind","schedule":{"field":"remind_at","filter":"sent = false"},"url":"https://hooks.example/a","secretEnv":"HOOK"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Webhooks[0].FilterAST == nil || e.Webhooks[0].FilterAST.Left.Name != "sent" {
+		t.Fatalf("filter AST not compiled: %#v", e.Webhooks[0].FilterAST)
 	}
 }
 

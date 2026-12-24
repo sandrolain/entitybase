@@ -131,6 +131,27 @@ curl -X POST "http://127.0.0.1:8080/api/v1/entities/notes/$RECORD_ID/files/attac
 
 La regola `read` consente di scaricare e vedere i metadati; `update` consente di caricare e rimuovere file. Il tipo MIME viene rilevato dal contenuto, quindi i formati Office possono risultare `application/zip`. Un file rimosso o sostituito viene cancellato subito. I file di un record nel cestino restano e tornano con il ripristino. Quelli dei record eliminati definitivamente, o rimasti da un upload interrotto, li cancella la pulizia oraria quando hanno più di 24 ore. `entitybase backup` copia solo il database: dopo aver copiato il database, copia separatamente anche la cartella `<data_dir>/files`.
 
+## Webhook
+
+Le entità possono definire webhook a eventi (`events`: `create`, `update` o `delete`) oppure pianificati (`schedule.field`, un campo `date-time` indicizzato, con filtro facoltativo). Ogni webhook ha un `name`, un URL `url` e `secretEnv`, il nome della variabile d'ambiente che contiene il segreto. In pubblicazione la variabile deve essere presente e non vuota.
+
+Esempio pianificato per `reminders` (aggiungilo alla definizione dell'entità e configura `REMINDERS_HOOK_SECRET` nell'ambiente del server):
+
+```json
+"webhooks": [{
+  "name": "remind",
+  "schedule": { "field": "remind_at" },
+  "url": "https://example.test/hooks/reminders",
+  "secretEnv": "REMINDERS_HOOK_SECRET"
+}]
+```
+
+Il server invia `POST` con `Content-Type: application/json`. Il payload contiene `id`, `event`, `entity`, `record_id`, `tenant`, `revision`, `occurred_at` e `record`. Gli header `X-Entitybase-Event-Id`, `X-Entitybase-Timestamp` e `X-Entitybase-Signature` portano rispettivamente l'ID stabile della consegna, il timestamp Unix e la firma `v1=<hex>`. Per verificarla, calcola HMAC-SHA256 usando il segreto e i byte esatti del corpo preceduti dal timestamp, un punto e `.`: `timestamp + "." + corpo`; confronta i valori in tempo costante. Applica anche una finestra temporale al timestamp secondo le esigenze del ricevente.
+
+La consegna è almeno una volta: una stessa consegna può arrivare più volte, quindi deduplica usando l'ID in `X-Entitybase-Event-Id`. L'ordine non è garantito. Dopo un errore il server riprova dopo 10 secondi, raddoppia l'attesa fino a un'ora e interrompe dopo 10 tentativi; le consegne `failed` vengono conservate per 7 giorni. I redirect HTTP non vengono seguiti. Per un webhook pianificato, l'aggiunta alla definizione non emette date già passate. Il ripristino di un record produce un evento `create`; il caricamento di un file produce `update`.
+
+Le consegne sono consultabili dall'API admin con `GET /_admin/v1/deliveries?status=failed|pending&limit=...` (default `failed`, massimo 200). Una consegna fallita può essere rimessa in coda con `POST /_admin/v1/deliveries/{id}/retry` senza corpo.
+
 ## Server MCP
 
 Un agente può leggere i dati tramite il Model Context Protocol, con le stesse regole, lo stesso tenant, lo stesso audit e lo stesso rate limit delle API REST. È disattivato finché non lo si abilita:

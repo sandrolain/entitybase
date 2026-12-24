@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -169,6 +170,14 @@ func (c *Catalog) Publish(ctx context.Context, names []string, fn func(store.Tx)
 			if !ok {
 				return store.ErrNotFound
 			}
+			previousEntry, existed := previous[name]
+			if !existed || previousEntry.Version.Version != entry.Version.Version {
+				for _, hook := range entry.Entity.Webhooks {
+					if secret, ok := os.LookupEnv(hook.SecretEnv); !ok || secret == "" {
+						return fmt.Errorf("%w: %s", ErrWebhookSecret, hook.SecretEnv)
+					}
+				}
+			}
 			changed = append(changed, entry.Schema)
 		}
 		if err := tx.ValidateEntityChanges(ctx, changed); err != nil {
@@ -184,6 +193,7 @@ func (c *Catalog) Publish(ctx context.Context, names []string, fn func(store.Tx)
 
 // ErrRuleTarget identifies a publication rejected by a cross-entity rule.
 var ErrRuleTarget = errors.New("invalid related rule field")
+var ErrWebhookSecret = errors.New("webhook secret environment variable is missing or empty")
 
 func validateRuleTargets(previous, next snapshot) error {
 	resolve := func(name string) *registry.Entity {

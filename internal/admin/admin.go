@@ -27,7 +27,7 @@ func HandlerWithReload(s store.Store, maxBody int64, verifier *auth.Verifier, li
 	base := httpx.New(httpx.Routes{
 		Register: func(m *http.ServeMux) {
 			if len(catalogs) > 0 {
-				register(m, catalogs[0], verifier, sink, reload)
+				register(m, s, catalogs[0], verifier, sink, reload)
 			}
 		},
 		Health: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { ok(w) }),

@@ -258,6 +258,9 @@ func (s service) publish(w http.ResponseWriter, r *http.Request) error {
 	if errors.Is(err, catalog.ErrRuleTarget) {
 		return httpx.Fail(422, err.Error())
 	}
+	if errors.Is(err, catalog.ErrWebhookSecret) {
+		return httpx.Fail(422, err.Error())
+	}
 	if err != nil {
 		return err
 	}

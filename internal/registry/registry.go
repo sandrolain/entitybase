@@ -37,6 +37,7 @@ type Definition struct {
 	Rules     Rules                `json:"rules,omitempty"`
 	Trash     *Trash               `json:"trash,omitempty"`
 	Files     map[string]FileField `json:"files,omitempty"`
+	Webhooks  []Webhook            `json:"webhooks,omitempty"`
 	Tests     []RuleTest           `json:"tests,omitempty"`
 }
 
@@ -150,9 +151,7 @@ func Parse(data []byte) (*Entity, error) {
 	}
 	for k := range raw {
 		switch k {
-		case "webhooks":
-			return nil, fmt.Errorf("%s is not supported yet", k)
-		case "name", "schema", "defaults", "indexes", "search", "relations", "unique", "query", "rules", "tests", "trash", "files":
+		case "name", "schema", "defaults", "indexes", "search", "relations", "unique", "query", "rules", "tests", "trash", "files", "webhooks":
 		default:
 			return nil, fmt.Errorf("unknown field %q", k)
 		}
@@ -185,6 +184,9 @@ func Parse(data []byte) (*Entity, error) {
 	}
 	if _, present := raw["files"]; present && d.Files == nil {
 		return nil, fmt.Errorf("files must be an object")
+	}
+	if _, present := raw["webhooks"]; present && d.Webhooks == nil {
+		return nil, fmt.Errorf("webhooks must be an array")
 	}
 	if !validName.MatchString(d.Name) || d.Name == "schema" || d.Name == "system" || d.Name == "admin" {
 		return nil, fmt.Errorf("invalid or reserved entity name")
@@ -345,6 +347,9 @@ func Parse(data []byte) (*Entity, error) {
 		f := fields[name]
 		f.Indexed = true
 		fields[name] = f
+	}
+	if err := validateWebhooks(d.Webhooks, d.Schema, d.Indexes, fields); err != nil {
+		return nil, err
 	}
 	if err := validateSearch(d.Search, fields); err != nil {
 		return nil, err
