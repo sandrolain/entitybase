@@ -154,6 +154,14 @@ func TestTenantWebhookAdminBoundary(t *testing.T) {
 	if w := withAuth(globalAdmin, "PUT", base+"/secured_hooks", changed); w.Code != 200 {
 		t.Fatalf("global URL change: %d %s", w.Code, w.Body)
 	}
+	scheduled := `{"name":"filtered_hooks","schema":{"type":"object","properties":{"when":{"type":"string","format":"date-time"},"owner":{"type":"string"}}},"indexes":["when"],"webhooks":[{"name":"remind","schedule":{"field":"when","filter":"owner = \"alice\""},"url":"https://example.test/one","secretEnv":"` + secretName + `"}]}`
+	if w := withAuth(globalAdmin, "POST", base, scheduled); w.Code != 201 {
+		t.Fatalf("global scheduled create: %d %s", w.Code, w.Body)
+	}
+	changedFilterSchema := strings.Replace(scheduled, `"owner":{"type":"string"}`, `"owner":{"type":"number"}`, 1)
+	if w := withAuth(tenantAdmin, "PUT", base+"/filtered_hooks", changedFilterSchema); w.Code != 403 {
+		t.Fatalf("tenant schema change affecting scheduled filter: %d %s", w.Code, w.Body)
+	}
 	without := definition("")
 	if w := withAuth(tenantAdmin, "PUT", base+"/secured_hooks", without); w.Code != 403 {
 		t.Fatalf("tenant remove: %d %s", w.Code, w.Body)

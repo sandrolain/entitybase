@@ -141,6 +141,12 @@ func validateWebhooks(webhooks []Webhook, schema []byte, indexes []Index, fields
 					return fmt.Errorf("invalid webhooks[%d].schedule.filter: %w", i, err)
 				}
 				var invalid string
+				compilerFields := make(map[string]bool, len(fields))
+				for name, info := range fields {
+					if info.Kind == "string" || info.Kind == "number" || info.Kind == "integer" || info.Kind == "boolean" || info.Kind == "array" && (info.ItemsKind == "string" || info.ItemsKind == "number" || info.ItemsKind == "integer" || info.ItemsKind == "boolean") {
+						compilerFields[name] = true
+					}
+				}
 				var validateRule func(*query.Rule)
 				validateRule = func(node *query.Rule) {
 					if node == nil || invalid != "" {
@@ -159,7 +165,7 @@ func validateWebhooks(webhooks []Webhook, schema []byte, indexes []Index, fields
 						return
 					}
 					node.Walk(func(ref query.Operand) {
-						if ref.Kind != query.RuleField || fields[ref.Name].Kind == "" {
+						if ref.Kind != query.RuleField || !compilerFields[ref.Name] {
 							invalid = "filter may reference only declared record fields"
 						}
 					})

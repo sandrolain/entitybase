@@ -28,12 +28,12 @@ const (
 )
 
 type Worker struct {
-	store       store.Store
-	catalog     *catalog.Catalog
-	client      *http.Client
-	logger      *slog.Logger
-	lastPending time.Time
-	lastWarning time.Time
+	store           store.Store
+	catalog         *catalog.Catalog
+	client          *http.Client
+	logger          *slog.Logger
+	lastWarning     time.Time
+	pendingInterval time.Duration
 }
 
 func New(s store.Store, c *catalog.Catalog, logger *slog.Logger) *Worker {
@@ -42,12 +42,29 @@ func New(s store.Store, c *catalog.Catalog, logger *slog.Logger) *Worker {
 	}
 	return &Worker{
 		store: s, catalog: c, logger: logger,
-		client: &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		pendingInterval: time.Minute,
+		client:          &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 }
 
 // Run polls the outbox once per second and joins all active deliveries on exit.
 func (w *Worker) Run(ctx context.Context) {
+	observeDone := make(chan struct{})
+	go func() {
+		defer close(observeDone)
+		w.observePending(ctx)
+		ticker := time.NewTicker(w.pendingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				w.observePending(ctx)
+			}
+		}
+	}()
+	defer func() { <-observeDone }()
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
@@ -57,7 +74,6 @@ func (w *Worker) Run(ctx context.Context) {
 		if err := w.poll(ctx); err != nil && ctx.Err() == nil {
 			w.logger.ErrorContext(ctx, "webhook outbox poll failed", "error", err)
 		}
-		w.observePending(ctx)
 		select {
 		case <-ctx.Done():
 			return
@@ -68,10 +84,6 @@ func (w *Worker) Run(ctx context.Context) {
 
 func (w *Worker) observePending(ctx context.Context) {
 	now := time.Now()
-	if !w.lastPending.IsZero() && now.Sub(w.lastPending) < time.Minute {
-		return
-	}
-	w.lastPending = now
 	count, err := w.store.PendingDeliveries(ctx)
 	if err != nil {
 		w.logger.ErrorContext(ctx, "count pending webhook deliveries", "error", err)

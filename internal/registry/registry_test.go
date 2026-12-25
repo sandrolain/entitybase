@@ -146,6 +146,13 @@ func TestWebhooks(t *testing.T) {
 	}
 }
 
+func TestScheduledWebhookFilterRejectsFieldsUnavailableToSQLCompiler(t *testing.T) {
+	definition := `{"name":"items","schema":{"type":"object","properties":{"when":{"type":"string","format":"date-time"},"items":{"type":["array","null"],"items":{"type":"object","properties":{"label":{"type":"string"}}}}}},"indexes":["when"],"webhooks":[{"name":"remind","schedule":{"field":"when","filter":"items = null"},"url":"https://example.test/hook","secretEnv":"HOOK"}]}`
+	if _, err := Parse([]byte(definition)); err == nil || !strings.Contains(err.Error(), "filter may reference only declared record fields") {
+		t.Fatalf("expected unavailable compiler field rejection, got %v", err)
+	}
+}
+
 func TestUniqueNumbersStayWithinExactIntegerRange(t *testing.T) {
 	e, err := Parse([]byte(`{"name":"items","unique":[["n"]],"schema":{"type":"object","properties":{"n":{"type":"number"}}}}`))
 	if err != nil {

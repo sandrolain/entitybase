@@ -113,6 +113,64 @@ func TestUploadMinFreeChecksBeforeAndAfterWrite(t *testing.T) {
 	}
 }
 
+func TestUploadMinFreeCheckedDuringStreaming(t *testing.T) {
+	f := setup(t, true)
+	f.publish(t, strings.TrimSuffix(definition, "}")+`,"files":{"attachment":{"types":["text/plain"]}}}`, 201)
+	path := f.create(t, "owner", "draft", 201).Header().Get("Location") + "/files/attachment"
+	blobs, err := files.Open(filepath.Join(t.TempDir(), "blobs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = blobs.Close() }()
+	old := api.AvailableFileSpace
+	t.Cleanup(func() { api.AvailableFileSpace = old })
+	calls := 0
+	api.AvailableFileSpace = func(string) (int64, error) {
+		calls++
+		if calls == 1 {
+			return 64 << 20, nil
+		}
+		return 0, nil
+	}
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	p, _ := mw.CreateFormFile("file", "large.txt")
+	_, _ = p.Write(bytes.Repeat([]byte("x"), 9<<20))
+	_ = mw.Close()
+	r := httptest.NewRequest(http.MethodPost, path, &body)
+	r.Header.Set("Content-Type", mw.FormDataContentType())
+	r.Header.Set("Authorization", "Bearer "+f.tokens["owner"])
+	w := httptest.NewRecorder()
+	api.HandlerWithFilesMinFree(16<<20, f.verifier, nil, nil, blobs, 16<<20, 1, f.catalog).ServeHTTP(w, r)
+	if w.Code != http.StatusInsufficientStorage || calls < 2 {
+		t.Fatalf("status=%d calls=%d body=%s", w.Code, calls, w.Body.String())
+	}
+	entries, err := os.ReadDir(blobs.Directory())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.Name() == "tmp" {
+			children, err := os.ReadDir(filepath.Join(blobs.Directory(), entry.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(children) != 0 {
+				t.Fatalf("temporary files remain: %v", children)
+			}
+		}
+		if len(entry.Name()) == 2 && entry.IsDir() {
+			children, err := os.ReadDir(filepath.Join(blobs.Directory(), entry.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(children) != 0 {
+				t.Fatalf("blob remains: %s", entry.Name())
+			}
+		}
+	}
+}
+
 func TestUploadMinFreeZeroDisablesCheck(t *testing.T) {
 	f := setup(t, true)
 	fileDefinition := strings.TrimSuffix(definition, "}") + `,"files":{"attachment":{"types":["text/plain"]}}}`

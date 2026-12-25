@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,6 +18,7 @@ import (
 	"github.com/sandrolain/entitybase/internal/auth"
 	"github.com/sandrolain/entitybase/internal/catalog"
 	"github.com/sandrolain/entitybase/internal/httpx"
+	"github.com/sandrolain/entitybase/internal/query"
 	"github.com/sandrolain/entitybase/internal/registry"
 	"github.com/sandrolain/entitybase/internal/ruletest"
 	"github.com/sandrolain/entitybase/internal/store"
@@ -66,14 +68,16 @@ func (s service) authorizeWebhookChange(r *http.Request, old *store.EntityVersio
 		return nil
 	}
 	var activeWebhooks []registry.Webhook
+	var active *registry.Entity
 	if old != nil {
-		active, err := registry.Parse(old.Definition)
+		var err error
+		active, err = registry.Parse(old.Definition)
 		if err != nil {
 			return err
 		}
 		activeWebhooks = active.Webhooks
 	}
-	if sameWebhooks(activeWebhooks, proposed.Webhooks) {
+	if sameWebhooks(activeWebhooks, proposed.Webhooks) && sameWebhookFilterSchema(active, proposed) {
 		return nil
 	}
 	id, _ := auth.FromContext(r.Context())
@@ -84,6 +88,54 @@ func (s service) authorizeWebhookChange(r *http.Request, old *store.EntityVersio
 		s.sink.Record(audit.Entry("access_denied", actor(r), r.Method, r.URL.Path, http.StatusForbidden))
 	}
 	return httpx.Fail(http.StatusForbidden, "Global admin role required to change entity webhooks")
+}
+
+func sameWebhookFilterSchema(a, b *registry.Entity) bool {
+	if a == nil || b == nil {
+		return true
+	}
+	for _, hook := range a.Webhooks {
+		if hook.Schedule == nil || hook.FilterAST == nil {
+			continue
+		}
+		var equal = true
+		hook.FilterAST.Walk(func(ref query.Operand) {
+			if !equal || ref.Kind != query.RuleField {
+				return
+			}
+			af, aok := a.Field(ref.Name)
+			bf, bok := b.Field(ref.Name)
+			if !aok || !bok || af != bf || !sameSchemaField(a.Schema, b.Schema, ref.Name) {
+				equal = false
+			}
+		})
+		if !equal {
+			return false
+		}
+	}
+	return true
+}
+
+func sameSchemaField(a, b []byte, name string) bool {
+	fieldSchema := func(raw []byte) json.RawMessage {
+		var root map[string]any
+		if json.Unmarshal(raw, &root) != nil {
+			return nil
+		}
+		current := root
+		var property map[string]any
+		for _, part := range strings.Split(name, ".") {
+			properties, _ := current["properties"].(map[string]any)
+			property, _ = properties[part].(map[string]any)
+			if property == nil {
+				return nil
+			}
+			current = property
+		}
+		encoded, _ := json.Marshal(property)
+		return encoded
+	}
+	return string(fieldSchema(a)) == string(fieldSchema(b))
 }
 
 type result struct {
@@ -379,6 +431,9 @@ func (s service) disable(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	name := r.PathValue("name")
 	err := s.c.Publish(ctx, []string{name}, func(tx store.Tx) error {
+		if err := s.authorizeEntityStatusChange(r, tx, name); err != nil {
+			return err
+		}
 		if err := tx.SetEntityStatus(ctx, name, "disabled"); err != nil {
 			return err
 		}
@@ -394,6 +449,9 @@ func (s service) enable(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	name := r.PathValue("name")
 	err := s.c.Publish(ctx, []string{name}, func(tx store.Tx) error {
+		if err := s.authorizeEntityStatusChange(r, tx, name); err != nil {
+			return err
+		}
 		if err := tx.SetEntityStatus(ctx, name, "active"); err != nil {
 			return err
 		}
@@ -404,6 +462,28 @@ func (s service) enable(w http.ResponseWriter, r *http.Request) error {
 		w.WriteHeader(204)
 	}
 	return err
+}
+
+func (s service) authorizeEntityStatusChange(r *http.Request, tx store.Tx, name string) error {
+	if !auth.TenantRequired(r.Context()) || auth.Disabled(r.Context()) {
+		return nil
+	}
+	version, err := tx.GetEntity(r.Context(), name)
+	if err != nil {
+		return err
+	}
+	entity, err := registry.Parse(version.Definition)
+	if err != nil {
+		return err
+	}
+	if len(entity.Webhooks) == 0 {
+		return nil
+	}
+	// Reuse the webhook change policy while keeping the check in the status
+	// transaction. Treat the configured hooks as a protected change.
+	proposed := *entity
+	proposed.Webhooks = nil
+	return s.authorizeWebhookChange(r, &version, &proposed)
 }
 func actor(r *http.Request) string {
 	if id, ok := auth.FromContext(r.Context()); ok {

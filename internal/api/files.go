@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -20,7 +21,8 @@ import (
 )
 
 const (
-	maxFilesPerField = 100
+	maxFilesPerField    = 100
+	fileSpaceCheckBytes = 8 << 20
 	// transferIdle bounds a stalled upload or download, not its whole duration.
 	transferIdle = 30 * time.Second
 )
@@ -120,7 +122,8 @@ func (s service) uploadFile(w http.ResponseWriter, r *http.Request, e catalog.En
 		return httpx.Fail(400, "Expected one file part named file")
 	}
 	body := &recordedReader{r: httpx.ExtendingReader(w, part, transferIdle)}
-	blob, err := s.blobs.Save(r.Context(), body, maxSize, definition.Types)
+	stream := &fileSpaceReader{r: body, check: s.checkFileSpace}
+	blob, err := s.blobs.Save(r.Context(), stream, maxSize, definition.Types)
 	closeErr := part.Close()
 	if err != nil {
 		return mapBlobError(err, body.err)
@@ -131,6 +134,9 @@ func (s service) uploadFile(w http.ResponseWriter, r *http.Request, e catalog.En
 	}
 	if closeErr != nil {
 		_ = s.blobs.Remove(blob.ID)
+		if errors.Is(closeErr, syscall.ENOSPC) {
+			return httpx.Fail(http.StatusInsufficientStorage, "Insufficient Storage")
+		}
 		return httpx.Fail(400, "Invalid multipart body")
 	}
 	if extra, err := mr.NextPart(); err != io.EOF {
@@ -252,6 +258,9 @@ func (s service) checkFileSpace() error {
 	}
 	free, err := AvailableFileSpace(s.blobs.Directory())
 	if err != nil {
+		if errors.Is(err, syscall.ENOSPC) {
+			return httpx.Fail(http.StatusInsufficientStorage, "Insufficient Storage")
+		}
 		return err
 	}
 	if free < s.minFree {
@@ -286,6 +295,8 @@ func (r *recordedReader) Read(p []byte) (int, error) {
 // mapBlobError leaves a failure of the store as it is, so that it answers 500.
 func mapBlobError(err, bodyErr error) error {
 	switch {
+	case errors.Is(err, syscall.ENOSPC):
+		return httpx.Fail(http.StatusInsufficientStorage, "Insufficient Storage")
 	case errors.Is(err, files.ErrTooLarge):
 		return httpx.Fail(413, "Request Entity Too Large")
 	case errors.Is(err, files.ErrType):
@@ -295,6 +306,24 @@ func mapBlobError(err, bodyErr error) error {
 	default:
 		return err
 	}
+}
+
+type fileSpaceReader struct {
+	r     io.Reader
+	check func() error
+	read  int64
+}
+
+func (r *fileSpaceReader) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	r.read += int64(n)
+	if r.read >= fileSpaceCheckBytes {
+		r.read %= fileSpaceCheckBytes
+		if checkErr := r.check(); checkErr != nil {
+			return n, checkErr
+		}
+	}
+	return n, err
 }
 func fileTypeAllowed(actual string, types []string) bool {
 	for _, typ := range types {

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -288,7 +289,10 @@ func (s *Store) Touch(id string) error {
 
 // Sweep removes old blobs not reported by existing, and old temporary files.
 func (s *Store) Sweep(ctx context.Context, olderThan time.Time, existing func(context.Context, []string) (map[string]bool, error)) (int, error) {
-	removed := 0
+	removed, err := s.removeOldTemps(ctx, olderThan)
+	if err != nil {
+		return removed, err
+	}
 	rootDir, err := s.root.Open(".")
 	if err != nil {
 		return 0, err
@@ -450,40 +454,94 @@ func (s *Store) Sweep(ctx context.Context, olderThan time.Time, existing func(co
 		}
 	}
 	_ = orphanDir.Close()
-	tmpDir, err := s.root.Open("tmp")
+	return removed, nil
+}
+
+// removeOldTemps cleans interrupted writes before database lookups can fail.
+func (s *Store) removeOldTemps(ctx context.Context, olderThan time.Time) (int, error) {
+	removed := 0
+	removeFrom := func(dir, shard string, shardTemps bool) error {
+		d, err := s.root.Open(dir)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		defer func() { _ = d.Close() }()
+		for {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			entries, readErr := d.ReadDir(100)
+			for _, entry := range entries {
+				if entry.Type()&os.ModeSymlink != 0 {
+					continue
+				}
+				if shardTemps && !isShardTemp(entry.Name(), shard) {
+					continue
+				}
+				path := filepath.Join(dir, entry.Name())
+				info, err := s.root.Lstat(path)
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				if info.Mode().IsRegular() && info.ModTime().Before(olderThan) {
+					if err := s.root.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+						return err
+					}
+					removed++
+				}
+			}
+			if readErr == io.EOF {
+				return nil
+			}
+			if readErr != nil {
+				return readErr
+			}
+		}
+	}
+	if err := removeFrom("tmp", "", false); err != nil {
+		return removed, err
+	}
+	rootDir, err := s.root.Open(".")
 	if err != nil {
 		return removed, err
 	}
-	defer func() { _ = tmpDir.Close() }()
+	defer func() { _ = rootDir.Close() }()
 	for {
 		if err := ctx.Err(); err != nil {
 			return removed, err
 		}
-		temps, readErr := tmpDir.ReadDir(100)
-		for _, entry := range temps {
-			if entry.Type()&os.ModeSymlink != 0 {
+		entries, readErr := rootDir.ReadDir(100)
+		for _, entry := range entries {
+			if !entry.IsDir() || len(entry.Name()) != 2 {
 				continue
 			}
-			info, err := s.root.Lstat(filepath.Join("tmp", entry.Name()))
-			if err != nil {
-				if errors.Is(err, os.ErrNotExist) {
-					continue
-				}
+			if err := removeFrom(entry.Name(), entry.Name(), true); err != nil {
 				return removed, err
-			}
-			if info.Mode().IsRegular() && info.ModTime().Before(olderThan) {
-				if err := s.root.Remove(filepath.Join("tmp", entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
-					return removed, err
-				}
-				removed++
 			}
 		}
 		if readErr == io.EOF {
-			break
+			return removed, nil
 		}
 		if readErr != nil {
 			return removed, readErr
 		}
 	}
-	return removed, nil
+}
+
+func isShardTemp(name, shard string) bool {
+	if !strings.HasPrefix(name, ".") {
+		return false
+	}
+	parts := strings.SplitN(strings.TrimPrefix(name, "."), ".tmp-", 2)
+	if len(parts) != 2 || !validID(parts[0]) || parts[0] != canonicalID(parts[0]) || parts[0][len(parts[0])-2:] != shard {
+		return false
+	}
+	n, err := strconv.ParseUint(parts[1], 10, 64)
+	return err == nil && n > 0
 }

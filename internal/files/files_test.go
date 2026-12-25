@@ -216,6 +216,32 @@ func TestSweep(t *testing.T) {
 	}
 }
 
+func TestSweepRemovesOldShardCopyTemps(t *testing.T) {
+	s, root := newTestStore(t)
+	b, err := s.Save(context.Background(), strings.NewReader("keep"), 100, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shard := b.ID[len(b.ID)-2:]
+	temp := filepath.Join(root, shard, "."+b.ID+".tmp-12345")
+	if err := os.WriteFile(temp, []byte("partial"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(temp, old, old); err != nil {
+		t.Fatal(err)
+	}
+	removed, err := s.Sweep(context.Background(), time.Now().Add(-time.Hour), func(context.Context, []string) (map[string]bool, error) {
+		return map[string]bool{b.ID: true}, nil
+	})
+	if err != nil || removed != 1 {
+		t.Fatalf("Sweep = %d, %v", removed, err)
+	}
+	if _, err := os.Stat(temp); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("old shard temp remains: %v", err)
+	}
+}
+
 func TestSweepPersistsGraceAndClearsMarkers(t *testing.T) {
 	s, root := newTestStore(t)
 	b, err := s.Save(context.Background(), strings.NewReader("persist me"), 100, nil)
@@ -293,13 +319,28 @@ func TestSweepExistingErrorKeepsBlock(t *testing.T) {
 	if err := os.Chtimes(filepath.Join(root, blobPath(b.ID)), old, old); err != nil {
 		t.Fatal(err)
 	}
+	tmpPath := filepath.Join(root, "tmp", "interrupted-save")
+	shardTemp := filepath.Join(root, b.ID[len(b.ID)-2:], "."+b.ID+".tmp-98765")
+	for _, path := range []string{tmpPath, shardTemp} {
+		if err := os.WriteFile(path, []byte("partial"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
 	want := errors.New("lookup failed")
 	removed, err := s.Sweep(context.Background(), time.Now().Add(-time.Hour), func(context.Context, []string) (map[string]bool, error) { return nil, want })
-	if !errors.Is(err, want) || removed != 0 {
+	if !errors.Is(err, want) || removed != 2 {
 		t.Fatalf("Sweep = %d, %v", removed, err)
 	}
 	if _, err := s.Open(b.ID); err != nil {
 		t.Fatalf("blob removed after lookup error: %v", err)
+	}
+	for _, path := range []string{tmpPath, shardTemp} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("temporary file remains after lookup error (%s): %v", path, err)
+		}
 	}
 }
 

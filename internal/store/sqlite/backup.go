@@ -506,9 +506,9 @@ func preservePrevious(ctx context.Context, path, dir string, timeout time.Durati
 			return err
 		}
 	}
-	// Keep the main file in place until the replacement rename succeeds.
+	// Build an independent, consistent snapshot before replacing the backup.
 	previous := filepath.Join(dir, "previous.db")
-	if err := os.Link(path, previous); err != nil {
+	if err := snapshotFile(ctx, path, previous, timeout, false); err != nil {
 		return err
 	}
 	if err := syncDirectory(dir); err != nil {

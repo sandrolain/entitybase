@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -210,5 +211,56 @@ func TestShutdownDoesNotCountInterruptedAttempt(t *testing.T) {
 	pending, err := db.DueDeliveries(context.Background(), time.Now().Add(time.Second), 10)
 	if err != nil || len(pending) != 1 || pending[0].Attempts != 0 {
 		t.Fatalf("interrupted delivery counted: %+v %v", pending, err)
+	}
+}
+
+type pendingCountingStore struct {
+	store.Store
+	count atomic.Int64
+}
+
+func (s *pendingCountingStore) PendingDeliveries(ctx context.Context) (int64, error) {
+	s.count.Add(1)
+	return s.Store.PendingDeliveries(ctx)
+}
+
+func TestPendingSamplingRunsDuringBlockedDelivery(t *testing.T) {
+	t.Setenv("HOOK_SECRET", "s")
+	started := make(chan struct{})
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer server.Close()
+	defer close(release)
+	db, c, _ := setup(t, server.URL)
+	counted := &pendingCountingStore{Store: db}
+	w := New(counted, c, nil)
+	w.pendingInterval = 10 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { w.Run(ctx); close(done) }()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("delivery did not block")
+	}
+	deadline := time.After(2 * time.Second)
+	for counted.count.Load() < 2 {
+		select {
+		case <-deadline:
+			t.Fatalf("pending sampled only %d time(s) during blocked delivery", counted.count.Load())
+		case <-time.After(time.Millisecond):
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker did not join observer")
 	}
 }

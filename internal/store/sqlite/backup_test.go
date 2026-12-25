@@ -87,6 +87,43 @@ func TestBackupAndRestore(t *testing.T) {
 	}
 }
 
+func TestPreservePreviousCopiesIndependentSnapshot(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "live.db")
+	live := openMaintenanceTestDB(t, path)
+	if err := live.AppendAudit(ctx, store.AuditEntry{ID: "snapshot"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := live.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".bak", []byte("old backup"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := preservePrevious(ctx, path, dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	activeInfo, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backupInfo, err := os.Stat(path + ".bak")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(activeInfo, backupInfo) {
+		t.Fatal("active database and .bak share an inode")
+	}
+	backupBefore := readMaintenanceFile(t, path+".bak")
+	if err := os.WriteFile(path, []byte("changed active database"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(backupBefore, readMaintenanceFile(t, path+".bak")) {
+		t.Fatal("changing the active database changed .bak")
+	}
+}
+
 func TestBackupRestoreIncludesAndValidatesBlobs(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
