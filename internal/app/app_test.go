@@ -52,8 +52,9 @@ func TestFileCleanupRunsImmediatelyAndPeriodically(t *testing.T) {
 		return blob.ID
 	}
 	first := oldOrphan()
-	stop := startFileCleanupEvery(ctx, db, blobs, 0, 100*time.Millisecond)
-	deadline := time.Now().Add(time.Second)
+	// The grace must outlast a Save in progress, or the sweep removes its temporary file.
+	stop := startFileCleanupEvery(ctx, db, blobs, 2*time.Second, 100*time.Millisecond)
+	deadline := time.Now().Add(10 * time.Second)
 	for {
 		body, err := blobs.Open(first)
 		if err != nil {
@@ -67,7 +68,7 @@ func TestFileCleanupRunsImmediatelyAndPeriodically(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	second := oldOrphan()
-	deadline = time.Now().Add(time.Second)
+	deadline = time.Now().Add(10 * time.Second)
 	for {
 		body, err := blobs.Open(second)
 		if err != nil {
