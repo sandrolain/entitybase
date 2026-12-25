@@ -68,3 +68,7 @@ task test:integration
 ```
 
 `task check` runs lint, tests and the vulnerability scan; the integration tests need Docker.
+
+## License
+
+[Apache License 2.0](LICENSE).
