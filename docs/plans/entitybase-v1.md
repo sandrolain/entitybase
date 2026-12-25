@@ -401,7 +401,7 @@ Dipende da: fasi 1-7.
 
 Note aperte:
 
-- Il percorso iniziale del README (Compose e Authelia, con login nel browser) non è stato rifatto da zero.
+- Il percorso iniziale del README (Compose e Authelia, con login nel browser) è stato provato il 25/12/2026 su macOS; mancava il passaggio sul certificato, ora aggiunto.
 - Un arresto durante il backup può lasciare la sola directory `.files`: va rimossa a mano.
 
 Decisioni sui limiti:

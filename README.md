@@ -13,7 +13,13 @@ task compose:up
 task compose:token
 ```
 
-`task compose:up` genera certificato e chiavi locali e avvia Compose. `task compose:token` apre il login Authelia nel browser: accedi come `anna` con password `Dev-Passw0rd!local`, quindi accetta il consenso. Copia il token stampato e impostalo nella shell:
+`task compose:up` genera certificato e chiavi locali e avvia Compose. Il certificato è autofirmato: prima del login rendilo attendibile, su macOS con il comando seguente, poi chiudi e riapri il browser. Come rimuoverlo è spiegato in [deploy/compose/README.md](deploy/compose/README.md#certificato).
+
+```bash
+security add-trusted-cert -r trustRoot -p ssl -k ~/Library/Keychains/login.keychain-db deploy/compose/.secrets/tls.crt
+```
+
+`task compose:token` apre il login Authelia nel browser: accedi come `anna` con password `Dev-Passw0rd!local`, quindi accetta il consenso. Copia il token stampato e impostalo nella shell:
 
 ```bash
 export ENTITYBASE_TOKEN='incolla-qui-il-token'

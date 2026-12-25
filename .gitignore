@@ -3,3 +3,9 @@
 /data/
 .env
 deploy/compose/.secrets/
+
+# OS
+.DS_Store
+
+# IDE
+.idea/
