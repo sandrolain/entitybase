@@ -402,7 +402,6 @@ Dipende da: fasi 1-7.
 Note aperte:
 
 - Il percorso iniziale del README (Compose e Authelia, con login nel browser) non è stato rifatto da zero.
-- Il ripristino conserva il database precedente in `.bak`, ma non garantisce i suoi blob: la pulizia li elimina se non sono più citati.
 - Un arresto durante il backup può lasciare la sola directory `.files`: va rimossa a mano.
 
 Decisioni sui limiti:
@@ -431,12 +430,13 @@ Non assegnati a una fase.
 
 ## Rischi e punti aperti
 
-Da confermare (proposti qui, non discussi a fondo):
+Confermato il 25/12/2026:
 
 - `onDelete` predefinito `restrict`.
-- Un record espanso non leggibile viene omesso; il documento originale prevedeva `403`, qui riservato al caso in cui l'intera entità di destinazione è negata.
-- Il segreto dei webhook arriva da variabili d'ambiente.
-- Nome del progetto `entitybase`.
+- Un record espanso non leggibile viene omesso; `403` solo se l'intera entità di destinazione è negata.
+- Il segreto dei webhook arriva solo da variabili d'ambiente.
+- Il nome resta `entitybase`, pur essendo già usato da altri progetti (organizzazione GitHub, PyPI, NuGet, domini .com e .io).
+- La pulizia conserva gli allegati citati da `entitybase.db.bak` finché il file esiste.
 
 Rischi:
 

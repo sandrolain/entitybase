@@ -3,6 +3,8 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"os"
 	"strings"
 	"time"
 
@@ -98,10 +100,52 @@ func (t *transaction) RemoveFile(ctx context.Context, entity, recordID, id strin
 }
 
 func (d *DB) ExistingFiles(ctx context.Context, ids []string) (map[string]bool, error) {
+	return existingFileIDs(ctx, d.reader, ids)
+}
+
+// ExistingFilesWithBackup reports IDs present in either the live database or
+// an optional immutable restore backup. Older backups without record_files
+// are treated as having no files.
+func (d *DB) ExistingFilesWithBackup(ctx context.Context, ids []string, backupPath string) (map[string]bool, error) {
+	out, err := existingFileIDs(ctx, d.reader, ids)
+	if err != nil {
+		return nil, err
+	}
+	if backupPath == "" {
+		return out, nil
+	}
+	if _, err := os.Stat(backupPath); errors.Is(err, os.ErrNotExist) {
+		return out, nil
+	} else if err != nil {
+		return nil, err
+	}
+	backup, err := maintenanceDB(backupPath, "ro-immutable", 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = backup.Close() }()
+	fromBackup, err := existingFileIDs(ctx, backup, ids)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "no such table") {
+			return out, nil
+		}
+		return nil, err
+	}
+	for id, exists := range fromBackup {
+		out[id] = out[id] || exists
+	}
+	return out, nil
+}
+
+func existingFileIDs(ctx context.Context, db fileQuerier, ids []string) (map[string]bool, error) {
 	out := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		out[id] = false
 	}
+	return existingFileIDsInto(ctx, db, ids, out)
+}
+
+func existingFileIDsInto(ctx context.Context, db fileQuerier, ids []string, out map[string]bool) (map[string]bool, error) {
 	for start := 0; start < len(ids); start += 500 {
 		end := min(start+500, len(ids))
 		chunk := ids[start:end]
@@ -110,7 +154,7 @@ func (d *DB) ExistingFiles(ctx context.Context, ids []string) (map[string]bool, 
 		for i, id := range chunk {
 			args[i] = id
 		}
-		rows, err := d.reader.QueryContext(ctx, "SELECT id FROM record_files WHERE id IN ("+placeholders+")", args...)
+		rows, err := db.QueryContext(ctx, "SELECT id FROM record_files WHERE id IN ("+placeholders+")", args...)
 		if err != nil {
 			return nil, mapError(err)
 		}

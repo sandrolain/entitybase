@@ -275,7 +275,7 @@ curl -X POST "http://127.0.0.1:8080/api/v1/entities/notes/$RECORD_ID/files/attac
   -F "file=@allegato.pdf"
 ```
 
-La regola `read` consente di scaricare e vedere i metadati; `update` consente di caricare e rimuovere file. Il tipo MIME viene rilevato dal contenuto, quindi i formati Office possono risultare `application/zip`. Un file rimosso o sostituito resta disponibile per 24 ore, poi la pulizia oraria lo elimina. I file di un record nel cestino restano e tornano con il ripristino. Anche i blob dei record eliminati definitivamente e quelli rimasti da un upload interrotto vengono eliminati dalla pulizia dopo 24 ore. `entitybase backup` include i blob citati dal database salvato, compresi quelli nel cestino. Dopo un restore, i file che non sono più citati dal database possono essere eliminati dalla pulizia dopo 24 ore: il file `entitybase.db.bak` non garantisce la conservazione dei relativi blob.
+La regola `read` consente di scaricare e vedere i metadati; `update` consente di caricare e rimuovere file. Il tipo MIME viene rilevato dal contenuto, quindi i formati Office possono risultare `application/zip`. Un file rimosso o sostituito resta disponibile per 24 ore, poi la pulizia oraria lo elimina. I file di un record nel cestino restano e tornano con il ripristino. Anche i blob dei record eliminati definitivamente e quelli rimasti da un upload interrotto vengono eliminati dalla pulizia dopo 24 ore. `entitybase backup` include i blob citati dal database salvato, compresi quelli nel cestino. Dopo un restore, la pulizia conserva anche i blob citati dal database precedente in `entitybase.db.bak`, finché il file `.bak` esiste. Per liberare lo spazio occupato da questi blob, elimina `entitybase.db.bak`.
 
 ## Webhook
 

@@ -16,6 +16,10 @@ func databasePath(dir string) string {
 	return filepath.Join(dir, "entitybase.db")
 }
 
+func databaseBackupPath(dir string) string {
+	return databasePath(dir) + ".bak"
+}
+
 func lockDataDir(dir string) (*os.File, error) {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err

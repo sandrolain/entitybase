@@ -437,11 +437,19 @@ func maintenanceDB(path, mode string, timeout time.Duration) (*sql.DB, error) {
 	if timeout == 0 {
 		timeout = 5 * time.Second
 	}
+	immutable := mode == "ro-immutable"
+	if immutable {
+		mode = "ro"
+	}
 	u := url.URL{Scheme: "file", Path: path}
-	u.RawQuery = url.Values{
+	query := url.Values{
 		"mode":    {mode},
 		"_pragma": {fmt.Sprintf("busy_timeout(%d)", timeout.Milliseconds()), "trusted_schema(OFF)"},
-	}.Encode()
+	}
+	if immutable {
+		query.Set("immutable", "1")
+	}
+	u.RawQuery = query.Encode()
 	db, err := sql.Open("sqlite", u.String())
 	if err != nil {
 		return nil, err

@@ -121,7 +121,7 @@ func run(ctx context.Context, c config.Config, version string, ready func(data, 
 		return errors.Join(fmt.Errorf("open file store: %w", err), dataListener.Close(), adminListener.Close())
 	}
 	defer func() { err = errors.Join(err, blobs.Close()) }()
-	defer startFileCleanup(ctx, s, blobs)()
+	defer startFileCleanupWithBackup(ctx, s, blobs, databaseBackupPath(c.DataDir))()
 	dataHandler := api.HandlerWithFilesMinFree(c.MaxBodySize, verifier, limiter, sink, blobs, c.Files.MaxSize, c.Files.MinFree, cat)
 	var tokens *auth.Verifier
 	if c.MCP.Enabled {
@@ -264,17 +264,24 @@ func startTombstoneCleanupEvery(ctx context.Context, db *sqlite.DB, retention, i
 	}
 }
 
-func startFileCleanup(ctx context.Context, db *sqlite.DB, blobs *files.Store) func() {
-	return startFileCleanupEvery(ctx, db, blobs, 24*time.Hour, time.Hour)
+func startFileCleanupEvery(ctx context.Context, db *sqlite.DB, blobs *files.Store, grace, interval time.Duration) func() {
+	return startFileCleanupEveryWithBackup(ctx, db, blobs, "", grace, interval)
 }
 
-func startFileCleanupEvery(ctx context.Context, db *sqlite.DB, blobs *files.Store, grace, interval time.Duration) func() {
+func startFileCleanupWithBackup(ctx context.Context, db *sqlite.DB, blobs *files.Store, backupPath string) func() {
+	return startFileCleanupEveryWithBackup(ctx, db, blobs, backupPath, 24*time.Hour, time.Hour)
+}
+
+func startFileCleanupEveryWithBackup(ctx context.Context, db *sqlite.DB, blobs *files.Store, backupPath string, grace, interval time.Duration) func() {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		sweep := func() {
-			if _, err := blobs.Sweep(ctx, time.Now().Add(-grace), db.ExistingFiles); err != nil && ctx.Err() == nil {
+			existing := func(ctx context.Context, ids []string) (map[string]bool, error) {
+				return db.ExistingFilesWithBackup(ctx, ids, backupPath)
+			}
+			if _, err := blobs.Sweep(ctx, time.Now().Add(-grace), existing); err != nil && ctx.Err() == nil {
 				slog.ErrorContext(ctx, "sweep orphan files", "error", err)
 			}
 		}
