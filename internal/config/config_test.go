@@ -210,24 +210,24 @@ func TestAuthLoad(t *testing.T) {
 		t.Fatalf("unexpected defaults: %#v", defaults)
 	}
 	p := filepath.Join(t.TempDir(), "auth.yaml")
-	if err := os.WriteFile(p, []byte("auth:\n  disabled: false\n  issuer: https://issuer.example\n  audience: entitybase\n  jwks_file: keys.json\n  admin_role: admin\n  claims:\n    roles: realm_access.roles\n"), 0600); err != nil {
+	if err := os.WriteFile(p, []byte("auth:\n  disabled: false\n  issuer: https://issuer.example\n  audience: entitybase\n  jwks_file: keys.json\n  admin_role: admin\n  global_admin_role: root\n  claims:\n    roles: realm_access.roles\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	c, err := Load(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Auth.Claims.Subject != "sub" || c.Auth.Claims.Roles != "realm_access.roles" || c.Auth.ClockSkew != 30*time.Second {
+	if c.Auth.Claims.Subject != "sub" || c.Auth.Claims.Roles != "realm_access.roles" || c.Auth.GlobalAdminRole != "root" || c.Auth.ClockSkew != 30*time.Second {
 		t.Fatalf("unexpected YAML config: %#v", c.Auth)
 	}
-	for k, v := range map[string]string{"DISABLED": "false", "ISSUER": "https://other.example", "AUDIENCE": "other", "JWKS_FILE": "", "JWKS_URL": "https://other.example/keys", "ALGORITHMS": "RS512, EdDSA", "CLOCK_SKEW": "10s", "REFRESH_INTERVAL": "1m", "MAX_STALE": "5m", "CLAIMS_SUBJECT": "user.id", "CLAIMS_ROLES": "user.roles", "CLAIMS_TENANT": "user.tenant", "ADMIN_ROLE": "owner"} {
+	for k, v := range map[string]string{"DISABLED": "false", "ISSUER": "https://other.example", "AUDIENCE": "other", "JWKS_FILE": "", "JWKS_URL": "https://other.example/keys", "ALGORITHMS": "RS512, EdDSA", "CLOCK_SKEW": "10s", "REFRESH_INTERVAL": "1m", "MAX_STALE": "5m", "CLAIMS_SUBJECT": "user.id", "CLAIMS_ROLES": "user.roles", "CLAIMS_TENANT": "user.tenant", "GLOBAL_ADMIN_ROLE": "global-owner", "ADMIN_ROLE": "owner"} {
 		t.Setenv("ENTITYBASE_AUTH_"+k, v)
 	}
 	c, err = Load(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := AuthConfig{Issuer: "https://other.example", Audience: "other", JWKSURL: "https://other.example/keys", Algorithms: []string{"RS512", "EdDSA"}, ClockSkew: 10 * time.Second, RefreshInterval: time.Minute, MaxStale: 5 * time.Minute, Claims: ClaimsConfig{Subject: "user.id", Roles: "user.roles", Tenant: "user.tenant"}, AdminRole: "owner"}
+	want := AuthConfig{Issuer: "https://other.example", Audience: "other", JWKSURL: "https://other.example/keys", Algorithms: []string{"RS512", "EdDSA"}, ClockSkew: 10 * time.Second, RefreshInterval: time.Minute, MaxStale: 5 * time.Minute, Claims: ClaimsConfig{Subject: "user.id", Roles: "user.roles", Tenant: "user.tenant"}, AdminRole: "owner", GlobalAdminRole: "global-owner"}
 	if !reflect.DeepEqual(c.Auth, want) {
 		t.Fatalf("auth overrides = %#v, want %#v", c.Auth, want)
 	}

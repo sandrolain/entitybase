@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sandrolain/entitybase/internal/api"
+	"github.com/sandrolain/entitybase/internal/audit"
 	"github.com/sandrolain/entitybase/internal/auth"
 	"github.com/sandrolain/entitybase/internal/catalog"
 	"github.com/sandrolain/entitybase/internal/httpx"
@@ -21,8 +23,69 @@ import (
 )
 
 type service struct {
-	c *catalog.Catalog
+	c               *catalog.Catalog
+	globalAdminRole string
+	sink            audit.Sink
 }
+
+func sameWebhooks(a, b []registry.Webhook) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	byName := make(map[string]registry.Webhook, len(a))
+	for _, hook := range a {
+		byName[hook.Name] = hook
+	}
+	for _, hook := range b {
+		prior, ok := byName[hook.Name]
+		if !ok || prior.URL != hook.URL || prior.SecretEnv != hook.SecretEnv || (prior.Schedule == nil) != (hook.Schedule == nil) {
+			return false
+		}
+		if prior.Schedule != nil && (prior.Schedule.Field != hook.Schedule.Field || prior.Schedule.Filter != hook.Schedule.Filter) {
+			return false
+		}
+		if len(prior.Events) != len(hook.Events) {
+			return false
+		}
+		events := make(map[string]int, len(prior.Events))
+		for _, event := range prior.Events {
+			events[event]++
+		}
+		for _, event := range hook.Events {
+			events[event]--
+			if events[event] < 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func (s service) authorizeWebhookChange(r *http.Request, old *store.EntityVersion, proposed *registry.Entity) error {
+	if !auth.TenantRequired(r.Context()) || auth.Disabled(r.Context()) {
+		return nil
+	}
+	var activeWebhooks []registry.Webhook
+	if old != nil {
+		active, err := registry.Parse(old.Definition)
+		if err != nil {
+			return err
+		}
+		activeWebhooks = active.Webhooks
+	}
+	if sameWebhooks(activeWebhooks, proposed.Webhooks) {
+		return nil
+	}
+	id, _ := auth.FromContext(r.Context())
+	if s.globalAdminRole != "" && slices.Contains(id.Roles, s.globalAdminRole) {
+		return nil
+	}
+	if s.sink != nil {
+		s.sink.Record(audit.Entry("access_denied", actor(r), r.Method, r.URL.Path, http.StatusForbidden))
+	}
+	return httpx.Fail(http.StatusForbidden, "Global admin role required to change entity webhooks")
+}
+
 type result struct {
 	Count      int                    `json:"count"`
 	Examples   []invalidRecord        `json:"examples"`
@@ -190,6 +253,13 @@ func (s service) publish(w http.ResponseWriter, r *http.Request) error {
 			old, err := tx.GetEntity(ctx, e.Name)
 			exists := err == nil
 			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				return err
+			}
+			var activeVersion *store.EntityVersion
+			if exists {
+				activeVersion = &old
+			}
+			if err := s.authorizeWebhookChange(r, activeVersion, e); err != nil {
 				return err
 			}
 			if !apply && mode == "POST" && exists {
@@ -376,6 +446,17 @@ func (s service) validate(w http.ResponseWriter, r *http.Request) error {
 	out, err := scan(r.Context(), s.c.Store, e, 0, nil)
 	if err == nil {
 		err = s.c.Store.WithTx(r.Context(), func(tx store.Tx) error {
+			active, activeErr := tx.GetEntity(r.Context(), e.Name)
+			if activeErr != nil && !errors.Is(activeErr, store.ErrNotFound) {
+				return activeErr
+			}
+			var activeVersion *store.EntityVersion
+			if activeErr == nil {
+				activeVersion = &active
+			}
+			if err := s.authorizeWebhookChange(r, activeVersion, e); err != nil {
+				return err
+			}
 			out.Duplicates, err = tx.FindUniqueDuplicates(r.Context(), s.c.Schema(e), 20)
 			if err != nil {
 				return err

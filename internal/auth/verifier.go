@@ -79,6 +79,9 @@ func New(ctx context.Context, cfg config.AuthConfig, opts ...Option) (*Verifier,
 // TenantClaim returns the configured tenant claim path.
 func (v *Verifier) TenantClaim() string { return v.cfg.Claims.Tenant }
 
+// GlobalAdminRole returns the optional role required to change global webhook definitions.
+func (v *Verifier) GlobalAdminRole() string { return v.cfg.GlobalAdminRole }
+
 // Reload refreshes the JWKS without discarding the previous set on failure.
 func (v *Verifier) Reload(ctx context.Context) error {
 	if v.cache == nil {

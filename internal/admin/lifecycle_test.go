@@ -2,6 +2,8 @@ package admin_test
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -14,6 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lestrrat-go/jwx/v3/jwa"
+	"github.com/lestrrat-go/jwx/v3/jwk"
+	"github.com/lestrrat-go/jwx/v3/jws"
 	"github.com/sandrolain/entitybase/internal/admin"
 	"github.com/sandrolain/entitybase/internal/api"
 	"github.com/sandrolain/entitybase/internal/auth"
@@ -22,6 +27,10 @@ import (
 	"github.com/sandrolain/entitybase/internal/store"
 	"github.com/sandrolain/entitybase/internal/store/sqlite"
 )
+
+type auditSpy struct{ entries []store.AuditEntry }
+
+func (s *auditSpy) Record(e store.AuditEntry) { s.entries = append(s.entries, e) }
 
 func TestPublishRejectsMissingWebhookSecret(t *testing.T) {
 	const secretName = "ENTITYBASE_WEBHOOK_TEST_MISSING_SECRET"
@@ -32,6 +41,149 @@ func TestPublishRejectsMissingWebhookSecret(t *testing.T) {
 	expect(t, w, 422)
 	if !strings.Contains(w.Body.String(), secretName) || !strings.Contains(w.Body.String(), "missing or empty") {
 		t.Fatalf("unclear webhook secret error: %s", w.Body.String())
+	}
+}
+
+func TestTenantWebhookAdminBoundary(t *testing.T) {
+	const secretName = "ENTITYBASE_WEBHOOK_ADMIN_TEST_SECRET"
+	if err := os.Setenv(secretName, "test-secret"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Unsetenv(secretName) }()
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := jwk.Import(public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := key.Set(jwk.KeyIDKey, "admin-test"); err != nil {
+		t.Fatal(err)
+	}
+	set := jwk.NewSet()
+	if err := set.AddKey(key); err != nil {
+		t.Fatal(err)
+	}
+	keyBytes, err := json.Marshal(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keysPath := filepath.Join(t.TempDir(), "keys.json")
+	if err := os.WriteFile(keysPath, keyBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := sqlite.Open(context.Background(), filepath.Join(t.TempDir(), "db.sqlite"), sqlite.Options{ReadPoolSize: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	c, err := catalog.New(context.Background(), db, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	spy := &auditSpy{}
+	makeHandler := func(globalRole string, tenant bool) (http.Handler, string, string) {
+		cfg := config.DefaultAuthConfig()
+		cfg.Issuer, cfg.Audience, cfg.AdminRole = "https://issuer.example", "entitybase", "admin"
+		cfg.JWKSFile = keysPath
+		if tenant {
+			cfg.Claims.Tenant = "tenant"
+		}
+		cfg.GlobalAdminRole = globalRole
+		v, e := auth.New(context.Background(), cfg)
+		if e != nil {
+			t.Fatal(e)
+		}
+		mint := func(roles []string) string {
+			claims := map[string]any{"iss": "https://issuer.example", "aud": "entitybase", "exp": time.Now().Add(time.Hour).Unix(), "sub": "alice", "tenant": "tenant-a", "roles": roles}
+			payload, e := json.Marshal(claims)
+			if e != nil {
+				t.Fatal(e)
+			}
+			headers := jws.NewHeaders()
+			if e = headers.Set(jws.KeyIDKey, "admin-test"); e != nil {
+				t.Fatal(e)
+			}
+			token, e := jws.Sign(payload, jws.WithKey(jwa.EdDSA(), private, jws.WithProtectedHeaders(headers)))
+			if e != nil {
+				t.Fatal(e)
+			}
+			return string(token)
+		}
+		return admin.HandlerWithOptions(db, 1<<20, v, nil, spy, c), mint([]string{"admin"}), mint([]string{"admin", "global-admin"})
+	}
+	adminHandler, tenantAdmin, globalAdmin := makeHandler("global-admin", true)
+	const js = "application/json"
+	base := "/_admin/v1/entities"
+	withAuth := func(token, method, path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.Header.Set("Content-Type", js)
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		adminHandler.ServeHTTP(w, r)
+		return w
+	}
+	webhook := `"webhooks":[{"name":"push","events":["create","update"],"url":"https://example.test/one","secretEnv":"` + secretName + `"}]`
+	definition := func(hooks string) string {
+		return `{"name":"secured_hooks","schema":{"type":"object","properties":{}}` + hooks + `}`
+	}
+	if w := withAuth(tenantAdmin, "POST", base, definition(","+webhook)); w.Code != 403 {
+		t.Fatalf("tenant create with webhook: %d %s", w.Code, w.Body)
+	}
+	if len(spy.entries) != 1 || spy.entries[0].Action != "access_denied" || !strings.Contains(spy.entries[0].Details, "403") {
+		t.Fatalf("webhook denial audit missing: %#v", spy.entries)
+	}
+	if w := withAuth(globalAdmin, "POST", base, definition(","+webhook)); w.Code != 201 {
+		t.Fatalf("global create: %d %s", w.Code, w.Body)
+	}
+	unchanged := strings.Replace(definition(","+webhook), `"properties":{}`, `"properties":{"added":{"type":"string"}}`, 1)
+	unchanged = strings.Replace(unchanged, `"create","update"`, `"update","create"`, 1)
+	if w := withAuth(tenantAdmin, "PUT", base+"/secured_hooks", unchanged); w.Code != 200 {
+		t.Fatalf("tenant unchanged publish: %d %s", w.Code, w.Body)
+	}
+	changed := strings.Replace(unchanged, "https://example.test/one", "https://example.test/two", 1)
+	if w := withAuth(tenantAdmin, "PUT", base+"/secured_hooks?force=true", changed); w.Code != 403 {
+		t.Fatalf("tenant URL change: %d %s", w.Code, w.Body)
+	}
+	if w := withAuth(tenantAdmin, "POST", base+"/secured_hooks/validate", changed); w.Code != 403 {
+		t.Fatalf("tenant validate webhook change: %d %s", w.Code, w.Body)
+	}
+	if w := withAuth(globalAdmin, "PUT", base+"/secured_hooks", changed); w.Code != 200 {
+		t.Fatalf("global URL change: %d %s", w.Code, w.Body)
+	}
+	without := definition("")
+	if w := withAuth(tenantAdmin, "PUT", base+"/secured_hooks", without); w.Code != 403 {
+		t.Fatalf("tenant remove: %d %s", w.Code, w.Body)
+	}
+	if w := withAuth(tenantAdmin, "POST", "/_admin/v1/apply", "["+without+`,{"name":"other_entity","schema":{"type":"object","properties":{}}}]`); w.Code != 403 {
+		t.Fatalf("apply protected change: %d %s", w.Code, w.Body)
+	}
+	if _, err := db.GetEntity(context.Background(), "other_entity"); err == nil {
+		t.Fatal("apply partially committed after webhook denial")
+	}
+	noGlobalHandler, noGlobalTenant, _ := makeHandler("", true)
+	r := httptest.NewRequest("PUT", base+"/secured_hooks", strings.NewReader(without))
+	r.Header.Set("Content-Type", js)
+	r.Header.Set("Authorization", "Bearer "+noGlobalTenant)
+	w := httptest.NewRecorder()
+	noGlobalHandler.ServeHTTP(w, r)
+	if w.Code != 403 {
+		t.Fatalf("unconfigured global role: %d %s", w.Code, w.Body)
+	}
+	noTenantHandler, noTenantAdmin, _ := makeHandler("global-admin", false)
+	r = httptest.NewRequest("PUT", base+"/secured_hooks", strings.NewReader(without))
+	r.Header.Set("Content-Type", js)
+	r.Header.Set("Authorization", "Bearer "+noTenantAdmin)
+	w = httptest.NewRecorder()
+	noTenantHandler.ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatalf("without tenant: %d %s", w.Code, w.Body)
+	}
+	if w := withAuth(globalAdmin, "PUT", base+"/secured_hooks", without); w.Code != 200 {
+		t.Fatalf("global remove: %d %s", w.Code, w.Body)
 	}
 }
 

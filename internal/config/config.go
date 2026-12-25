@@ -116,6 +116,7 @@ func Load(path string) (Config, error) {
 		"AUTH_JWKS_URL": &c.Auth.JWKSURL, "AUTH_JWKS_FILE": &c.Auth.JWKSFile,
 		"AUTH_CLAIMS_SUBJECT": &c.Auth.Claims.Subject, "AUTH_CLAIMS_ROLES": &c.Auth.Claims.Roles,
 		"AUTH_CLAIMS_TENANT": &c.Auth.Claims.Tenant, "AUTH_ADMIN_ROLE": &c.Auth.AdminRole,
+		"AUTH_GLOBAL_ADMIN_ROLE": &c.Auth.GlobalAdminRole,
 	} {
 		set(key, dst)
 	}
@@ -263,6 +264,8 @@ type AuthConfig struct {
 	MaxStale        time.Duration `yaml:"max_stale"`
 	Claims          ClaimsConfig  `yaml:"claims"`
 	AdminRole       string        `yaml:"admin_role"`
+	// GlobalAdminRole is required, with a tenant, to change webhooks.
+	GlobalAdminRole string `yaml:"global_admin_role"`
 }
 
 type ClaimsConfig struct {

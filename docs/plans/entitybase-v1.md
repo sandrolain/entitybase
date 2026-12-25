@@ -380,9 +380,10 @@ Dipende da: fasi 4 e 6.
 
 Scelte fatte durante l’implementazione: il payload contiene i dati del record; un ripristino vale come `create`; un webhook pianificato appena aggiunto non emette date già passate; dopo 10 tentativi la consegna è fallita e si conserva 7 giorni.
 
+Con il tenant configurato, cambiare i webhook richiede `auth.global_admin_role`, oltre ad `admin_role`.
+
 Aperti dopo la revisione:
 
-- Un admin di tenant può pubblicare un webhook che riceve i dati di tutti i tenant, perché le definizioni sono globali.
 - Le URL di loopback e di rete privata sono ammesse.
 - La coda non ha un tetto (fase 8).
 - L’elenco delle consegne non ha un cursore oltre le 200 righe.

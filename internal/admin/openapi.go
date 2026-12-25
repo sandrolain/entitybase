@@ -23,7 +23,7 @@ func register(m *http.ServeMux, st store.Store, c *catalog.Catalog, verifier *au
 	cfg.DocsPath = ""
 	cfg.SchemasPath = ""
 	h := humago.New(m, cfg)
-	s := service{c}
+	s := service{c: c, globalAdminRole: verifier.GlobalAdminRole(), sink: sink}
 	base := "/_admin/v1/entities"
 	routes := []struct {
 		method, path, id string
