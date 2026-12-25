@@ -6,9 +6,9 @@ Un backend in un singolo binario Go con SQLite, alternativa a PocketBase per chi
 
 ## Contesto
 
-Deriva da [tmp/microbase.md](../../tmp/microbase.md) e dalle decisioni prese in discussione. **Dove differiscono, vale questo piano.**
+Deriva dall'[idea iniziale](../initial-idea.md) e dalle decisioni prese in discussione. **Dove differiscono, vale questo piano.**
 
-| Tema | Decisione | Rispetto al documento |
+| Tema | Decisione | Rispetto all'idea iniziale |
 | :--- | :--- | :--- |
 | Storage | Una tabella per entità, documento JSON e indici su espressione | `storage_mode`/`typed_json` rimossi |
 | Utenti | Gestiti dall'IdP, JWT verificati via JWKS | invariato |
