@@ -6,18 +6,49 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"time"
 
 	"go.opentelemetry.io/contrib/bridges/otelslog"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/exporters/otlp/otlplog/otlploggrpc"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
+	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/propagation"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 )
+
+var meter = otel.Meter("github.com/sandrolain/entitybase")
+
+var (
+	queryDuration, _        = meter.Float64Histogram("entitybase.query.duration", metric.WithUnit("s"))
+	unknownKidRefresh, _    = meter.Int64Counter("entitybase.auth.jwks.unknown_kid_refresh")
+	accessDenied, _         = meter.Int64Counter("entitybase.access.denied")
+	registrySwapDuration, _ = meter.Float64Histogram("entitybase.registry.swap.duration", metric.WithUnit("s"))
+	webhookDeliveries, _    = meter.Int64Counter("entitybase.webhook.deliveries")
+	webhookPending, _       = meter.Int64Gauge("entitybase.webhook.pending", metric.WithDescription("Webhook deliveries waiting for delivery"))
+)
+
+func RecordQuery(ctx context.Context, entity string, search bool, d time.Duration) {
+	queryDuration.Record(ctx, d.Seconds(), metric.WithAttributes(attribute.String("entity", entity), attribute.Bool("search", search)))
+}
+func RecordUnknownKIDRefresh(ctx context.Context, result string) {
+	unknownKidRefresh.Add(ctx, 1, metric.WithAttributes(attribute.String("result", result)))
+}
+func RecordAccessDenied(ctx context.Context, entity, operation string, status int) {
+	accessDenied.Add(ctx, 1, metric.WithAttributes(attribute.String("entity", entity), attribute.String("operation", operation), attribute.Int("status", status)))
+}
+func RecordRegistrySwap(ctx context.Context, d time.Duration) {
+	registrySwapDuration.Record(ctx, d.Seconds())
+}
+func RecordWebhookDelivery(ctx context.Context, entity, result string) {
+	webhookDeliveries.Add(ctx, 1, metric.WithAttributes(attribute.String("entity", entity), attribute.String("result", result)))
+}
+func RecordWebhookPending(ctx context.Context, count int64) { webhookPending.Record(ctx, count) }
 
 const serviceName = "entitybase"
 

@@ -122,7 +122,7 @@ func run(ctx context.Context, c config.Config, version string, ready func(data, 
 	}
 	defer func() { err = errors.Join(err, blobs.Close()) }()
 	defer startFileCleanup(ctx, s, blobs)()
-	dataHandler := api.HandlerWithFiles(c.MaxBodySize, verifier, limiter, sink, blobs, c.Files.MaxSize, cat)
+	dataHandler := api.HandlerWithFilesMinFree(c.MaxBodySize, verifier, limiter, sink, blobs, c.Files.MaxSize, c.Files.MinFree, cat)
 	var tokens *auth.Verifier
 	if c.MCP.Enabled {
 		tokens, err = mcpVerifier(ctx, c)

@@ -8,9 +8,11 @@ import (
 	"sort"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/sandrolain/entitybase/internal/registry"
 	"github.com/sandrolain/entitybase/internal/store"
+	"github.com/sandrolain/entitybase/internal/telemetry"
 )
 
 type Entry struct {
@@ -187,7 +189,9 @@ func (c *Catalog) Publish(ctx context.Context, names []string, fn func(store.Tx)
 	}); err != nil {
 		return err
 	}
+	committed := time.Now()
 	c.current.Store(&next)
+	telemetry.RecordRegistrySwap(ctx, time.Since(committed))
 	return nil
 }
 

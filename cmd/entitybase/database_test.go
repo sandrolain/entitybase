@@ -93,7 +93,15 @@ func TestDatabaseCommandsWithRunningServer(t *testing.T) {
 	run("locked by another entitybase process", "serve")
 	backup := filepath.Join(dir, "backup ' ? #.db")
 	run("", "backup", backup)
+	if _, err := os.Stat(backup + ".files"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("empty backup created files directory: %v", err)
+	}
 	run("already exists", "backup", backup)
+	occupied := filepath.Join(dir, "occupied.db")
+	if err := os.Mkdir(occupied+".files", 0700); err != nil {
+		t.Fatal(err)
+	}
+	run("already exists", "backup", occupied)
 	run("locked by another entitybase process", "restore", backup)
 	if err := server.Process.Kill(); err != nil {
 		t.Fatal(err)

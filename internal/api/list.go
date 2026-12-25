@@ -6,11 +6,13 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sandrolain/entitybase/internal/catalog"
 	"github.com/sandrolain/entitybase/internal/httpx"
 	"github.com/sandrolain/entitybase/internal/query"
 	"github.com/sandrolain/entitybase/internal/store"
+	"github.com/sandrolain/entitybase/internal/telemetry"
 )
 
 type ListInput struct {
@@ -127,7 +129,9 @@ func (s service) list(w http.ResponseWriter, r *http.Request, e catalog.Entry) e
 		if err = query.ValidateSort(fq.Sort, root.Entity); err != nil {
 			return err
 		}
+		started := time.Now()
 		p, err = view.Find(ctx, fq)
+		telemetry.RecordQuery(ctx, root.Version.Name, in.Search != nil, time.Since(started))
 		if err != nil {
 			return err
 		}

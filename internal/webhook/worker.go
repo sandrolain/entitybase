@@ -19,6 +19,7 @@ import (
 	"github.com/sandrolain/entitybase/internal/catalog"
 	"github.com/sandrolain/entitybase/internal/registry"
 	"github.com/sandrolain/entitybase/internal/store"
+	"github.com/sandrolain/entitybase/internal/telemetry"
 )
 
 const (
@@ -27,10 +28,12 @@ const (
 )
 
 type Worker struct {
-	store   store.Store
-	catalog *catalog.Catalog
-	client  *http.Client
-	logger  *slog.Logger
+	store       store.Store
+	catalog     *catalog.Catalog
+	client      *http.Client
+	logger      *slog.Logger
+	lastPending time.Time
+	lastWarning time.Time
 }
 
 func New(s store.Store, c *catalog.Catalog, logger *slog.Logger) *Worker {
@@ -54,11 +57,30 @@ func (w *Worker) Run(ctx context.Context) {
 		if err := w.poll(ctx); err != nil && ctx.Err() == nil {
 			w.logger.ErrorContext(ctx, "webhook outbox poll failed", "error", err)
 		}
+		w.observePending(ctx)
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		}
+	}
+}
+
+func (w *Worker) observePending(ctx context.Context) {
+	now := time.Now()
+	if !w.lastPending.IsZero() && now.Sub(w.lastPending) < time.Minute {
+		return
+	}
+	w.lastPending = now
+	count, err := w.store.PendingDeliveries(ctx)
+	if err != nil {
+		w.logger.ErrorContext(ctx, "count pending webhook deliveries", "error", err)
+		return
+	}
+	telemetry.RecordWebhookPending(ctx, count)
+	if count > 1000 && (w.lastWarning.IsZero() || now.Sub(w.lastWarning) >= time.Hour) {
+		w.logger.WarnContext(ctx, "webhook delivery queue is large", "pending", count)
+		w.lastWarning = now
 	}
 }
 
@@ -157,6 +179,9 @@ func (w *Worker) deliver(ctx context.Context, d store.Delivery) {
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		if err := w.store.CompleteDelivery(ctx, d.ID); err != nil && ctx.Err() == nil {
 			w.logger.ErrorContext(ctx, "complete webhook delivery", "id", d.ID, "error", err)
+			telemetry.RecordWebhookDelivery(ctx, d.Entity, "retry")
+		} else if err == nil {
+			telemetry.RecordWebhookDelivery(ctx, d.Entity, "success")
 		}
 		return
 	}
@@ -171,6 +196,11 @@ func (w *Worker) fail(ctx context.Context, d store.Delivery, message string, fin
 	if attempt >= 10 {
 		final = true
 	}
+	result := "retry"
+	if final {
+		result = "failed"
+	}
+	telemetry.RecordWebhookDelivery(ctx, d.Entity, result)
 	backoff := 10 * time.Second
 	for i := 1; i < attempt && backoff < time.Hour; i++ {
 		backoff *= 2

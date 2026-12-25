@@ -84,7 +84,7 @@ func TestSaveRejectsSizeTypeAndCanceledContext(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, e := range entries {
-				if e.Name() != "tmp" {
+				if e.Name() != "tmp" && e.Name() != "orphans" {
 					t.Fatalf("unexpected file after failure: %s", e.Name())
 				}
 			}
@@ -183,17 +183,103 @@ func TestSweep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if removed != 3 || calls != 1 {
+	if removed != 1 || calls != 1 {
 		t.Fatalf("Sweep removed=%d calls=%d", removed, calls)
 	}
 	if _, err := s.Open(ids[1]); err != nil {
 		t.Fatalf("known blob removed: %v", err)
 	}
+	if _, err := s.Open(ids[0]); err != nil {
+		t.Fatalf("orphan removed before grace period: %v", err)
+	}
 	if _, err := s.Open(keep.ID); err != nil {
 		t.Fatalf("new blob removed: %v", err)
 	}
+	oldAgain := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(filepath.Join(root, blobPath(ids[0])), oldAgain, oldAgain); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(filepath.Join(root, orphanPath(ids[0])), oldAgain, oldAgain); err != nil {
+		t.Fatal(err)
+	}
+	removed, err = s.Sweep(context.Background(), time.Now().Add(-time.Hour), func(context.Context, []string) (map[string]bool, error) {
+		return map[string]bool{}, nil
+	})
+	if err != nil || removed != 1 {
+		t.Fatalf("Sweep after grace = %d, %v", removed, err)
+	}
+	if _, err := s.Open(ids[0]); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("orphan remains after grace: %v", err)
+	}
 	if _, err := os.Stat(tempPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("old temp remains: %v", err)
+	}
+}
+
+func TestSweepPersistsGraceAndClearsMarkers(t *testing.T) {
+	s, root := newTestStore(t)
+	b, err := s.Save(context.Background(), strings.NewReader("persist me"), 100, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blobPathOnDisk := filepath.Join(root, blobPath(b.ID))
+	old := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(blobPathOnDisk, old, old); err != nil {
+		t.Fatal(err)
+	}
+	cutoff := time.Now().Add(-time.Hour)
+	noRefs := func(context.Context, []string) (map[string]bool, error) { return map[string]bool{}, nil }
+	if n, err := s.Sweep(context.Background(), cutoff, noRefs); err != nil || n != 0 {
+		t.Fatalf("first Sweep = %d, %v", n, err)
+	}
+	marker := filepath.Join(root, orphanPath(b.ID))
+	if info, err := os.Stat(marker); err != nil || info.Size() != 0 || info.Mode().Perm() != 0600 {
+		t.Fatalf("marker = %v, %v", info, err)
+	}
+	markerOld := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(marker, markerOld, markerOld); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s2.Close() }()
+	if n, err := s2.Sweep(context.Background(), cutoff, noRefs); err != nil || n != 1 {
+		t.Fatalf("post-restart Sweep = %d, %v", n, err)
+	}
+	if _, err := s2.Open(b.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("blob remains: %v", err)
+	}
+
+	// A marker is removed when its blob becomes referenced again.
+	b2, err := s2.Save(context.Background(), strings.NewReader("referenced"), 100, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.Touch(b2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s2.Sweep(context.Background(), cutoff, func(context.Context, []string) (map[string]bool, error) { return map[string]bool{b2.ID: true}, nil }); err != nil || n != 0 {
+		t.Fatalf("referenced Sweep = %d, %v", n, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, orphanPath(b2.ID))); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("referenced marker remains: %v", err)
+	}
+	if err := s2.Touch(b2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.Remove(b2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s2.Sweep(context.Background(), cutoff, noRefs); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, orphanPath(b2.ID))); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("marker without blob remains: %v", err)
 	}
 }
 
@@ -237,7 +323,7 @@ func TestSweepBatchesAt500(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if removed != 501 || len(sizes) != 2 || sizes[0] != 500 || sizes[1] != 1 {
+	if removed != 0 || len(sizes) != 2 || sizes[0] != 500 || sizes[1] != 1 {
 		t.Fatalf("removed=%d batches=%v", removed, sizes)
 	}
 }

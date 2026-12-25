@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/sandrolain/entitybase/internal/audit"
 	"github.com/sandrolain/entitybase/internal/auth"
@@ -12,6 +13,7 @@ import (
 	"github.com/sandrolain/entitybase/internal/policy"
 	"github.com/sandrolain/entitybase/internal/registry"
 	"github.com/sandrolain/entitybase/internal/store"
+	"github.com/sandrolain/entitybase/internal/telemetry"
 )
 
 // Service returns the data API without authentication: the caller must have put
@@ -22,6 +24,10 @@ func Service(maxBody int64, tenantClaim string, sink audit.Sink, catalogs ...*ca
 
 // ServiceWithFiles returns the data API with optional file upload support.
 func ServiceWithFiles(maxBody int64, tenantClaim string, sink audit.Sink, blobs *fileblob.Store, maxFileSize int64, catalogs ...*catalog.Catalog) http.Handler {
+	return serviceHandler(maxBody, tenantClaim, sink, blobs, maxFileSize, 0, catalogs...)
+}
+
+func serviceHandler(maxBody int64, tenantClaim string, sink audit.Sink, blobs *fileblob.Store, maxFileSize, minFree int64, catalogs ...*catalog.Catalog) http.Handler {
 	base := httpx.New(httpx.Routes{Health: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }),
 		Ready: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if len(catalogs) > 0 && catalogs[0].Store.Ping(r.Context()) != nil {
@@ -35,7 +41,7 @@ func ServiceWithFiles(maxBody int64, tenantClaim string, sink audit.Sink, blobs 
 			if len(catalogs) == 0 {
 				return
 			}
-			s := service{c: catalogs[0], sink: sink, blobs: blobs, maxFileSize: maxFileSize}
+			s := service{c: catalogs[0], sink: sink, blobs: blobs, maxFileSize: maxFileSize, minFree: minFree}
 			base := "/api/v1/entities/{entity}"
 			m.HandleFunc("POST "+base, s.handle(s.create))
 			m.HandleFunc("GET "+base, s.handle(s.list))
@@ -65,15 +71,27 @@ func Handler(maxBody int64, verifier *auth.Verifier, catalogs ...*catalog.Catalo
 }
 func HandlerWithOptions(maxBody int64, verifier *auth.Verifier, limiter *auth.Limiter, sink audit.Sink, catalogs ...*catalog.Catalog) http.Handler {
 	base := Service(maxBody, verifier.TenantClaim(), sink, catalogs...)
-	return protect(base, verifier, limiter, sink)
+	return protect(base, verifier, limiter, sink, catalogs...)
 }
 
 // HandlerWithFiles enables file endpoints while preserving the original constructors for callers without a file store.
 func HandlerWithFiles(maxBody int64, verifier *auth.Verifier, limiter *auth.Limiter, sink audit.Sink, blobs *fileblob.Store, maxFileSize int64, catalogs ...*catalog.Catalog) http.Handler {
-	return protect(ServiceWithFiles(maxBody, verifier.TenantClaim(), sink, blobs, maxFileSize, catalogs...), verifier, limiter, sink)
+	return HandlerWithFilesMinFree(maxBody, verifier, limiter, sink, blobs, maxFileSize, 0, catalogs...)
 }
-func protect(base http.Handler, verifier *auth.Verifier, limiter *auth.Limiter, sink audit.Sink) http.Handler {
+
+// HandlerWithFilesMinFree enables uploads with a free-space threshold.
+func HandlerWithFilesMinFree(maxBody int64, verifier *auth.Verifier, limiter *auth.Limiter, sink audit.Sink, blobs *fileblob.Store, maxFileSize, minFree int64, catalogs ...*catalog.Catalog) http.Handler {
+	base := serviceHandler(maxBody, verifier.TenantClaim(), sink, blobs, maxFileSize, minFree, catalogs...)
+	return protect(base, verifier, limiter, sink, catalogs...)
+}
+func protect(base http.Handler, verifier *auth.Verifier, limiter *auth.Limiter, sink audit.Sink, catalogs ...*catalog.Catalog) http.Handler {
 	denied := func(r *http.Request, actor string, status int) {
+		entity := requestEntity(r)
+		if len(catalogs) > 0 {
+			if _, ok := catalogs[0].Get(entity); ok {
+				telemetry.RecordAccessDenied(r.Context(), entity, deniedOperation(r), status)
+			}
+		}
 		if sink != nil {
 			sink.Record(audit.Entry("access_denied", actor, r.Method, r.URL.Path, status))
 		}
@@ -89,6 +107,7 @@ type service struct {
 	sink        audit.Sink
 	blobs       *fileblob.Store
 	maxFileSize int64
+	minFree     int64
 }
 type action func(http.ResponseWriter, *http.Request, catalog.Entry) error
 
@@ -118,25 +137,76 @@ func access(r *http.Request, e catalog.Entry, op string) (*store.Access, bool) {
 }
 
 func (s service) denied(w http.ResponseWriter, r *http.Request) error {
-	return deniedSink(w, r, s.sink)
+	entity := r.PathValue("entity")
+	if _, ok := s.c.Get(entity); !ok {
+		entity = ""
+	}
+	return deniedSink(w, r, s.sink, entity)
 }
-func deniedSink(w http.ResponseWriter, r *http.Request, sink audit.Sink) error {
+func deniedSink(w http.ResponseWriter, r *http.Request, sink audit.Sink, entities ...string) error {
 	id, ok := auth.FromContext(r.Context())
+	status := http.StatusForbidden
 	if sink != nil {
 		actor := "anonymous"
-		status := 403
 		if ok {
 			actor = id.Subject
 		} else {
-			status = 401
+			status = http.StatusUnauthorized
 		}
 		sink.Record(audit.Entry("access_denied", actor, r.Method, r.URL.Path, status))
+	} else if !ok {
+		status = http.StatusUnauthorized
+	}
+	if len(entities) > 0 && entities[0] != "" {
+		telemetry.RecordAccessDenied(r.Context(), entities[0], deniedOperation(r), status)
 	}
 	if !ok {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		return httpx.Fail(401, "Unauthorized")
 	}
 	return httpx.Fail(403, "Forbidden")
+}
+
+func deniedOperation(r *http.Request) string {
+	path := strings.TrimSuffix(r.URL.Path, "/")
+	const prefix = "/api/v1/entities/"
+	rest := strings.TrimPrefix(path, prefix)
+	_, rest, hasEntity := strings.Cut(rest, "/")
+	segments := strings.Split(rest, "/")
+	if hasEntity && len(segments) > 0 && (segments[0] == "trash" || (len(segments) == 2 && segments[1] == "restore")) {
+		return "restore"
+	}
+	if hasEntity && len(segments) == 1 && segments[0] == "query" && r.Method == http.MethodPost {
+		return "read"
+	}
+	if strings.Contains(path, "/files/") && (r.Method == http.MethodPost || r.Method == http.MethodDelete) {
+		return "update"
+	}
+	switch r.Method {
+	case http.MethodGet:
+		return "read"
+	case http.MethodPost, http.MethodPut:
+		return "create"
+	case http.MethodPatch:
+		return "update"
+	case http.MethodDelete:
+		return "delete"
+	default:
+		return "read"
+	}
+}
+
+func requestEntity(r *http.Request) string {
+	if entity := r.PathValue("entity"); entity != "" {
+		return entity
+	}
+	const prefix = "/api/v1/entities/"
+	path := strings.TrimPrefix(r.URL.Path, prefix)
+	if path == r.URL.Path {
+		return ""
+	}
+	entity, _, _ := strings.Cut(path, "/")
+	return entity
 }
 
 func schemaAllowed(r *http.Request, e catalog.Entry) bool {
@@ -152,7 +222,7 @@ func schemaAllowed(r *http.Request, e catalog.Entry) bool {
 }
 
 func (s service) auditRecordDenial(r *http.Request, err error) {
-	if s.sink == nil || auth.Disabled(r.Context()) {
+	if auth.Disabled(r.Context()) {
 		return
 	}
 	status := 0
@@ -167,6 +237,11 @@ func (s service) auditRecordDenial(r *http.Request, err error) {
 		if id, ok := auth.FromContext(r.Context()); ok {
 			actor = id.Subject
 		}
-		s.sink.Record(audit.Entry("access_denied", actor, r.Method, r.URL.Path, status))
+		if s.sink != nil {
+			s.sink.Record(audit.Entry("access_denied", actor, r.Method, r.URL.Path, status))
+		}
+		if _, ok := s.c.Get(r.PathValue("entity")); ok {
+			telemetry.RecordAccessDenied(r.Context(), r.PathValue("entity"), deniedOperation(r), status)
+		}
 	}
 }

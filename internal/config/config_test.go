@@ -69,6 +69,24 @@ func TestFilesMaxSizeConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestFilesMinFreeConfig(t *testing.T) {
+	if Defaults().Files.MinFree != 1<<30 {
+		t.Fatalf("default min_free=%d", Defaults().Files.MinFree)
+	}
+	t.Setenv("ENTITYBASE_AUTH_DISABLED", "true")
+	t.Setenv("ENTITYBASE_FILES_MIN_FREE", "0")
+	cfg, err := Load("")
+	if err != nil || cfg.Files.MinFree != 0 {
+		t.Fatalf("min_free=%d err=%v", cfg.Files.MinFree, err)
+	}
+	for _, value := range []string{"-1", "bad"} {
+		t.Setenv("ENTITYBASE_FILES_MIN_FREE", value)
+		if _, err := Load(""); err == nil {
+			t.Errorf("expected invalid min_free %q", value)
+		}
+	}
+}
 func TestSyncTombstoneRetention(t *testing.T) {
 	if Defaults().Sync.TombstoneRetention != 720*time.Hour {
 		t.Fatal("expected 720 hours of tombstone retention by default")

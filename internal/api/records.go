@@ -303,7 +303,7 @@ func Patch(c *catalog.Catalog, w http.ResponseWriter, r *http.Request, e catalog
 				if len(sinks) > 0 {
 					sink = sinks[0]
 				}
-				return deniedSink(w, r, sink)
+				return deniedSink(w, r, sink, e.Version.Name)
 			}
 		}
 		if err = match(r, rec.Revision); err != nil {

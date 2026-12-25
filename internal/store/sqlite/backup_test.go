@@ -3,11 +3,15 @@ package sqlite
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sandrolain/entitybase/internal/store"
 )
@@ -80,6 +84,219 @@ func TestBackupAndRestore(t *testing.T) {
 	state, err = previous.GetSyncState(ctx)
 	if err != nil || state != oldSecret {
 		t.Fatalf("previous sync secret changed: %v", err)
+	}
+}
+
+func TestBackupRestoreIncludesAndValidatesBlobs(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	livePath := filepath.Join(dir, "live.db")
+	live := openMaintenanceTestDB(t, livePath)
+	defer func() { _ = live.Close() }()
+	id := "018f47a1-7b2c-7abc-8def-0123456789ab"
+	data := []byte("attachment contents")
+	hash := fmt.Sprintf("%x", sha256.Sum256(data))
+	if _, err := live.writer.ExecContext(ctx, "INSERT INTO record_files(id,entity,record_id,field,name,content_type,size,sha256,created_at) VALUES(?,?,?,?,?,?,?,?,?)", id, "notes", "r1", "attachments", "a.txt", "text/plain", len(data), hash, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	filesDir := filepath.Join(dir, "files")
+	shard := id[len(id)-2:]
+	if err := os.MkdirAll(filepath.Join(filesDir, shard), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filesDir, shard, id), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	backup := filepath.Join(dir, "backup.db")
+	if err := BackupWithFiles(ctx, livePath, backup, filesDir, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(backup+".files", shard, id)); err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("backup blob: %q, %v", got, err)
+	}
+	targetDir := filepath.Join(dir, "restore-data")
+	if err := os.Mkdir(targetDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(targetDir, "restored.db")
+	if err := Restore(ctx, backup, target, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(targetDir, "files", shard, id)); err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("restored blob: %q, %v", got, err)
+	}
+	info, err := os.Stat(filepath.Join(targetDir, "files", shard, id))
+	if err != nil || time.Since(info.ModTime()) > time.Minute {
+		t.Fatalf("restored mtime: %v, %v", info, err)
+	}
+	aliasDir := filepath.Join(dir, "aliased-data")
+	if err := os.Mkdir(aliasDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(backup+".files", filepath.Join(aliasDir, "files")); err != nil {
+		t.Fatal(err)
+	}
+	aliasDB := filepath.Join(aliasDir, "target.db")
+	aliasHandle := openMaintenanceTestDB(t, aliasDB)
+	if err := aliasHandle.Close(); err != nil {
+		t.Fatal(err)
+	}
+	aliasOriginal := readMaintenanceFile(t, aliasDB)
+	if err := Restore(ctx, backup, aliasDB, 0); err == nil {
+		t.Fatal("restore accepted files directory alias")
+	}
+	if !bytes.Equal(aliasOriginal, readMaintenanceFile(t, aliasDB)) {
+		t.Fatal("alias rejection modified destination database")
+	}
+	if err := os.WriteFile(filepath.Join(backup+".files", shard, id), []byte("broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	untouched := filepath.Join(dir, "untouched.db")
+	untouchedDB := openMaintenanceTestDB(t, untouched)
+	defer func() { _ = untouchedDB.Close() }()
+	original := readMaintenanceFile(t, untouched)
+	if err := os.Remove(filepath.Join(backup+".files", shard, id)); err != nil {
+		t.Fatal(err)
+	}
+	if err := Restore(ctx, backup, untouched, 0); err == nil {
+		t.Fatal("restore accepted missing blob")
+	}
+	if !bytes.Equal(original, readMaintenanceFile(t, untouched)) {
+		t.Fatal("missing blob restore modified database")
+	}
+	if err := os.WriteFile(filepath.Join(backup+".files", shard, id), []byte("broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Restore(ctx, backup, untouched, 0); err == nil {
+		t.Fatal("restore accepted corrupt blob")
+	}
+	if !bytes.Equal(original, readMaintenanceFile(t, untouched)) {
+		t.Fatal("corrupt blob restore modified database")
+	}
+}
+
+func TestCopyBlobsKeepsExistingBlobOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	const id = "018f47a1-7b2c-7abc-8def-0123456789ab"
+	shard := id[len(id)-2:]
+	source, destination := filepath.Join(dir, "source"), filepath.Join(dir, "destination")
+	for _, root := range []string{source, destination} {
+		if err := os.MkdirAll(filepath.Join(root, shard), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	original := []byte("keep this old destination content")
+	want := []byte("expected replacement blob")
+	if err := os.WriteFile(filepath.Join(destination, shard, id), original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, shard, id), []byte("bad replacement"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	b := backupBlob{ID: id, Size: int64(len(want)), SHA256: fmt.Sprintf("%x", sha256.Sum256(want))}
+	if err := copyBlobs(t.Context(), source, destination, []backupBlob{b}, true); err == nil {
+		t.Fatal("copy accepted mismatched source")
+	}
+	if got := readMaintenanceFile(t, filepath.Join(destination, shard, id)); !bytes.Equal(got, original) {
+		t.Fatalf("existing blob changed: %q", got)
+	}
+	matches, err := filepath.Glob(filepath.Join(destination, shard, ".*.tmp-*"))
+	if err != nil || len(matches) != 0 {
+		t.Fatalf("temporary blobs remain: %v, %v", matches, err)
+	}
+}
+
+func TestBlobVerificationRejectsFIFO(t *testing.T) {
+	dir := t.TempDir()
+	const id = "018f47a1-7b2c-7abc-8def-0123456789ab"
+	shard := id[len(id)-2:]
+	if err := os.MkdirAll(filepath.Join(dir, shard), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(dir, shard, id), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := verifyBlobs(t.Context(), dir, []backupBlob{{ID: id}}); err == nil {
+		t.Fatal("verification accepted FIFO")
+	}
+}
+
+func TestBackupRetriesMissingBlobAndRejectsExistingFilesDestination(t *testing.T) {
+	dir := t.TempDir()
+	livePath := filepath.Join(dir, "live.db")
+	live := openMaintenanceTestDB(t, livePath)
+	defer func() { _ = live.Close() }()
+	id := "018f47a1-7b2c-7abc-8def-0123456789ab"
+	data := []byte("gone")
+	if _, err := live.writer.Exec("INSERT INTO record_files(id,entity,record_id,field,name,content_type,size,sha256,created_at) VALUES(?,?,?,?,?,?,?,?,?)", id, "notes", "r1", "f", "a", "text/plain", len(data), fmt.Sprintf("%x", sha256.Sum256(data)), time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if err := BackupWithFiles(t.Context(), livePath, filepath.Join(dir, "missing.db"), filepath.Join(dir, "absent-files"), 0); err == nil {
+		t.Fatal("backup accepted missing live blob")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "missing.db")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("partial database remains: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "missing.db.files")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("partial files remain: %v", err)
+	}
+	dest := filepath.Join(dir, "existing.db")
+	if err := os.Mkdir(dest+".files", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := BackupWithFiles(t.Context(), livePath, dest, filepath.Join(dir, "absent-files"), 0); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("existing files destination: %v", err)
+	}
+}
+
+func TestBackupRetryClearsFilesStateWhenLaterSnapshotHasNoBlobs(t *testing.T) {
+	dir := t.TempDir()
+	livePath := filepath.Join(dir, "live.db")
+	live := openMaintenanceTestDB(t, livePath)
+	defer func() { _ = live.Close() }()
+	const id = "018f47a1-7b2c-7abc-8def-0123456789ab"
+	data := bytes.Repeat([]byte{0x5a}, 16<<20)
+	hash := fmt.Sprintf("%x", sha256.Sum256(data))
+	if _, err := live.writer.Exec("INSERT INTO record_files(id,entity,record_id,field,name,content_type,size,sha256,created_at) VALUES(?,?,?,?,?,?,?,?,?)", id, "notes", "r1", "f", "a", "text/plain", len(data), hash, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	filesDir := filepath.Join(dir, "files")
+	shard := id[len(id)-2:]
+	if err := os.MkdirAll(filepath.Join(filesDir, shard), 0700); err != nil {
+		t.Fatal(err)
+	}
+	blobPath := filepath.Join(filesDir, shard, id)
+	if err := os.WriteFile(blobPath, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	backup := filepath.Join(dir, "backup.db")
+	watchDone := make(chan error, 1)
+	go func() {
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			matches, _ := filepath.Glob(filepath.Join(dir, ".entitybase-backup-*", "snapshot.files", "*", ".*.tmp-*"))
+			if len(matches) > 0 {
+				if err := os.Truncate(blobPath, 0); err != nil {
+					watchDone <- err
+					return
+				}
+				_, err := live.writer.Exec("DELETE FROM record_files WHERE id=?", id)
+				watchDone <- err
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+		watchDone <- fmt.Errorf("did not observe first blob copy")
+	}()
+	if err := BackupWithFiles(t.Context(), livePath, backup, filesDir, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-watchDone; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(backup + ".files"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("backup published stale files directory: %v", err)
 	}
 }
 

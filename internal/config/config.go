@@ -32,6 +32,7 @@ type Config struct {
 }
 type FilesConfig struct {
 	MaxSize int64 `yaml:"max_size"`
+	MinFree int64 `yaml:"min_free"`
 }
 type SyncConfig struct {
 	TombstoneRetention time.Duration `yaml:"tombstone_retention"`
@@ -62,7 +63,7 @@ type TelemetryConfig struct {
 }
 
 func Defaults() Config {
-	return Config{DataAddress: "127.0.0.1:8080", AdminAddress: "127.0.0.1:8081", DataDir: "./data", BusyTimeout: 5 * time.Second, Synchronous: "NORMAL", ReadPoolSize: 4, ShutdownTimeout: 10 * time.Second, MaxBodySize: 10 << 20, Files: FilesConfig{MaxSize: 100 << 20}, Telemetry: TelemetryConfig{Headers: map[string]string{}}, Auth: DefaultAuthConfig(), RateLimit: RateLimitConfig{RequestsPerSecond: 20, Burst: 40}, Sync: SyncConfig{TombstoneRetention: 720 * time.Hour}}
+	return Config{DataAddress: "127.0.0.1:8080", AdminAddress: "127.0.0.1:8081", DataDir: "./data", BusyTimeout: 5 * time.Second, Synchronous: "NORMAL", ReadPoolSize: 4, ShutdownTimeout: 10 * time.Second, MaxBodySize: 10 << 20, Files: FilesConfig{MaxSize: 100 << 20, MinFree: 1 << 30}, Telemetry: TelemetryConfig{Headers: map[string]string{}}, Auth: DefaultAuthConfig(), RateLimit: RateLimitConfig{RequestsPerSecond: 20, Burst: 40}, Sync: SyncConfig{TombstoneRetention: 720 * time.Hour}}
 }
 
 // Load reads an optional YAML file, applies ENTITYBASE_* overrides, and validates the result.
@@ -173,6 +174,13 @@ func Load(path string) (Config, error) {
 		}
 		c.Files.MaxSize = n
 	}
+	if v, ok := os.LookupEnv("ENTITYBASE_FILES_MIN_FREE"); ok {
+		n, e := strconv.ParseInt(v, 10, 64)
+		if e != nil {
+			return Config{}, fmt.Errorf("FILES_MIN_FREE: %w", e)
+		}
+		c.Files.MinFree = n
+	}
 	if v, ok := os.LookupEnv("ENTITYBASE_TELEMETRY_INSECURE"); ok {
 		b, e := strconv.ParseBool(v)
 		if e != nil {
@@ -196,7 +204,7 @@ func (c Config) Validate() error {
 	if c.DataAddress == "" || c.AdminAddress == "" || c.DataDir == "" {
 		return fmt.Errorf("addresses and data_dir are required")
 	}
-	if c.BusyTimeout < 0 || c.ShutdownTimeout <= 0 || c.ReadPoolSize < 1 || c.MaxBodySize < 1 || c.Files.MaxSize <= 0 {
+	if c.BusyTimeout < 0 || c.ShutdownTimeout <= 0 || c.ReadPoolSize < 1 || c.MaxBodySize < 1 || c.Files.MaxSize <= 0 || c.Files.MinFree < 0 {
 		return fmt.Errorf("timeouts, pool size, body size, and files.max_size must be positive")
 	}
 	if c.Synchronous != "NORMAL" && c.Synchronous != "FULL" {

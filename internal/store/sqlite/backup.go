@@ -3,19 +3,37 @@ package sqlite
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"time"
+
+	"github.com/sandrolain/entitybase/internal/files"
 )
 
 // Backup publishes a consistent snapshot without replacing an existing path.
 func Backup(ctx context.Context, source, destination string, timeout time.Duration) error {
+	return BackupWithFiles(ctx, source, destination, "", timeout)
+}
+
+// BackupWithFiles includes blobs referenced by each database snapshot. A missing
+// live blob can mean the server's collector raced the snapshot; retry it.
+func BackupWithFiles(ctx context.Context, source, destination, liveFiles string, timeout time.Duration) error {
 	if _, err := os.Lstat(destination); err == nil {
 		return fmt.Errorf("backup destination %q already exists: %w", destination, os.ErrExist)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	filesDestination := destination + ".files"
+	if _, err := os.Lstat(filesDestination); err == nil {
+		return fmt.Errorf("backup files destination %q already exists: %w", filesDestination, os.ErrExist)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -25,21 +43,70 @@ func Backup(ctx context.Context, source, destination string, timeout time.Durati
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	staged := filepath.Join(dir, "snapshot.db")
-	if err := snapshotFile(ctx, source, staged, timeout, false); err != nil {
-		return fmt.Errorf("create backup: %w", err)
+	stagedFiles := filepath.Join(dir, "snapshot.files")
+	hasFiles := false
+	for attempt := 0; attempt < 5; attempt++ {
+		hasFiles = false
+		_ = os.Remove(staged)
+		_ = os.RemoveAll(stagedFiles)
+		if err := snapshotFile(ctx, source, staged, timeout, false); err != nil {
+			return fmt.Errorf("create backup: %w", err)
+		}
+		blobs, err := snapshotBlobs(ctx, staged, timeout)
+		if err != nil {
+			return err
+		}
+		if len(blobs) == 0 {
+			break
+		}
+		hasFiles = true
+		if err := copyBlobs(ctx, liveFiles, stagedFiles, blobs, false); err == nil {
+			break
+		} else if attempt == 4 {
+			return fmt.Errorf("copy backup files after 5 snapshots: %w", err)
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if hasFiles {
+		if err := os.Chmod(stagedFiles, 0700); err != nil {
+			return err
+		}
+		if err := syncTree(stagedFiles); err != nil {
+			return err
+		}
+		if err := os.Rename(stagedFiles, filesDestination); err != nil {
+			return fmt.Errorf("publish backup files: %w", err)
+		}
+		if err := syncDirectory(filepath.Dir(filesDestination)); err != nil {
+			_ = os.RemoveAll(filesDestination)
+			return err
+		}
+	}
 	if err := os.Link(staged, destination); err != nil {
+		if hasFiles {
+			_ = os.RemoveAll(filesDestination)
+			_ = syncDirectory(filepath.Dir(filesDestination))
+		}
 		return fmt.Errorf("publish backup: %w", err)
 	}
-	return syncDirectory(filepath.Dir(destination))
+	if err := syncDirectory(filepath.Dir(destination)); err != nil {
+		_ = os.Remove(destination)
+		if hasFiles {
+			_ = os.RemoveAll(filesDestination)
+		}
+		return err
+	}
+	return nil
 }
 
 // Restore requires the caller to hold the data directory lock.
 func Restore(ctx context.Context, source, destination string, timeout time.Duration) error {
 	if err := rejectRestoreSourceAliases(source, destination); err != nil {
+		return err
+	}
+	if err := rejectRestoreFilesAlias(source, destination); err != nil {
 		return err
 	}
 	dir, err := os.MkdirTemp(filepath.Dir(destination), ".entitybase-restore-*")
@@ -53,6 +120,18 @@ func Restore(ctx context.Context, source, destination string, timeout time.Durat
 	}
 	if err := prepareRestore(ctx, staged, timeout); err != nil {
 		return fmt.Errorf("validate and prepare restore: %w", err)
+	}
+	blobs, err := snapshotBlobs(ctx, staged, timeout)
+	if err != nil {
+		return err
+	}
+	if len(blobs) != 0 {
+		if err := verifyBlobs(ctx, source+".files", blobs); err != nil {
+			return fmt.Errorf("validate restore files: %w", err)
+		}
+		if err := copyBlobs(ctx, source+".files", filepath.Join(filepath.Dir(destination), "files"), blobs, true); err != nil {
+			return fmt.Errorf("restore files: %w", err)
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -69,6 +148,43 @@ func Restore(ctx context.Context, source, destination string, timeout time.Durat
 		return fmt.Errorf("replace database: %w", err)
 	}
 	return syncDirectories(filepath.Dir(staged), filepath.Dir(destination))
+}
+
+func rejectRestoreFilesAlias(source, destination string) error {
+	backupFiles := source + ".files"
+	dataFiles := filepath.Join(filepath.Dir(destination), "files")
+	a, err := resolvedPath(backupFiles)
+	if err != nil {
+		return err
+	}
+	b, err := resolvedPath(dataFiles)
+	if err != nil {
+		return err
+	}
+	if a == b {
+		return fmt.Errorf("restore files directory %q aliases backup files %q", dataFiles, backupFiles)
+	}
+	return nil
+}
+
+func resolvedPath(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err == nil {
+		return filepath.Clean(resolved), nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	parent, base := filepath.Dir(abs), filepath.Base(abs)
+	parent, err = filepath.EvalSymlinks(parent)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(parent, base), nil
 }
 
 func rejectRestoreSourceAliases(source, destination string) error {
@@ -110,6 +226,207 @@ func syncDirectories(paths ...string) error {
 		err = errors.Join(err, syncDirectory(path))
 	}
 	return err
+}
+
+type backupBlob struct {
+	ID     string
+	Size   int64
+	SHA256 string
+}
+
+func snapshotBlobs(ctx context.Context, path string, timeout time.Duration) ([]backupBlob, error) {
+	db, err := maintenanceDB(path, "ro", timeout)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = db.Close() }()
+	rows, err := db.QueryContext(ctx, "SELECT id,size,sha256 FROM record_files ORDER BY id")
+	if err != nil {
+		// Databases made before file support have no record_files table.
+		if strings.Contains(strings.ToLower(err.Error()), "no such table") {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []backupBlob
+	for rows.Next() {
+		var b backupBlob
+		if err := rows.Scan(&b.ID, &b.Size, &b.SHA256); err != nil {
+			return nil, err
+		}
+		if !files.ValidID(b.ID) || b.Size < 0 {
+			return nil, fmt.Errorf("invalid file metadata for blob %q", b.ID)
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+func verifyBlobs(ctx context.Context, dir string, blobs []backupBlob) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	for _, b := range blobs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		name, _ := files.BlobPath(b.ID)
+		f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			return fmt.Errorf("blob %s: %w", b.ID, err)
+		}
+		info, statErr := f.Stat()
+		if statErr != nil || !info.Mode().IsRegular() {
+			_ = f.Close()
+			if statErr != nil {
+				return statErr
+			}
+			return fmt.Errorf("blob %s is not a regular file", b.ID)
+		}
+		h := sha256.New()
+		n, copyErr := io.Copy(h, f)
+		closeErr := f.Close()
+		if err := errors.Join(copyErr, closeErr); err != nil {
+			return err
+		}
+		if n != b.Size || fmt.Sprintf("%x", h.Sum(nil)) != strings.ToLower(b.SHA256) {
+			return fmt.Errorf("blob %s size or sha256 mismatch", b.ID)
+		}
+	}
+	return nil
+}
+
+func copyBlobs(ctx context.Context, source, destination string, blobs []backupBlob, preserveExisting bool) error {
+	if err := os.MkdirAll(destination, 0700); err != nil {
+		return err
+	}
+	src, err := os.OpenRoot(source)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = src.Close() }()
+	dst, err := os.OpenRoot(destination)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dst.Close() }()
+	for _, b := range blobs {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		name, _ := files.BlobPath(b.ID)
+		shard := filepath.Dir(name)
+		if err := dst.MkdirAll(shard, 0700); err != nil {
+			return err
+		}
+		if preserveExisting {
+			if f, err := dst.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0); err == nil {
+				info, statErr := f.Stat()
+				h := sha256.New()
+				n, e := io.Copy(h, f)
+				ce := f.Close()
+				if err := errors.Join(statErr, e, ce); err != nil {
+					return err
+				}
+				if !info.Mode().IsRegular() {
+					return fmt.Errorf("existing blob %s is not a regular file", b.ID)
+				}
+				if n == b.Size && fmt.Sprintf("%x", h.Sum(nil)) == strings.ToLower(b.SHA256) {
+					continue
+				}
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		in, err := src.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			return fmt.Errorf("blob %s: %w", b.ID, err)
+		}
+		info, err := in.Stat()
+		if err != nil || !info.Mode().IsRegular() {
+			_ = in.Close()
+			if err != nil {
+				return err
+			}
+			return fmt.Errorf("blob %s is not a regular file", b.ID)
+		}
+		tmp := filepath.Join(shard, fmt.Sprintf(".%s.tmp-%d", filepath.Base(name), time.Now().UnixNano()))
+		out, err := dst.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			_ = in.Close()
+			return err
+		}
+		published := false
+		defer func() {
+			if !published {
+				_ = dst.Remove(tmp)
+			}
+		}()
+		h := sha256.New()
+		n, e := io.Copy(io.MultiWriter(out, h), in)
+		e = errors.Join(e, in.Close(), out.Sync(), out.Close())
+		if e == nil && (n != b.Size || fmt.Sprintf("%x", h.Sum(nil)) != strings.ToLower(b.SHA256)) {
+			e = fmt.Errorf("blob %s size or sha256 mismatch", b.ID)
+		}
+		if e != nil {
+			return e
+		}
+		if err := syncRootDir(dst, shard); err != nil {
+			return err
+		}
+		if err := dst.Rename(tmp, name); err != nil {
+			return err
+		}
+		published = true
+		if err := syncRootDir(dst, shard); err != nil {
+			return err
+		}
+	}
+	return syncRootDir(dst, ".")
+}
+
+func syncRootDir(root *os.Root, path string) error {
+	d, err := root.Open(path)
+	if err != nil {
+		return err
+	}
+	return errors.Join(d.Sync(), d.Close())
+}
+func syncTree(path string) error {
+	r, err := os.OpenRoot(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = r.Close() }()
+	d, err := r.Open(".")
+	if err != nil {
+		return err
+	}
+	entries, err := d.ReadDir(-1)
+	err = errors.Join(err, d.Close())
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			if err := syncRootDir(r, e.Name()); err != nil {
+				return err
+			}
+		} else {
+			f, err := r.Open(e.Name())
+			if err != nil {
+				return err
+			}
+			err = errors.Join(f.Sync(), f.Close())
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return syncRootDir(r, ".")
 }
 
 func maintenanceDB(path, mode string, timeout time.Duration) (*sql.DB, error) {

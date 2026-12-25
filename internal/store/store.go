@@ -171,6 +171,7 @@ type SyncState struct {
 type Store interface {
 	FireSchedules(context.Context, time.Time, int) (int, error)
 	DueDeliveries(context.Context, time.Time, int) ([]Delivery, error)
+	PendingDeliveries(context.Context) (int64, error)
 	CompleteDelivery(context.Context, string) error
 	FailDelivery(context.Context, string, string, time.Time, bool) error
 	ListDeliveries(context.Context, string, int) ([]Delivery, error)

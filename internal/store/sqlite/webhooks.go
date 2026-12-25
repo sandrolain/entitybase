@@ -409,6 +409,12 @@ func (d *DB) DueDeliveries(ctx context.Context, now time.Time, limit int) ([]sto
 	return listDeliveries(ctx, d.reader, "pending", limit, true, now)
 }
 
+func (d *DB) PendingDeliveries(ctx context.Context) (int64, error) {
+	var count int64
+	err := d.reader.QueryRowContext(ctx, "SELECT count(*) FROM outbox WHERE status='pending'").Scan(&count)
+	return count, mapError(err)
+}
+
 func (d *DB) CompleteDelivery(ctx context.Context, id string) error {
 	result, err := d.writer.ExecContext(ctx, "DELETE FROM outbox WHERE id=?", id)
 	return affected(result, err)

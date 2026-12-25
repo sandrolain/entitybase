@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"mime/multipart"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sandrolain/entitybase/internal/api"
@@ -42,6 +44,102 @@ func uploadRequest(t *testing.T, f fixture, blobs *files.Store, user, path, name
 		t.Fatalf("upload as %s got %d want %d: %s", user, w.Code, want, w.Body.String())
 	}
 	return w
+}
+
+func TestUploadMinFreeChecksBeforeAndAfterWrite(t *testing.T) {
+	f := setup(t, true)
+	fileDefinition := strings.TrimSuffix(definition, "}") + `,"files":{"attachment":{"types":["text/plain"]}}}`
+	f.publish(t, fileDefinition, 201)
+	path := f.create(t, "owner", "draft", 201).Header().Get("Location") + "/files/attachment"
+	blobs, err := files.Open(filepath.Join(t.TempDir(), "blobs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = blobs.Close() }()
+	old := api.AvailableFileSpace
+	t.Cleanup(func() { api.AvailableFileSpace = old })
+	api.AvailableFileSpace = func(string) (int64, error) { return 10, nil }
+	h := api.HandlerWithFilesMinFree(1<<20, f.verifier, nil, nil, blobs, 16, 11, f.catalog)
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	p, _ := mw.CreateFormFile("file", "a.txt")
+	_, _ = p.Write([]byte("x"))
+	_ = mw.Close()
+	r := httptest.NewRequest(http.MethodPost, path, &body)
+	r.Header.Set("Content-Type", mw.FormDataContentType())
+	r.Header.Set("Authorization", "Bearer "+f.tokens["owner"])
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusInsufficientStorage {
+		t.Fatalf("precheck status=%d body=%s", w.Code, w.Body.String())
+	}
+
+	calls := 0
+	api.AvailableFileSpace = func(string) (int64, error) {
+		calls++
+		if calls == 1 {
+			return 12, nil
+		}
+		return 10, nil
+	}
+	h = api.HandlerWithFilesMinFree(1<<20, f.verifier, nil, nil, blobs, 16, 11, f.catalog)
+	body.Reset()
+	mw = multipart.NewWriter(&body)
+	p, _ = mw.CreateFormFile("file", "a.txt")
+	_, _ = p.Write([]byte("x"))
+	_ = mw.Close()
+	r = httptest.NewRequest(http.MethodPost, path, &body)
+	r.Header.Set("Content-Type", mw.FormDataContentType())
+	r.Header.Set("Authorization", "Bearer "+f.tokens["owner"])
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusInsufficientStorage || calls != 2 {
+		t.Fatalf("postcheck status=%d calls=%d body=%s", w.Code, calls, w.Body.String())
+	}
+	entries, err := os.ReadDir(blobs.Directory())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() && entry.Name() != "tmp" && entry.Name() != "orphans" {
+			children, err := os.ReadDir(filepath.Join(blobs.Directory(), entry.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(children) != 0 {
+				t.Fatalf("blob remains after rejected upload: %s", entry.Name())
+			}
+		}
+	}
+}
+
+func TestUploadMinFreeZeroDisablesCheck(t *testing.T) {
+	f := setup(t, true)
+	fileDefinition := strings.TrimSuffix(definition, "}") + `,"files":{"attachment":{"types":["text/plain"]}}}`
+	f.publish(t, fileDefinition, 201)
+	path := f.create(t, "owner", "draft", 201).Header().Get("Location") + "/files/attachment"
+	blobs, err := files.Open(filepath.Join(t.TempDir(), "blobs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = blobs.Close() }()
+	old := api.AvailableFileSpace
+	t.Cleanup(func() { api.AvailableFileSpace = old })
+	calls := 0
+	api.AvailableFileSpace = func(string) (int64, error) { calls++; return 0, nil }
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	p, _ := mw.CreateFormFile("file", "a.txt")
+	_, _ = p.Write([]byte("x"))
+	_ = mw.Close()
+	r := httptest.NewRequest(http.MethodPost, path, &body)
+	r.Header.Set("Content-Type", mw.FormDataContentType())
+	r.Header.Set("Authorization", "Bearer "+f.tokens["owner"])
+	w := httptest.NewRecorder()
+	api.HandlerWithFilesMinFree(1<<20, f.verifier, nil, nil, blobs, 16, 0, f.catalog).ServeHTTP(w, r)
+	if w.Code != http.StatusCreated || calls != 0 {
+		t.Fatalf("status=%d statfs calls=%d body=%s", w.Code, calls, w.Body.String())
+	}
 }
 
 func TestDeleteFileAfterFieldDeclarationRemoved(t *testing.T) {
@@ -128,8 +226,18 @@ func TestFileEndpoints(t *testing.T) {
 		t.Fatalf("range response: %d %q %v", gw.Code, gw.Body.String(), gw.Header())
 	}
 	uploadRequest(t, f, blobs, "owner", uploadPath, "b.txt", "two", `"2"`, 201)
-	if _, err := blobs.Open(meta.ID); err == nil {
-		t.Fatal("replaced blob still exists")
+	if old, err := blobs.Open(meta.ID); err != nil {
+		t.Fatalf("replaced blob missing during grace period: %v", err)
+	} else {
+		_ = old.Close()
+	}
+	if _, err := blobs.Sweep(context.Background(), time.Now().Add(-24*time.Hour), f.db.ExistingFiles); err != nil {
+		t.Fatalf("cleanup after replacement: %v", err)
+	}
+	if old, err := blobs.Open(meta.ID); err != nil {
+		t.Fatalf("cleanup removed replaced blob during grace period: %v", err)
+	} else {
+		_ = old.Close()
 	}
 	current := f.req(t, f.data, "owner", "GET", path, "", "", 200).Header().Get("ETag")
 	uploadRequest(t, f, blobs, "owner", uploadPath, "bad.txt", "three", `"1"`, 412)
@@ -149,7 +257,7 @@ func TestFileEndpoints(t *testing.T) {
 	}
 	blobCount := 0
 	for _, ent := range entries {
-		if ent.IsDir() && ent.Name() != "tmp" {
+		if ent.IsDir() && len(ent.Name()) == 2 {
 			shard, readErr := os.ReadDir(filepath.Join(root, ent.Name()))
 			if readErr != nil {
 				t.Fatal(readErr)
@@ -157,8 +265,8 @@ func TestFileEndpoints(t *testing.T) {
 			blobCount += len(shard)
 		}
 	}
-	if blobCount != 1 {
-		t.Fatalf("found %d blobs after failed uploads, want only the replacement", blobCount)
+	if blobCount != 2 {
+		t.Fatalf("found %d blobs after failed uploads and replacement, want old and new", blobCount)
 	}
 
 	gallery := path + "/files/gallery"
@@ -197,6 +305,19 @@ func TestFileEndpoints(t *testing.T) {
 		}
 	}
 	deleteFile(204)
+	if body, err := blobs.Open(fileID); err != nil {
+		t.Fatalf("removed blob missing during grace period: %v", err)
+	} else {
+		_ = body.Close()
+	}
+	if _, err := blobs.Sweep(context.Background(), time.Now().Add(-24*time.Hour), f.db.ExistingFiles); err != nil {
+		t.Fatalf("cleanup after removal: %v", err)
+	}
+	if body, err := blobs.Open(fileID); err != nil {
+		t.Fatalf("cleanup removed deleted blob during grace period: %v", err)
+	} else {
+		_ = body.Close()
+	}
 	deleteFile(404)
 	f.req(t, f.data, "owner", "POST", path+"/other/attachment", "{}", "", 404)
 	// Restore dispatch shares the POST pattern with upload routes.

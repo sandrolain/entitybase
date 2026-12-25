@@ -6,6 +6,13 @@ tasks:
       - mkdir -p bin
       - |
         CGO_ENABLED=0 go build -trimpath -ldflags "-X main.version={{.VERSION | default "dev"}}" -o bin/entitybase ./cmd/entitybase
+  build:all:
+    desc: Compile for every supported platform
+    cmds:
+      - for: [linux/amd64, linux/arm64, darwin/amd64, darwin/arm64]
+        cmd: |
+          p="{{.ITEM}}"
+          CGO_ENABLED=0 GOOS="${p%/*}" GOARCH="${p#*/}" go build -trimpath -o /dev/null ./cmd/entitybase
   run:
     cmds:
       - go run ./cmd/entitybase serve

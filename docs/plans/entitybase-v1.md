@@ -130,7 +130,7 @@ Obiettivo: un binario che si avvia, apre il database e applica le tabelle di sis
 - [x] Nessun token, segreto o contenuto dei record negli attributi di telemetria
 - [x] `.tool-versions`: aggiungere Task, golangci-lint e govulncheck
 - [x] `Taskfile.yml`: `build`, `run`, `test`, `test:integration`, `lint`, `vuln`, `docker:build`, `compose:up`, `compose:down`
-- [ ] Test di integrazione con `//go:build integration` e `testcontainers-go`: immagine di entitybase, Authelia (dalla fase 3), collector OTLP
+- [x] Test di integrazione con `//go:build integration` e `testcontainers-go`: immagine di entitybase, Authelia (dalla fase 3), collector OTLP
 - [x] Emittente di test nel codice di prova, con JWKS proprio: token per utenti, ruoli e tenant diversi, compresi scaduti e firmati male
 - [x] `Dockerfile` multi-stage: `CGO_ENABLED=0`, immagine finale minima, utente non root, volume per database e file; `.dockerignore`
 - [x] `deploy/compose/compose.yaml`: entitybase e OpenObserve (versioni fissate, porte pubblicate solo su `127.0.0.1`, credenziali di sviluppo in `.env` non versionato, con `.env.example`); verificare porta e header dell'ingestione gRPC
@@ -392,12 +392,24 @@ Aperti dopo la revisione:
 
 Dipende da: fasi 1-7.
 
-- [ ] Estensione di `entitybase backup` alla copia dei file, con procedura di ripristino
-- [ ] Metriche OpenTelemetry: latenza query, refresh per `kid` sconosciuto, `403` per entità e operazione, tempo di swap del registry
-- [ ] README completato con riferimento di API, definizioni, file, webhook e MCP
-- [ ] CI estesa con lint e build multipiattaforma
+- [x] Estensione di `entitybase backup` alla copia dei file, con procedura di ripristino
+- [x] Metriche OpenTelemetry: latenza query, refresh per `kid` sconosciuto, `403` per entità e operazione, tempo di swap del registry
+- [x] README completato con riferimento di API, definizioni, file, webhook e MCP
+- [x] CI estesa con lint e build multipiattaforma
 
 **Fatto quando:** seguendo solo il README si passa da zero a un'entità protetta e funzionante, e un backup ripristinato supera i test.
+
+Note aperte:
+
+- Il percorso iniziale del README (Compose e Authelia, con login nel browser) non è stato rifatto da zero.
+- Il ripristino conserva il database precedente in `.bak`, ma non garantisce i suoi blob: la pulizia li elimina se non sono più citati.
+- Un arresto durante il backup può lasciare la sola directory `.files`: va rimossa a mano.
+
+Decisioni sui limiti:
+
+- Coda webhook: nessun tetto; gauge `entitybase.webhook.pending` e warning oltre 1000.
+- Disco: nessuna quota per tenant; upload rifiutati con 507 sotto `files.min_free` (default 1 GiB).
+- Blackout: i blob rimossi o sostituiti si cancellano dopo 24 ore (marker in `files/orphans/`); `synchronous` resta `NORMAL`.
 
 ### Fase 9 (successiva alla v1.0): CLI `entitybasectl`
 

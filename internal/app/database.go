@@ -44,7 +44,7 @@ func lockDataDir(dir string) (*os.File, error) {
 }
 
 func Backup(ctx context.Context, c config.Config, file string) error {
-	return sqlite.Backup(ctx, databasePath(c.DataDir), file, c.BusyTimeout)
+	return sqlite.BackupWithFiles(ctx, databasePath(c.DataDir), file, filepath.Join(c.DataDir, "files"), c.BusyTimeout)
 }
 
 func Restore(ctx context.Context, c config.Config, file string) (err error) {

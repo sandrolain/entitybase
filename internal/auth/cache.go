@@ -11,6 +11,7 @@ import (
 
 	"github.com/lestrrat-go/jwx/v3/jwk"
 	"github.com/sandrolain/entitybase/internal/config"
+	"github.com/sandrolain/entitybase/internal/telemetry"
 )
 
 const (
@@ -19,8 +20,9 @@ const (
 )
 
 type refreshFlight struct {
-	done chan struct{}
-	err  error
+	done       chan struct{}
+	err        error
+	unknownKid bool
 }
 
 type keyCache struct {
@@ -80,7 +82,7 @@ func (c *keyCache) key(ctx context.Context, kid string) (jwk.Key, error) {
 			}
 			return nil, errors.New("unknown JWT key ID")
 		}
-		flight := c.startRefreshLocked()
+		flight := c.startRefreshLocked(!found)
 		c.mu.Unlock()
 		go c.refresh(context.WithoutCancel(ctx), flight)
 		select {
@@ -105,7 +107,7 @@ func (c *keyCache) reload(ctx context.Context) error {
 			return ctx.Err()
 		}
 	}
-	flight := c.startRefreshLocked()
+	flight := c.startRefreshLocked(false)
 	c.mu.Unlock()
 	go c.refresh(context.WithoutCancel(ctx), flight)
 	select {
@@ -117,8 +119,8 @@ func (c *keyCache) reload(ctx context.Context) error {
 }
 
 // startRefreshLocked registers the single in-flight fetch while holding mu.
-func (c *keyCache) startRefreshLocked() *refreshFlight {
-	flight := &refreshFlight{done: make(chan struct{})}
+func (c *keyCache) startRefreshLocked(unknownKid bool) *refreshFlight {
+	flight := &refreshFlight{done: make(chan struct{}), unknownKid: unknownKid}
 	c.flight = flight
 	c.attemptedAt = c.now()
 	return flight
@@ -128,6 +130,13 @@ func (c *keyCache) refresh(ctx context.Context, flight *refreshFlight) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	keys, err := c.fetch(ctx)
+	if flight.unknownKid {
+		result := "ok"
+		if err != nil {
+			result = "error"
+		}
+		telemetry.RecordUnknownKIDRefresh(ctx, result)
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.refreshFailed = err != nil

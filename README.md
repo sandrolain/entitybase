@@ -2,20 +2,159 @@
 
 Entitybase è un server HTTP per definire entità JSON, validarne i record e controllarne l'accesso con regole per utente. Usa SQLite per i dati e separa l'API dati da quella amministrativa.
 
-## Avvio
+## Avvio con Compose e Authelia
 
-L'autenticazione è attiva per impostazione predefinita. Per collegare il proprio IdP configura `ENTITYBASE_AUTH_ISSUER`, `ENTITYBASE_AUTH_AUDIENCE`, `ENTITYBASE_AUTH_ADMIN_ROLE` e una sorgente JWKS (`ENTITYBASE_AUTH_JWKS_URL` oppure `ENTITYBASE_AUTH_JWKS_FILE`).
-
-Il limite globale dichiarativo per la dimensione dei file è configurabile in byte con `ENTITYBASE_FILES_MAX_SIZE` (default: 104857600).
-
-Per una prova solo locale puoi disabilitare l'autenticazione. Il nome esatto dell'opzione è `ENTITYBASE_AUTH_DISABLED`; la configurazione impone che entrambe le API ascoltino su loopback:
+Il repository specifica tramite mise Go 1.27.5 e Task 3.55.0 in `.tool-versions`. Servono inoltre Docker Compose, OpenSSL e Python 3 (usato dal comando per leggere il claim `sub`). Dalla radice del repository:
 
 ```bash
-task build
-ENTITYBASE_AUTH_DISABLED=true ./bin/entitybase serve
+mise install
+cp deploy/compose/.env.example deploy/compose/.env
+task compose:up
+task compose:token
 ```
 
-Per un IdP e un ambiente di prova locali, segui [deploy/compose/README.md](deploy/compose/README.md). In breve: copia `deploy/compose/.env.example` in `deploy/compose/.env`, poi dalla radice esegui `task compose:up`. Per ottenere il token di sviluppo usa `task compose:token`.
+`task compose:up` genera certificato e chiavi locali e avvia Compose. `task compose:token` apre il login Authelia nel browser: accedi come `anna` con password `Dev-Passw0rd!local`, quindi accetta il consenso. Copia il token stampato e impostalo nella shell:
+
+```bash
+export ENTITYBASE_TOKEN='incolla-qui-il-token'
+task compose:entities
+```
+
+`compose:entities` applica le definizioni `projects`, `tasks` e `reminders` all'API admin. Per verificare l'API dati con una prima richiesta protetta:
+
+```bash
+curl -i 'http://127.0.0.1:8080/api/v1/entities/projects?limit=5' \
+  -H "Authorization: Bearer $ENTITYBASE_TOKEN"
+```
+
+Per creare un progetto:
+
+```bash
+curl -i -X POST http://127.0.0.1:8080/api/v1/entities/projects \
+  -H "Authorization: Bearer $ENTITYBASE_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data '{"name":"Demo","members":[],"status":"active"}'
+```
+
+La risposta di creazione include `Location`. Gli URL HTTPS del gateway, il certificato autofirmato e le credenziali di sviluppo sono documentati in [deploy/compose/README.md](deploy/compose/README.md). Arresta l'ambiente con `task compose:down`.
+
+Per un IdP proprio servono issuer, audience, ruolo admin e una sola sorgente JWKS (`ENTITYBASE_AUTH_JWKS_URL` o `ENTITYBASE_AUTH_JWKS_FILE`). Per lo sviluppo senza autenticazione si può usare `ENTITYBASE_AUTH_DISABLED=true`; in tal caso entrambe le API devono ascoltare su loopback. Consulta la tabella delle variabili qui sotto.
+
+## Rotte HTTP
+
+Le rotte dati sono sotto `/api/v1/entities/{entity}` e applicano le regole definite dall'entità. `{id}` identifica un record; `{field}` un campo file; `{fileId}` un file.
+
+| Metodo e percorso | Operazione richiesta | Uso |
+|---|---|---|
+| `GET /healthz` | nessuna | Liveness; risponde `204` se il processo serve richieste. |
+| `GET /readyz` | nessuna | Readiness; risponde `204` se il database risponde. |
+| `GET /api/v1/entities/{entity}` | `read` | Elenco con filtri e paginazione. |
+| `POST /api/v1/entities/{entity}` | `create` | Crea un record; risposta `201` e `Location`. |
+| `POST /api/v1/entities/{entity}/query` | `read` | Elenco con parametri nel JSON, utile per filtri strutturati. |
+| `GET /api/v1/entities/{entity}/{id}` | `read` | Legge un record. |
+| `PUT /api/v1/entities/{entity}/{id}` | `create` | Crea con UUIDv7 scelto dal client; supporta retry idempotente. |
+| `PATCH /api/v1/entities/{entity}/{id}` | `update` | Modifica parziale; `update` deve valere prima e dopo. |
+| `DELETE /api/v1/entities/{entity}/{id}` | `delete` | Elimina o sposta nel cestino configurato. |
+| `GET /api/v1/entities/{entity}/schema` | visibilità schema | Restituisce lo schema attivo se il chiamante può accedere all'entità. |
+| `GET /api/v1/entities/{entity}/changes` | `read` | Sync completo o incrementale; vedi [docs/sync.md](docs/sync.md). |
+| `GET /api/v1/entities/{entity}/trash` | `restore` (o `delete` se assente) | Elenca gruppi eliminati; solo con `trash`. |
+| `POST /api/v1/entities/{entity}/trash/{id}/restore` | `restore` (o `delete` se assente) | Ripristina il gruppo. |
+| `DELETE /api/v1/entities/{entity}/trash/{id}` | `restore` (o `delete` se assente) | Elimina definitivamente il gruppo. |
+| `GET /api/v1/entities/{entity}/{id}/files` | `read` | Elenca metadati dei file dichiarati. |
+| `POST /api/v1/entities/{entity}/{id}/files/{field}` | `update` | Carica multipart con parte `file`. |
+| `GET /api/v1/entities/{entity}/{id}/files/{field}/{fileId}` | `read` | Scarica il contenuto. |
+| `DELETE /api/v1/entities/{entity}/{id}/files/{field}/{fileId}` | `update` | Rimuove un file. |
+
+La query supporta `filter`, `sort`, `fields`, `limit`, `cursor`, `count`, `expand`, `search` e `match`; `GET` li riceve come query string e `POST .../query` in JSON. Esempio filtro con `POST /api/v1/entities/projects/query`: `{"filter":{"field":"status","op":"eq","value":"active"},"sort":"-created_at","limit":10}`. Gli operatori ammessi sono `eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `in`, `contains`, `prefix`, `ieq` e `iprefix`; sintassi e indici in [docs/definitions.md](docs/definitions.md). `search` ordina per rilevanza e non ammette `sort`.
+
+| Metodo e percorso admin | Operazione richiesta | Uso |
+|---|---|---|
+| `GET /healthz` | nessuna | Liveness; risponde `204` se il processo serve richieste. |
+| `GET /readyz` | nessuna | Readiness; risponde `204` se il database risponde. |
+| `POST /_admin/v1/entities` | ruolo admin | Pubblica una definizione nuova. |
+| `GET /_admin/v1/entities` | ruolo admin | Elenca entità. |
+| `GET /_admin/v1/entities/{entity}` | ruolo admin | Legge definizione e stato. |
+| `PUT /_admin/v1/entities/{entity}` | ruolo admin | Pubblica o aggiorna una definizione. |
+| `DELETE /_admin/v1/entities/{entity}` | ruolo admin | Disabilita un'entità. |
+| `POST /_admin/v1/entities/{entity}/enable` | ruolo admin | Riabilita un'entità. |
+| `POST /_admin/v1/entities/{entity}/validate` | ruolo admin | Valida una definizione senza pubblicarla. |
+| `GET /_admin/v1/entities/{entity}/invalid` | ruolo admin | Elenca record non validi. |
+| `GET /_admin/v1/entities/{entity}/explain` | ruolo admin | Esamina il piano query con gli stessi parametri di lista; esempio `...?sort=-created_at&limit=10`. |
+| `PATCH /_admin/v1/entities/{entity}/records/{id}` | ruolo admin | Corregge un record amministrativamente. |
+| `POST /_admin/v1/apply` | ruolo admin | Pubblica un array di definizioni in un'unica operazione. |
+| `POST /_admin/v1/jwks/reload` | ruolo admin | Ricarica le chiavi JWKS. |
+| `GET /_admin/v1/deliveries` | ruolo admin | Elenca consegne webhook; `status=failed|pending`, `limit` fino a 200. |
+| `POST /_admin/v1/deliveries/{id}/retry` | ruolo admin | Rimette in coda una consegna fallita. |
+| `GET /openapi.json` | endpoint admin | Specifica OpenAPI; non è una rotta di modifica. |
+
+## Chiavi della definizione
+
+apply accetta solo le chiavi elencate qui; ogni altra chiave al livello principale è rifiutata. schema è JSON Schema e deve descrivere un oggetto con proprietà.
+
+| Chiave | Significato ed esempio minimo |
+|---|---|
+| name | Nome univoco, per esempio la stringa JSON "notes" (lettera minuscola iniziale, poi minuscole, cifre o underscore). |
+| schema | Schema JSON dei record; esempio minimo: {"type":"object","properties":{"title":{"type":"string"}}}. |
+| defaults | Valori impostati dal server alla creazione: {"owner":"$auth.sub"}; supporta $auth.sub e $auth.tenant. |
+| indexes | Indici singoli o composti: ["owner",["status","priority"],{"fields":["title"],"fold":true}]. Gli array composti contengono da 2 a 5 campi; un campo array indicizzato singolarmente supporta contains. fold richiede un campo stringa singolo. |
+| search | Fino a 10 percorsi stringa, anche annidati: ["title","details.note"]. Vedi [docs/definitions.md](docs/definitions.md). |
+| relations | Mappa campo a relazione: {"project_id":{"entity":"projects","kind":"one","onDelete":"restrict"}}. kind è one o many; onDelete è restrict (default) o cascade (solo one). |
+| unique | Vincoli di campi scalari distinti: [["tenant_code"],["category","external_id"]]; massimo 10 vincoli, 1–5 campi ciascuno. |
+| query | Opzioni query: {"unindexed":true} consente filtri e ordinamenti senza indice. Default false. |
+| rules | Regole read, create, update, delete e restore; esempio {"read":"owner = $auth.sub","create":"owner = $auth.sub"}. Assente o null nega; public consente accesso anonimo per l'operazione. Sintassi in [docs/rules.md](docs/rules.md). |
+| tests | Casi eseguiti durante la pubblicazione: {"as":{"sub":"anna"},"record":{"owner":"anna"},"expect":{"read":true}}. Ogni caso richiede as, record ed expect; può includere name, related, record_tenant e changes. |
+| trash | Abilita il cestino: {"retention":"30d"}. Retention predefinita 30 giorni. Dettagli in [docs/definitions.md](docs/definitions.md). |
+| files | Mappa campo file a multiple, maxSize e types: {"attachments":{"multiple":true,"maxSize":"5MB","types":["image/*"]}}. multiple default false; dettagli nella sezione [File](#file). |
+| webhooks | Lista di webhook a eventi o pianificati: {"name":"changed","events":["update"],"url":"https://example.test/hook","secretEnv":"HOOK_SECRET"}. Uno pianificato usa schedule con field e filter facoltativo. Dettagli nella sezione [Webhook](#webhook). |
+
+I percorsi annidati sono ammessi fino a quattro livelli per indici, unique, filtri, ordinamenti e regole; per esempio address.city. Le forme di indici, filtri e relazioni inverse o dirette per expand sono spiegate in docs/definitions.md. Le query supportano expand=project_id.owner_id o tasks.project_id, fino a 10 percorsi e due livelli.
+
+## Variabili d'ambiente
+
+Questi sono i default del programma senza configurazione YAML. Un YAML può impostare altri valori; le variabili presenti sovrascrivono il file.
+
+| Variabile | Default | Significato |
+|---|---:|---|
+| `ENTITYBASE_DATA_ADDRESS` | `127.0.0.1:8080` | Ascolto API dati. |
+| `ENTITYBASE_ADMIN_ADDRESS` | `127.0.0.1:8081` | Ascolto API admin. |
+| `ENTITYBASE_DATA_DIR` | `./data` | Directory dati. |
+| `ENTITYBASE_BUSY_TIMEOUT` | `5s` | Attesa SQLite. |
+| `ENTITYBASE_SYNCHRONOUS` | `NORMAL` | Modalità SQLite (`NORMAL` o `FULL`). |
+| `ENTITYBASE_READ_POOL_SIZE` | `4` | Dimensione pool di lettura. |
+| `ENTITYBASE_SHUTDOWN_TIMEOUT` | `10s` | Timeout di arresto. |
+| `ENTITYBASE_MAX_BODY_SIZE` | `10485760` | Dimensione massima del corpo HTTP in byte. |
+| `ENTITYBASE_FILES_MAX_SIZE` | `104857600` | Limite globale file in byte. |
+| `ENTITYBASE_FILES_MIN_FREE` | `1073741824` | Spazio libero minimo sul volume dei file, in byte; `0` disattiva il controllo. |
+| `ENTITYBASE_TELEMETRY_OTLP_ENDPOINT` | vuoto | Endpoint OTLP; vuoto disabilita esportazione. |
+| `ENTITYBASE_TELEMETRY_INSECURE` | `false` | Connessione OTLP senza TLS. |
+| `ENTITYBASE_TELEMETRY_HEADERS` | vuoto | Header OTLP separati da virgola, forma `nome=valore`. |
+| `ENTITYBASE_AUTH_DISABLED` | `false` | Disabilita autenticazione; richiede entrambi gli ascolti loopback. |
+| `ENTITYBASE_AUTH_ISSUER` | vuoto | Issuer JWT; richiesto se auth attiva. |
+| `ENTITYBASE_AUTH_AUDIENCE` | vuoto | Audience JWT; richiesta se auth attiva. |
+| `ENTITYBASE_AUTH_JWKS_URL` | vuoto | URL JWKS; alternativa al file. |
+| `ENTITYBASE_AUTH_JWKS_FILE` | vuoto | File JWKS; alternativa all'URL. |
+| `ENTITYBASE_AUTH_ALGORITHMS` | `RS256,ES256,EdDSA` | Algoritmi JWT accettati. |
+| `ENTITYBASE_AUTH_CLOCK_SKEW` | `30s` | Scarto temporale ammesso. |
+| `ENTITYBASE_AUTH_REFRESH_INTERVAL` | `15m` | Intervallo aggiornamento JWKS. |
+| `ENTITYBASE_AUTH_MAX_STALE` | `1h` | Età massima della cache JWKS senza refresh. |
+| `ENTITYBASE_AUTH_CLAIMS_SUBJECT` | `sub` | Percorso claim subject. |
+| `ENTITYBASE_AUTH_CLAIMS_ROLES` | `roles` | Percorso claim ruoli. |
+| `ENTITYBASE_AUTH_CLAIMS_TENANT` | vuoto | Percorso claim tenant; vuoto disabilita tenant scoping. |
+| `ENTITYBASE_AUTH_ADMIN_ROLE` | vuoto | Ruolo admin richiesto con auth attiva. |
+| `ENTITYBASE_AUTH_GLOBAL_ADMIN_ROLE` | vuoto | Ruolo globale richiesto per cambiare webhook con tenant attivo. |
+| `ENTITYBASE_RATE_LIMIT_DISABLED` | `false` | Disabilita rate limit. |
+| `ENTITYBASE_RATE_LIMIT_REQUESTS_PER_SECOND` | `20` | Tasso medio. |
+| `ENTITYBASE_RATE_LIMIT_BURST` | `40` | Burst massimo. |
+| `ENTITYBASE_CORS_ALLOWED_ORIGINS` | vuoto | Origini CORS separate da virgola. |
+| `ENTITYBASE_SYNC_TOMBSTONE_RETENTION` | `720h` | Retention tombstone di sync (30 giorni). |
+| `ENTITYBASE_MCP_ENABLED` | `false` | Abilita MCP. |
+| `ENTITYBASE_MCP_AUDIENCE` | vuoto | Audience token MCP, diversa da quella REST quando MCP è attivo. |
+| `ENTITYBASE_MCP_WRITES` | `false` | Registra strumenti MCP di scrittura. |
+
+## Metriche OpenTelemetry
+
+Con un endpoint OTLP configurato, Entitybase esporta `entitybase.query.duration` (secondi, per entità e ricerca), `entitybase.auth.jwks.unknown_kid_refresh` (esito `ok` o `error`), `entitybase.access.denied` (entità, operazione e stato 401/403/404), `entitybase.registry.swap.duration` (secondi), `entitybase.webhook.deliveries` (entità ed esito `success`, `retry` o `failed`) e `entitybase.webhook.pending` (consegne in attesa, senza attributi; aggiornato al massimo una volta al minuto). Un warning viene emesso quando la coda supera 1000 consegne, al massimo una volta all'ora. Senza endpoint l'esportazione è disattivata.
+I 404 contano anche i record inesistenti, perché sono indistinguibili da quelli nascosti dalle regole.
 
 ## Definire un'entità
 
@@ -87,6 +226,8 @@ Con il binario compilato, crea un backup consistente anche mentre il server è a
 ./bin/entitybase backup ./backup.db
 ```
 
+Il backup include uno snapshot consistente del database e, se citati da `record_files` (anche nel cestino), i blob necessari nella directory `backup.db.files/`. Conserva insieme il file `.db` e la directory `.files`.
+
 Per ripristinarlo, arresta il server e avvia:
 
 ```bash
@@ -102,24 +243,29 @@ Il container usa `/data` come volume e l'entrypoint del Dockerfile è `/entityba
 ```bash
 docker compose exec entitybase /entitybase backup /data/backup.db
 docker compose cp entitybase:/data/backup.db ./backup.db
+docker compose cp entitybase:/data/backup.db.files ./backup.db.files
 ```
 
 Per ripristinare, ferma prima Entitybase, copia il file nel volume e lancia `restore` in un container temporaneo:
 
 ```bash
-cp backup.db restore.db && chmod 644 restore.db
+cp backup.db restore.db && cp -R backup.db.files restore.db.files
+chmod 644 restore.db && chmod -R a+rX restore.db.files
 docker compose stop entitybase
 docker compose cp restore.db entitybase:/data/restore.db
-rm restore.db
+docker compose cp restore.db.files entitybase:/data/restore.db.files
+rm -r restore.db restore.db.files
 docker compose run --rm entitybase restore /data/restore.db
 docker compose start entitybase
 ```
 
-Il backup ha permessi `0600`: l'utente non root del container non può leggerlo, perciò si copia nel volume una versione leggibile. Il restore conserva il database precedente in `/data/entitybase.db.bak`.
+Se non ci sono file allegati la directory `.files` non viene creata: salta i comandi che la riguardano.
+
+Il backup ha permessi `0600` (`0700` le directory): l'utente non root del container non può leggere ciò che viene copiato nel volume, perciò si prepara prima una versione leggibile. Il restore conserva il database precedente in `/data/entitybase.db.bak`.
 
 ## File
 
-Un'entità può dichiarare campi file nella proprietà `files`. Ogni campo supporta `multiple` (più file, predefinito `false`), `maxSize` (limite in byte, per esempio `"5MB"`) e `types` (lista di MIME type consentiti, anche wildcard come `image/*`). Il limite globale è configurabile con `ENTITYBASE_FILES_MAX_SIZE`.
+Un'entità può dichiarare campi file nella proprietà `files`. Ogni campo supporta `multiple` (più file, predefinito `false`), `maxSize` (limite in byte, per esempio `"5MB"`) e `types` (lista di MIME type consentiti, anche wildcard come `image/*`). Il limite globale è configurabile con `ENTITYBASE_FILES_MAX_SIZE`. `ENTITYBASE_FILES_MIN_FREE` imposta lo spazio libero minimo sul volume dei file: sotto la soglia gli upload rispondono con 507; il controllo avviene prima di leggere il corpo e dopo aver scritto il blob. Il valore predefinito è 1 GiB; `0` disattiva il controllo.
 
 I file si elencano con `GET /api/v1/entities/{entità}/{id}/files`, si caricano con `POST /api/v1/entities/{entità}/{id}/files/{campo}` come multipart con una parte `file`, e si scaricano o rimuovono con `GET` o `DELETE /api/v1/entities/{entità}/{id}/files/{campo}/{fileId}`. Per esempio:
 
@@ -129,7 +275,7 @@ curl -X POST "http://127.0.0.1:8080/api/v1/entities/notes/$RECORD_ID/files/attac
   -F "file=@allegato.pdf"
 ```
 
-La regola `read` consente di scaricare e vedere i metadati; `update` consente di caricare e rimuovere file. Il tipo MIME viene rilevato dal contenuto, quindi i formati Office possono risultare `application/zip`. Un file rimosso o sostituito viene cancellato subito. I file di un record nel cestino restano e tornano con il ripristino. Quelli dei record eliminati definitivamente, o rimasti da un upload interrotto, li cancella la pulizia oraria quando hanno più di 24 ore. `entitybase backup` copia solo il database: dopo aver copiato il database, copia separatamente anche la cartella `<data_dir>/files`.
+La regola `read` consente di scaricare e vedere i metadati; `update` consente di caricare e rimuovere file. Il tipo MIME viene rilevato dal contenuto, quindi i formati Office possono risultare `application/zip`. Un file rimosso o sostituito resta disponibile per 24 ore, poi la pulizia oraria lo elimina. I file di un record nel cestino restano e tornano con il ripristino. Anche i blob dei record eliminati definitivamente e quelli rimasti da un upload interrotto vengono eliminati dalla pulizia dopo 24 ore. `entitybase backup` include i blob citati dal database salvato, compresi quelli nel cestino. Dopo un restore, i file che non sono più citati dal database possono essere eliminati dalla pulizia dopo 24 ore: il file `entitybase.db.bak` non garantisce la conservazione dei relativi blob.
 
 ## Webhook
 

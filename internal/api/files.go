@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"io"
+	"log/slog"
 	"mime"
 	"net/http"
 	"path/filepath"
@@ -99,6 +100,9 @@ func (s service) uploadFile(w http.ResponseWriter, r *http.Request, e catalog.En
 	if err := match(r, rec.Revision); err != nil {
 		return err
 	}
+	if err := s.checkFileSpace(); err != nil {
+		return err
+	}
 	maxSize := s.maxFileSize
 	if definition.MaxSizeBytes > 0 && definition.MaxSizeBytes < maxSize {
 		maxSize = definition.MaxSizeBytes
@@ -120,6 +124,10 @@ func (s service) uploadFile(w http.ResponseWriter, r *http.Request, e catalog.En
 	closeErr := part.Close()
 	if err != nil {
 		return mapBlobError(err, body.err)
+	}
+	if err := s.checkFileSpace(); err != nil {
+		_ = s.blobs.Remove(blob.ID)
+		return err
 	}
 	if closeErr != nil {
 		_ = s.blobs.Remove(blob.ID)
@@ -229,12 +237,26 @@ func (s service) uploadFile(w http.ResponseWriter, r *http.Request, e catalog.En
 	if !definition.Multiple {
 		for _, old := range replaced {
 			if old.Field == field {
-				_ = s.blobs.Remove(old.ID)
+				touchRemovedBlob(s.blobs, old.ID)
 			}
 		}
 	}
 	w.Header().Set("ETag", etag(rec.Revision+1))
 	httpx.JSON(w, http.StatusCreated, metadata(file))
+	return nil
+}
+
+func (s service) checkFileSpace() error {
+	if s.minFree == 0 {
+		return nil
+	}
+	free, err := AvailableFileSpace(s.blobs.Directory())
+	if err != nil {
+		return err
+	}
+	if free < s.minFree {
+		return httpx.Fail(http.StatusInsufficientStorage, "Insufficient Storage")
+	}
 	return nil
 }
 
@@ -442,8 +464,14 @@ func (s service) deleteFile(w http.ResponseWriter, r *http.Request, e catalog.En
 		}
 		return err
 	}
-	_ = s.blobs.Remove(removed.ID)
+	touchRemovedBlob(s.blobs, removed.ID)
 	w.Header().Set("ETag", etag(rec.Revision+1))
 	w.WriteHeader(http.StatusNoContent)
 	return nil
+}
+
+func touchRemovedBlob(blobs *files.Store, id string) {
+	if err := blobs.Touch(id); err != nil {
+		slog.Warn("touch removed file blob", "blob_id", id, "error", err)
+	}
 }

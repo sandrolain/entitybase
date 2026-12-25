@@ -312,6 +312,7 @@ func register(m *http.ServeMux, st store.Store, c *catalog.Catalog, verifier *au
 						responses["409"] = map[string]any{"description": "File limit reached or record changed"}
 						responses["412"] = map[string]any{"description": "If-Match precondition failed"}
 						responses["413"] = map[string]any{"description": "File exceeds the configured size limit"}
+						responses["507"] = map[string]any{"description": "Insufficient storage space for file upload"}
 						responses["415"] = map[string]any{"description": "Unsupported multipart or file media type"}
 						responses["422"] = map[string]any{"description": "Record validation failed"}
 						op["parameters"] = append(op["parameters"].([]any), map[string]any{"name": "field", "in": "path", "required": true, "schema": map[string]any{"type": "string"}})
