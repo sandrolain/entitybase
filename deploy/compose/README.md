@@ -1,65 +1,77 @@
-# Compose
+# Docker Compose example
 
-Solo sviluppo locale: tutte le credenziali di questa cartella sono pubbliche.
+This Compose setup is for local development. The credentials in this directory are public and must not be used in production.
 
-1. Copia `.env.example` in `.env`.
-2. `task compose:up` (genera chiavi e certificato in `.secrets/`, non versionati, e avvia i servizi).
+1. Copy `.env.example` to `.env`.
+2. From the repository root, run `task compose:up`. This generates keys and a certificate under `deploy/compose/.secrets/` (not tracked by Git) and starts the services.
 
-Un gateway Caddy espone tutto in HTTPS su `*.eb.localhost`. Chrome, Firefox e `curl` risolvono questi nomi da soli: non serve modificare `/etc/hosts`.
+Caddy provides HTTPS on `*.eb.localhost:8443`. Browsers and `curl` resolve these names without changes to `/etc/hosts`.
 
-| Servizio | Indirizzo |
+| Service | Address |
 |---|---|
-| SPA di prova | `https://app.eb.localhost:8443` |
-| Entitybase (dati) | `https://api.eb.localhost:8443`, oppure `http://127.0.0.1:8080` |
-| Entitybase (admin) | `http://127.0.0.1:8081` (non passa dal gateway) |
+| Example SPA | `https://app.eb.localhost:8443` |
+| Entitybase data API | `https://api.eb.localhost:8443` or `http://127.0.0.1:8080` |
+| Entitybase admin API | `http://127.0.0.1:8081` (not routed through Caddy) |
 | Authelia | `https://auth.eb.localhost:8443` |
 | OpenObserve | `http://127.0.0.1:5080` |
 
-## Certificato
+Entitybase uses Authelia as its issuer and reads signing keys from Authelia's JWKS endpoint. Caddy routes the browser-facing API and identity provider traffic. Both Entitybase host ports and the OpenObserve port are bound to loopback.
 
-Il certificato è autofirmato. Perché il browser lo accetti, su macOS rendilo attendibile una volta (dalla radice del progetto):
+## Development certificate
 
-```bash
+The certificate is self-signed. To trust it in the macOS login keychain, run this once from the repository root:
+
+```sh
 security add-trusted-cert -r trustRoot -p ssl -k ~/Library/Keychains/login.keychain-db deploy/compose/.secrets/tls.crt
 ```
 
-Vale solo per `*.eb.localhost` e non può firmare altri certificati. Per rimuoverlo usa `security remove-trusted-cert deploy/compose/.secrets/tls.crt`. Se rigeneri il certificato, ripeti l'operazione.
+It is valid for `*.eb.localhost` only. If the certificate is regenerated, trust the new certificate again. Remove the trust entry with:
 
-Utenti: `anna` (gruppo `admin`) e `luca`, password `Dev-Passw0rd!local`.
+```sh
+security remove-trusted-cert deploy/compose/.secrets/tls.crt
+```
 
-## Token
+## Users and tokens
 
-Utente, con login dal browser:
+The configured users are `anna` (member of the `admin` group) and `luca`. Their development password is `Dev-Passw0rd!local`.
 
-```bash
+Get a user token by completing the browser login:
+
+```sh
 task compose:token
 ```
 
-Servizio dei promemoria (`client_credentials`):
+The `reminders` service uses the OAuth client credentials flow:
 
-```bash
-curl --cacert .secrets/tls.crt -u reminders:dev-reminders-secret-not-for-production --data grant_type=client_credentials --data audience=entitybase --data scope=entitybase https://auth.eb.localhost:8443/api/oidc/token
+```sh
+curl --cacert .secrets/tls.crt \
+  -u reminders:dev-reminders-secret-not-for-production \
+  --data grant_type=client_credentials \
+  --data audience=entitybase \
+  --data scope=entitybase \
+  https://auth.eb.localhost:8443/api/oidc/token
 ```
 
-Il token di un servizio non contiene gruppi: nelle regole va indicato con `$auth.sub = "reminders"`.
+Service tokens do not contain groups. In entity rules, identify this service with `$auth.sub = "reminders"`.
 
-Per applicare definizioni esporta `ENTITYBASE_TOKEN` con il token di `anna` e usa `entitybase apply`.
+To publish definitions, set `ENTITYBASE_TOKEN` to Anna's token and run `entitybase apply`. Stop the services with `task compose:down`.
 
-Ferma i servizi con `task compose:down`.
+## SPA login
 
-## Login da una SPA
+The example page in [`spa/`](spa/app.js) is a public client named `entitybase-spa`. It uses Authorization Code with PKCE S256, refreshes the access token, and calls the data API.
 
-La pagina in [`spa/`](spa/app.js) esegue Authorization Code + PKCE S256 con il client pubblico `entitybase-spa`, rinnova il token e chiama l'API dati.
+1. Set `ENTITYBASE_TOKEN` to Anna's token and publish the example note entity:
 
-1. Applica l'entità di prova, con `ENTITYBASE_TOKEN` impostato al token di `anna`:
+   ```sh
+   curl -H "Authorization: Bearer $ENTITYBASE_TOKEN" \
+     -H 'Content-Type: application/json' \
+     --data @deploy/compose/spa/note.json \
+     http://127.0.0.1:8081/_admin/v1/entities
+   ```
 
-```bash
-curl -H "Authorization: Bearer $ENTITYBASE_TOKEN" -H 'Content-Type: application/json' --data @deploy/compose/spa/note.json http://127.0.0.1:8081/_admin/v1/entities
-```
+2. Open `https://app.eb.localhost:8443`, choose **Sign in**, log in, and accept the consent request.
+3. Use the page controls to create and list notes, or refresh the token.
 
-2. Apri `https://app.eb.localhost:8443`, premi «Accedi», entra e accetta il consenso.
-3. Usa i pulsanti per creare ed elencare le note e per rinnovare il token.
+For a local SPA, the configured CORS origin and identity-provider redirect also allow `http://localhost:5173` and `http://localhost:5173/callback`.
 
-Per una SPA tua in sviluppo sono ammessi anche l'origine `http://localhost:5173` e il redirect `http://localhost:5173/callback`.
-
-La pagina è illustrativa: gestire errori e scadenza, e conservare access e refresh token solo per la durata necessaria. `sessionStorage` limita la persistenza alla scheda ma resta leggibile da JavaScript: per applicazioni reali preferire un backend BFF con cookie `HttpOnly`, `Secure`, `SameSite` e protezione CSRF. Se la SPA deve mantenere direttamente il refresh token, usare memoria quando basta; evitare `localStorage` e cifrature con chiavi accessibili alla stessa SPA, perché non proteggono da XSS. Per logout/revoca si può inviare il refresh token all'endpoint `/api/oidc/revocation` con `client_id=entitybase-spa`.
+The page is an example. In a real application, handle errors and token expiry and keep access and refresh tokens only as long as needed. `sessionStorage` is limited to the browser tab but remains readable by JavaScript. Prefer a backend-for-frontend with `HttpOnly`, `Secure`, `SameSite` cookies and CSRF protection. If the SPA must hold a refresh token, keep it in memory when practical; `localStorage` or encryption keys accessible to the same SPA do not protect it from XSS. To revoke a refresh token, send it to `/api/oidc/revocation` with `client_id=entitybase-spa`.

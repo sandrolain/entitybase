@@ -1,0 +1,116 @@
+# Operations
+
+## Run the server
+
+Run the binary with an optional YAML configuration file:
+
+```sh
+entitybase serve --config ./entitybase.yaml
+```
+
+Without `--config`, the built-in defaults apply. The process handles interrupt and termination signals and shuts down listeners within `shutdown_timeout`. Keep the data directory on persistent storage and allow only one Entitybase process to use it at a time; the process locks the directory.
+
+## Listeners and exposure
+
+Entitybase starts two HTTP listeners:
+
+- The **data listener** serves the REST API, file API, and optional MCP endpoint.
+- The **admin listener** serves the control API, including definition publishing and JWKS reload.
+
+Both default to loopback: data on `127.0.0.1:8080`, admin on `127.0.0.1:8081`. The admin listener has its own authentication and rate limiting, but should remain private. Expose only the data listener through a trusted reverse proxy or private network, and use TLS at the proxy. Do not expose the admin listener publicly. If authentication is disabled, both listener addresses must be loopback; the server also checks the actual bound addresses.
+
+The built-in `GET /healthz` probe is available on both listeners and returns `204` when the HTTP server is responding. `GET /readyz` is available on the admin listener; it returns `204` when SQLite responds to a ping, or `503` when it does not. Probe the admin listener from inside the host or container network, without publishing that listener externally.
+
+## Run the container
+
+The image runs `/entitybase serve` as a non-root user and stores data under `/data`. Mount persistent storage at `/data`. The container exposes ports 8080 and 8081; map or route only the data port to clients, and keep the admin port private. The Compose example binds both host mappings to `127.0.0.1` for local use.
+
+Example with a config file and persistent volume:
+
+```sh
+docker run --rm \
+  -p 127.0.0.1:8080:8080 \
+  -e ENTITYBASE_DATA_ADDRESS=0.0.0.0:8080 \
+  -v entitybase-data:/data \
+  -v "$PWD/entitybase.yaml:/config/entitybase.yaml:ro" \
+  -e ENTITYBASE_ADMIN_ADDRESS=127.0.0.1:8081 \
+  entitybase serve --config /config/entitybase.yaml
+```
+
+Inside a container, set listener addresses to interfaces reachable from the container network when those ports need to be published. Keep the host-side admin mapping restricted. Configure a valid issuer, audience, JWKS source, and admin role before deployment.
+
+## Backup and restore
+
+Backups can run while the server is active. The database backup is a consistent SQLite snapshot. If the snapshot references file blobs, Entitybase also creates a sibling directory named by appending `.files` to the backup filename. Preserve both items together. The destination database and `.files` path must not already exist. If there are no referenced blobs, no `.files` directory is created.
+
+### Binary
+
+With the server running and the same config used by the server:
+
+```sh
+entitybase backup --config ./entitybase.yaml ./backup.db
+```
+
+Stop the server before restoring. Restore copies referenced blobs into the configured data directory, validates the database, and replaces the active database:
+
+```sh
+entitybase restore --config ./entitybase.yaml ./backup.db
+entitybase serve --config ./entitybase.yaml
+```
+
+A restore preserves the previous database as `<data_dir>/entitybase.db.bak`. This `.bak` file is a database snapshot; it does not have a matching `.files` directory. File cleanup keeps blobs referenced by the active database and this `.bak` file. Remove the `.bak` file only when you no longer need that previous database or its referenced blobs.
+
+### Docker Compose
+
+From `deploy/compose`, run backup inside the container, then copy both outputs out. The following uses a local filename; choose a path that does not already exist:
+
+```sh
+docker compose exec entitybase /entitybase backup /data/backup.db
+docker compose cp entitybase:/data/backup.db ./backup.db
+docker compose cp entitybase:/data/backup.db.files ./backup.db.files
+```
+
+Skip the `.files` copy if Entitybase did not create that directory. To restore, stop Entitybase, copy the backup into the mounted data volume, restore, then start the service:
+
+```sh
+docker compose stop entitybase
+docker compose cp ./backup.db entitybase:/data/restore.db
+docker compose cp ./backup.db.files entitybase:/data/restore.db.files
+docker compose run --rm entitybase restore /data/restore.db
+docker compose start entitybase
+```
+
+Skip the `.files` copy if it does not exist. The backup output is created with restrictive permissions (`0600` file and `0700` directories), while the container runs as a non-root user. If the copied files are inaccessible to that user, make a readable working copy before `docker compose cp` (for example, `chmod 644` on the database and `chmod -R a+rX` on the `.files` tree). The restore source must be readable by the container.
+
+If backup is interrupted after the file directory is published but before the database snapshot is published, only the `.files` directory may remain at the destination. Remove or move that incomplete output before retrying. Do not treat it as a valid backup.
+
+## Upgrades
+
+Entitybase applies database migrations when it opens the data directory. Restore accepts supported Entitybase schema versions and migrates the restored database forward to the schema version in the running binary. The code does not provide a downgrade path. Keep a backup before replacing the binary, and do not start an older binary against a database already migrated by a newer version unless that older version explicitly supports the resulting schema.
+
+## Metrics
+
+When OTLP export is configured, Entitybase exports these metrics:
+
+| Metric | Type and attributes |
+|---|---|
+| `entitybase.query.duration` | Histogram in seconds; `entity`, `search`. |
+| `entitybase.auth.jwks.unknown_kid_refresh` | Counter; `result` (`ok` or `error`). |
+| `entitybase.access.denied` | Counter; `entity`, `operation`, `status` (401, 403, or 404). |
+| `entitybase.registry.swap.duration` | Histogram in seconds. |
+| `entitybase.webhook.deliveries` | Counter; `entity`, `result` (`success`, `retry`, or `failed`). |
+| `entitybase.webhook.pending` | Gauge of deliveries waiting for delivery. |
+
+The 404 access-denied count includes missing records, which are intentionally indistinguishable from records hidden by access rules. The pending webhook gauge is refreshed at most once per minute.
+
+## Audit
+
+Audit entries are stored in the Entitybase database. They record access denials and applicable data or admin actions with actor, method, path, status, and time; request bodies are not included. Audit writes are asynchronous. Access-denial events are capped at 1,000 per minute and can be dropped if the in-memory queue is full; dropped counts are logged. Other accepted audit events are treated as critical and drained during shutdown, subject to the shutdown timeout. The code does not expose a public audit query endpoint, so preserve the database for audit retention.
+
+## Limits and known limitations
+
+- Request bodies are limited by `max_body_size` (10 MiB by default). File uploads have a separate per-file limit (`files.max_size`, 100 MiB by default) and a free-space check (`files.min_free`, 1 GiB by default).
+- Rate limiting is per authenticated subject, with defaults of 20 requests per second and burst 40. It is in-memory and local to one process.
+- Large indexed arrays can make queries slow. Rules that use `contains` can also be slow.
+- An interrupted backup can leave only the `.files` directory; remove or move it before retrying.
+- Only one server process may use a data directory at a time.

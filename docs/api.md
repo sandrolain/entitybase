@@ -1,0 +1,119 @@
+# HTTP API
+
+The data API applies the active entity definition and its access rules. The admin API manages definitions and operational tasks. Unless noted, request bodies and successful JSON responses use `application/json`. Errors use `application/problem+json` with `type`, `title`, and `status`; some errors add fields such as validation `errors` or unique constraint `fields`.
+
+## Authentication
+
+Send a bearer access token in the `Authorization` header:
+
+```http
+Authorization: Bearer <access-token>
+```
+
+The data API checks record rules. The admin API requires the configured admin role. A missing or invalid token returns `401`; an authenticated caller without permission returns `403`. Record access that would reveal a hidden record returns `404`.
+
+## Data routes
+
+`{entity}` is an entity name; `{id}` is a record ID. `read`, `create`, `update`, and `delete` refer to the entity's rules. File and trash routes have additional permissions noted below.
+
+| Method and path | Permission | Result |
+|---|---|---|
+| `GET /healthz` | none | `204` when the listener is serving requests. |
+| `GET /readyz` | none | `204` when the data store responds; otherwise `503`. |
+| `GET /api/v1/entities/{entity}` | read | List records. |
+| `POST /api/v1/entities/{entity}` | create | Create a record; `201`, `Location`, record JSON and `ETag` when readable. |
+| `POST /api/v1/entities/{entity}/query` | read | List records using a JSON request body. |
+| `GET /api/v1/entities/{entity}/{id}` | read | Read one record and its `ETag`. |
+| `PUT /api/v1/entities/{entity}/{id}` | create | Create with a client chosen canonical UUIDv7; `201`, or `200` for an identical retry. |
+| `PATCH /api/v1/entities/{entity}/{id}` | update and read | Apply a JSON Merge Patch; `200` and new `ETag`. |
+| `DELETE /api/v1/entities/{entity}/{id}` | delete and read | Delete; `204`. If trash is enabled, moves the record and cascaded records to trash. |
+| `GET /api/v1/entities/{entity}/schema` | any permitted entity operation | Return the active schema. Optional `version` selects a positive version number. |
+| `GET /api/v1/entities/{entity}/changes` | read | Full or incremental sync; see [sync.md](sync.md). |
+| `GET /api/v1/entities/{entity}/trash` | restore, or delete if restore is not defined | List trash groups for entities with trash enabled. |
+| `POST /api/v1/entities/{entity}/trash/{id}/restore` | restore, or delete if restore is not defined | Restore a trash group. Returns `200` with the root record if readable, otherwise `204`. |
+| `DELETE /api/v1/entities/{entity}/trash/{id}` | restore, or delete if restore is not defined | Permanently remove a trash group; `204`. |
+| `GET /api/v1/entities/{entity}/{id}/files` | read | List file metadata. |
+| `POST /api/v1/entities/{entity}/{id}/files/{field}` | update and read | Upload one multipart file; `201` and file metadata. |
+| `GET /api/v1/entities/{entity}/{id}/files/{field}/{fileId}` | read | Download file content. |
+| `DELETE /api/v1/entities/{entity}/{id}/files/{field}/{fileId}` | update and read | Remove file metadata; `204`. |
+
+A record response has `id`, `revision`, `schema_version`, `created_at`, `updated_at`, `data`, and optional `warnings` and `expand`. A mutation can return only metadata when the changed record is not readable afterward.
+
+### Create, update, and delete
+
+Send an object as the body of `POST`. For `PUT`, `{id}` must be a canonical lowercase UUIDv7. Repeating the same create input with the same ID is idempotent and returns the current record; using the ID for different input conflicts. Deleted IDs cannot be reused.
+
+`PATCH` accepts `application/merge-patch+json` (or `application/json`) and an object following JSON Merge Patch behavior: object members merge, `null` removes a member, and arrays replace as a whole. The resulting document is validated against the current schema. `update` rules must pass for the stored and proposed record.
+
+`GET` returns an `ETag` such as `"3"`, the quoted record revision. Send `If-Match: "3"` on `PATCH` or `DELETE` to require that revision. `If-Match: *` requires the record to exist. A mismatch returns `412 Precondition Failed`. `If-Match` is optional. File upload and file deletion also accept `If-Match`; each successful file change increments the record revision.
+
+### List parameters
+
+`GET` takes these values in the query string. `POST .../query` takes them as JSON properties. The response is `{ "items": [...], "next_cursor": "..." }`; when `count` is true it also includes `total`.
+
+| Parameter | Meaning |
+|---|---|
+| `filter` | Structured filter JSON. A condition is `{ "field":"status", "op":"eq", "value":"open" }`; combine conditions with `and` or `or`. Operators: `eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `in`, `contains`, `prefix`, `ieq`, `iprefix`. Fields and operators must match the entity schema and indexes unless `query.unindexed` is enabled. |
+| `sort` | Comma-separated fields; prefix a field with `-` for descending order. Fields need a suitable index. Not allowed with `search`. |
+| `fields` | Comma-separated top-level `data` fields to return. |
+| `limit` | Page size, 1–200; default 20. |
+| `cursor` | Opaque cursor returned by the prior page. |
+| `count` | Boolean; when true include `total`. |
+| `expand` | Relation paths to include. Repeat the parameter or provide comma-separated paths. |
+| `search` | Search configured string fields and order by relevance. Cannot be combined with `sort`. |
+| `match` | `words` (default) or `substring`; requires `search`. |
+
+Example:
+
+```bash
+curl -G 'http://127.0.0.1:8080/api/v1/entities/tasks' \
+  -H "Authorization: Bearer $TOKEN" \
+  --data-urlencode 'filter={"field":"status","op":"eq","value":"open"}' \
+  --data-urlencode 'sort=-created_at' --data-urlencode 'limit=20'
+```
+
+A `POST .../query` body uses the same names, for example `{"filter":{"field":"status","op":"eq","value":"open"},"sort":"-created_at","limit":20}`.
+
+### Common status codes
+
+| Status | Meaning |
+|---|---|
+| `200` | Read, list, patch, or identical `PUT` retry succeeded. |
+| `201` | Record or file created. |
+| `204` | Delete, purge, health, or readiness succeeded with no body. |
+| `400` | Malformed input, invalid query, limit, or cursor. |
+| `401` / `403` | Missing/invalid authentication / permission denied. |
+| `404` | Entity, record, file, or trash group not found or hidden. |
+| `409` | Conflict, including uniqueness, references, disabled entity, or concurrent file update. |
+| `410` | Sync cursor is no longer usable. |
+| `412` | `If-Match` did not match. |
+| `413` | Request body exceeds its configured size limit. |
+| `415` | Unsupported content type. |
+| `422` | Record validation failed; response includes `errors`. |
+| `429` | Rate limit exceeded. |
+| `500` | Unexpected server error. |
+| `503` | Readiness or JWKS reload failed. |
+| `507` | Upload rejected because the file volume is below its configured free-space threshold. |
+
+## Admin routes
+
+Admin requests use the same bearer header and require the configured admin role. Definition bodies are JSON; `PATCH` record correction accepts JSON Merge Patch.
+
+| Method and path | Purpose |
+|---|---|
+| `GET /healthz`, `GET /readyz` | Listener liveness and datastore readiness (`204` or `503`). |
+| `GET /_admin/v1/entities` | List entities. |
+| `POST /_admin/v1/entities` | Publish an entity (`201`). |
+| `GET /_admin/v1/entities/{name}` | Read definition and state. |
+| `PUT /_admin/v1/entities/{name}` | Publish or update definition; optional `force` query parameter. |
+| `DELETE /_admin/v1/entities/{name}` | Disable an entity (`204`). |
+| `POST /_admin/v1/entities/{name}/enable` | Enable an entity. |
+| `POST /_admin/v1/entities/{name}/validate` | Validate a definition without publishing. |
+| `GET /_admin/v1/entities/{name}/invalid` | List invalid records; supports `limit` and `cursor`. |
+| `GET /_admin/v1/entities/{name}/explain` | Explain a query; supports `filter` and `sort`. |
+| `PATCH /_admin/v1/entities/{name}/records/{id}` | Correct a record administratively. |
+| `POST /_admin/v1/apply` | Publish an array of definitions; optional `force`. |
+| `POST /_admin/v1/jwks/reload` | Reload authentication keys. |
+| `GET /_admin/v1/deliveries` | List webhook deliveries (`status=failed` or `pending`, default `failed`; `limit` default 100, maximum 200). |
+| `POST /_admin/v1/deliveries/{id}/retry` | Retry a failed webhook delivery. |
+| `GET /openapi.json` | OpenAPI document for admin routes and active data entities. |

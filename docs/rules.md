@@ -1,61 +1,78 @@
-# Regole di accesso
+# Access rules
 
-Le regole stanno in `rules`, dentro la definizione dell'entità, una per operazione: `read`, `create`, `update`, `delete`. Una regola assente o `null` nega l'operazione. `"public"` la apre anche agli anonimi e non è ammessa se è configurato il claim del tenant.
+Rules live in an entity's `rules` object. They decide whether an identity can read, create, update, delete, or restore records. An omitted or `null` rule denies the operation. The string `"public"` allows the operation for anonymous callers; public rules are not allowed when tenant claims are configured.
 
-## Grammatica
+## Grammar
 
+```text
+rule       = and { "||" and }
+and        = term { "&&" term }
+term       = "(" rule ")" | comparison
+comparison = operand ("=" | "!=" | "<" | "<=" | ">" | ">=" | "contains") operand
+operand    = field | related_field | "$old." field
+           | "$auth.sub" | "$auth.tenant" | "$auth.roles"
+           | string | number | true | false | null
+related_field = relation "." field
 ```
-regola     = and { "||" and }
-and        = termine { "&&" termine }
-termine    = "(" regola ")" | confronto
-confronto  = operando ( "=" | "!=" | "<" | "<=" | ">" | ">=" | "contains" ) operando
-operando   = campo | campo "." campo | "$old." campo | "$auth.sub" | "$auth.tenant" | "$auth.roles"
-           | stringa | numero | true | false | null
-```
 
-- Non ci sono funzioni né negazione. Stringhe tra doppi apici, con gli escape JSON.
-- In un confronto almeno un lato è un campo, tranne in due casi: `$auth.roles contains "x"` e `$auth.sub` o `$auth.tenant` confrontati con una stringa tramite `=` o `!=`.
-- `contains` vuole a sinistra un campo array di scalari oppure `$auth.roles`.
-- `$old.campo` è il valore prima della modifica ed è ammesso solo in `update`.
-- Limiti: 2048 byte, 10 livelli di parentesi, 30 confronti. I numeri con valore assoluto da 2^63 in su sono rifiutati.
+Strings use JSON double-quoted string escapes. There are no functions or unary negation. A comparison must include a record field, except `$auth.roles contains "role"`, and `$auth.sub` or `$auth.tenant` compared with a string using `=` or `!=`. `contains` takes an array field or `$auth.roles` on the left. `$old.field` is available only in `update` rules. Rules are limited to 2048 bytes, 10 parenthesis levels, and 30 comparisons; numbers with absolute value at least 2^63 are rejected.
 
-## Semantica
+## Semantics
 
-- Tipi diversi non sono mai uguali; `1` e `1.0` lo sono.
-- Un campo assente vale `null`.
-- Se `$auth.sub` o `$auth.tenant` mancano, il confronto è falso, anche con `!=`.
-- `update` deve valere sia sul record prima della modifica sia su quello dopo.
-- Per modificare o cancellare un record bisogna anche poterlo leggere.
-- Un record non leggibile risponde `404`; leggibile ma non modificabile `403`.
-- L'admin sul piano dati segue le stesse regole di chiunque.
-- Con il tenant configurato ogni record è visibile solo al proprio tenant e gli anonimi sono rifiutati.
+- Different JSON types are not equal. `1` and `1.0` are equal. A missing field has value `null`.
+- If the identity has no `sub` or `tenant`, comparisons against that claim are false, including `!=`.
+- An update rule must pass for both the stored record and the proposed record. Use `$old.field` to compare with the prior value.
+- Updating or deleting a record also requires read access. An unreadable record is reported as not found; a readable but unauthorized operation is forbidden.
+- Admin access to the data API follows the same record rules.
+- With a tenant claim configured, callers must be authenticated and records are visible only within their tenant.
 
-## Utenti e servizi
+## Users and services
 
-Il token di un servizio (`client_credentials`) di Authelia non contiene gruppi, quindi il servizio si indica per nome:
+`$auth.sub` is the authenticated subject. `$auth.roles` is the configured list of role claims. A user token may include roles; an Authelia `client_credentials` token has no groups, so match the service subject directly when needed:
 
 ```json
 "read": "owner = $auth.sub || members contains $auth.sub || $auth.sub = \"reminders\""
 ```
 
-## Default dall'identità
+## Identity defaults
 
-`"defaults": { "owner": "$auth.sub" }` imposta il campo alla creazione; il client non può fornirlo. Vale anche `$auth.tenant`.
+Use `defaults` to fill server-controlled fields from the authenticated identity. The client cannot provide these fields:
 
-## Test
+```json
+"defaults": {
+  "owner": "$auth.sub",
+  "tenant_id": "$auth.tenant"
+}
+```
 
-I test vengono eseguiti a ogni pubblicazione; se uno fallisce, la definizione è rifiutata anche con `force`.
+## Related fields
+
+Rules can read a field from a related record through a declared `one` relation. Each operand can follow one relation hop:
+
+```json
+"read": "project_id.owner_id = $auth.sub || project_id.members contains $auth.sub"
+```
+
+The related record must exist, match the reference ID, and belong to the same tenant as the record being checked. A missing, invalid, or cross-tenant reference makes the comparison false, even for `!=` or `= null`. Reading a related field in a rule does not require separate read permission on the related record. The related field must exist and retain a compatible type while used by a rule.
+
+## Trash
+
+`restore` authorizes listing, restoring, and permanently deleting trash groups. If `restore` is omitted, `delete` is used. Setting it to `null` hides the group's trash entries and denies those operations. The rule is evaluated on the deleted root record with the current definition. Tenant filtering also applies. The `read` rule controls whether a restored root record is included in the response.
+
+## Rule tests
+
+Each test specifies an identity (`as`), a record, and expected operation results. Use `as: null` for an anonymous caller; otherwise provide `sub` and optional `roles` and `tenant`. For `create`, `record` is the input the client would send; for other operations it is the existing record. For update tests, `changes` is the proposed change. `record_tenant` can set a different tenant for the record. `related` supplies related records for one-hop checks; keys must be declared `one` relations. Related fixtures are temporary and do not create database records.
 
 ```json
 "tests": [
   {
-    "name": "un altro utente non vede il record",
+    "name": "another user cannot read the record",
     "as": { "sub": "luca" },
     "record": { "owner": "anna" },
     "expect": { "read": false, "delete": false }
   },
   {
-    "name": "membro del progetto collegato",
+    "name": "project member can read a task",
     "as": { "sub": "anna", "tenant": "t1" },
     "record": { "project_id": "p1" },
     "related": { "project_id": { "members": ["anna"] } },
@@ -64,42 +81,35 @@ I test vengono eseguiti a ogni pubblicazione; se uno fallisce, la definizione è
 ]
 ```
 
-- `as`: `null` per l'anonimo, altrimenti `sub` con eventuali `roles` e `tenant`.
-- `record`: per `create` è ciò che invierebbe il client, per le altre operazioni il record esistente.
-- `changes`: la modifica applicata nel test di `update`.
-- `record_tenant`: il tenant del record, se diverso da quello di `as`.
-- `related`: record collegati usati dalle regole a un salto. Le chiavi devono
-  essere relazioni `one`; ogni record di prova eredita il tenant di `record`.
-  Sono validati solo i campi della destinazione letti dalle regole. Se manca
-  una voce `related`, il riferimento non viene risolto e il confronto è falso.
+Tests run on every publication. Any failing expectation rejects the definition, even when using `force=true`.
 
-## Campi collegati
+## Common examples
 
-Una regola può leggere un campo del record collegato con `relazione.campo`,
-per esempio `order_id.owner_id = $auth.sub` o
-`project_id.members contains $auth.sub`. La relazione deve avere `kind: "one"`.
-Ogni operando può fare un solo salto. I percorsi collegati sono riservati alle
-regole. `$old` accede ai campi locali e si usa in confronti separati dai salti.
-Nei test, i record collegati si descrivono in `related` usando il nome della
-relazione come chiave, per esempio `{"project_id":{"members":["anna"]}}`.
-Sono temporanei: non restano nel database e non avanzano la sequenza delle
-modifiche.
+Owner only:
 
-Il record collegato deve avere l'ID indicato e appartenere allo stesso tenant
-del record valutato. Se il riferimento è assente, ha un tipo errato o non trova
-un record nello stesso tenant, il confronto è falso anche con `!=` o
-`= null`. Quando il record collegato esiste, i suoi valori seguono le stesse
-regole di confronto JSON dei campi locali. La lettura del campo nella regola
-non richiede che il chiamante possa leggere il record collegato.
+```json
+"read": "owner = $auth.sub",
+"update": "owner = $auth.sub",
+"delete": "owner = $auth.sub"
+```
 
-In pubblicazione il campo collegato deve esistere e avere un tipo compatibile
-con il confronto. Finché una regola usa quel campo, il campo deve conservare il
-suo tipo, incluso quello degli elementi di un array. Un unico `apply` può
-pubblicare insieme le entità coinvolte o rimuovere una dipendenza nello stesso
-blocco in cui modifica il campo. Le versioni successive compatibili della
-destinazione sono usate automaticamente. Nei test incorporati nella definizione
-le altre entità partono senza record.
+Owner or member:
 
-## Cestino
+```json
+"read": "owner = $auth.sub || members contains $auth.sub"
+```
 
-L'operazione `restore` autorizza elenco, ripristino e cancellazione definitiva dal cestino. Se la regola è assente, si usa `delete` sul documento cancellato. Con `"restore": null`, l'elenco è vuoto e le operazioni rispondono `404`. Il controllo si applica al record radice con le regole correnti. Per una regola a salto il record collegato può essere attivo o appartenere allo stesso gruppo nel cestino, anche in una cascata ciclica. Il filtro del cestino per tenant è attivo quando è configurato il claim tenant. La regola `read` decide se il record può essere mostrato dopo il ripristino.
+Keep a field unchanged on update:
+
+```json
+"update": "owner = $auth.sub && owner = $old.owner"
+```
+
+Allow anonymous reads but require ownership for writes:
+
+```json
+"read": "public",
+"create": "owner = $auth.sub",
+"update": "owner = $auth.sub",
+"delete": "owner = $auth.sub"
+```

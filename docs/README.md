@@ -1,0 +1,24 @@
+# Documentation
+
+## Start here
+
+- [Getting started](getting-started.md): from zero to a protected entity.
+
+## Model your data
+
+- [Entity definitions](definitions.md): schema, indexes, relations and every other key.
+- [Access rules](rules.md): who can read and write each record.
+
+## Build a client
+
+- [HTTP API](api.md): routes, queries and errors.
+- [Incremental sync](sync.md): keeping a local copy up to date.
+- [Files](files.md): attachments.
+- [Webhooks](webhooks.md): events and scheduled notifications.
+- [MCP server](mcp.md): access for agents.
+
+## Run it
+
+- [Configuration](configuration.md): settings and environment variables.
+- [Operations](operations.md): deployment, backup, metrics and limits.
+- [Compose environment](../deploy/compose/README.md): the local development setup.
