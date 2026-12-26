@@ -95,13 +95,18 @@ func TestAutheliaIntegration(t *testing.T) {
 			ExposedPorts:   []string{"8080/tcp", "8081/tcp"},
 			Networks:       []string{nw.Name},
 			Env: map[string]string{
-				"ENTITYBASE_ADMIN_ADDRESS":     "0.0.0.0:8081",
-				"ENTITYBASE_AUTH_ISSUER":       autheliaOrigin,
-				"ENTITYBASE_AUTH_AUDIENCE":     "entitybase",
-				"ENTITYBASE_AUTH_JWKS_URL":     autheliaOrigin + "/jwks.json",
-				"ENTITYBASE_AUTH_CLAIMS_ROLES": "groups",
-				"ENTITYBASE_AUTH_ADMIN_ROLE":   "admin",
-				"SSL_CERT_FILE":                "/certs/tls.crt",
+				"ENTITYBASE_ADMIN_ADDRESS":        "0.0.0.0:8081",
+				"ENTITYBASE_AUTH_ISSUER":          autheliaOrigin,
+				"ENTITYBASE_AUTH_AUDIENCE":        "entitybase",
+				"ENTITYBASE_AUTH_JWKS_URL":        autheliaOrigin + "/jwks.json",
+				"ENTITYBASE_AUTH_CLAIMS_ROLES":    "groups",
+				"ENTITYBASE_AUTH_ADMIN_ROLE":      "admin",
+				"ENTITYBASE_UI_ENABLED":           "true",
+				"ENTITYBASE_UI_CLIENT_ID":         "entitybase-admin-ui",
+				"ENTITYBASE_UI_AUTHORIZATION_URL": autheliaOrigin + "/api/oidc/authorization",
+				"ENTITYBASE_UI_TOKEN_URL":         autheliaOrigin + "/api/oidc/token",
+				"ENTITYBASE_UI_SCOPES":            "openid,groups,profile",
+				"SSL_CERT_FILE":                   "/certs/tls.crt",
 			},
 			Files:      []testcontainers.ContainerFile{{Reader: strings.NewReader(string(certPEM)), ContainerFilePath: "/certs/tls.crt", FileMode: 0644}},
 			WaitingFor: wait.ForHTTP("/healthz").WithPort("8080/tcp").WithStatusCodeMatcher(func(status int) bool { return status == http.StatusNoContent }).WithStartupTimeout(120 * time.Second),
@@ -129,8 +134,8 @@ func TestAutheliaIntegration(t *testing.T) {
 	adminClient := &http.Client{Timeout: 15 * time.Second}
 
 	serviceToken := clientCredentials(t, authClient)
-	annaToken := userToken(t, authClient, "anna")
-	lucaToken := userToken(t, authClient, "luca")
+	annaToken := userToken(t, authClient, "anna", "entitybase-cli", "http://127.0.0.1:47992/callback", "openid groups")
+	lucaToken := userToken(t, authClient, "luca", "entitybase-cli", "http://127.0.0.1:47992/callback", "openid groups")
 
 	definition := `{"name":"notes","schema":{"type":"object","required":["text"],"properties":{"text":{"type":"string"},"owner":{"type":"string","readOnly":true}}},"defaults":{"owner":"$auth.sub"},"rules":{"read":"owner = $auth.sub || $auth.sub = \"reminders\"","create":"owner = $auth.sub"}}`
 	request(t, adminClient, http.MethodPost, adminURL+"/_admin/v1/entities", annaToken, definition, http.StatusCreated)
@@ -143,6 +148,53 @@ func TestAutheliaIntegration(t *testing.T) {
 	request(t, dataClient, http.MethodGet, dataURL+location, annaToken, "", http.StatusNotFound)
 	request(t, dataClient, http.MethodGet, dataURL+location, serviceToken, "", http.StatusOK)
 	request(t, dataClient, http.MethodGet, dataURL+location, serviceToken+"x", "", http.StatusUnauthorized)
+
+	t.Run("admin UI client", func(t *testing.T) {
+		resp, err := adminClient.Get(adminURL + "/ui/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			closeBody(t, resp)
+			t.Fatalf("GET /ui/: got %d, want %d", resp.StatusCode, http.StatusOK)
+		}
+		closeBody(t, resp)
+
+		resp, err = adminClient.Get(adminURL + "/ui/config.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var config map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&config); err != nil {
+			closeBody(t, resp)
+			t.Fatal(err)
+		}
+		closeBody(t, resp)
+		if resp.StatusCode != http.StatusOK || config["client_id"] != "entitybase-admin-ui" {
+			t.Fatalf("UI config: status %d, client_id %v", resp.StatusCode, config["client_id"])
+		}
+
+		annaAdminToken := userToken(t, authClient, "anna", "entitybase-admin-ui", "http://127.0.0.1:8081/ui/", "openid groups profile")
+		lucaAdminToken := userToken(t, authClient, "luca", "entitybase-admin-ui", "http://127.0.0.1:8081/ui/", "openid groups profile")
+		request(t, adminClient, http.MethodGet, adminURL+"/_admin/v1/entities", annaAdminToken, "", http.StatusOK)
+		request(t, adminClient, http.MethodGet, adminURL+"/_admin/v1/entities", lucaAdminToken, "", http.StatusForbidden)
+
+		form := url.Values{"grant_type": {"authorization_code"}, "client_id": {"entitybase-admin-ui"}, "code": {"invalid"}, "redirect_uri": {"http://127.0.0.1:8081/ui/"}, "code_verifier": {"invalid"}}
+		req, err := http.NewRequest(http.MethodPost, autheliaOrigin+"/api/oidc/token", strings.NewReader(form.Encode()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", "http://127.0.0.1:8081")
+		resp, err = authClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		closeBody(t, resp)
+		if got := resp.Header.Get("Access-Control-Allow-Origin"); got != "http://127.0.0.1:8081" {
+			t.Fatalf("token endpoint CORS origin: got %q", got)
+		}
+	})
 }
 
 func developmentKeys(t *testing.T) (certPEM, keyPEM, oidcPEM []byte) {
@@ -213,7 +265,7 @@ func clientCredentials(t *testing.T, client *http.Client) string {
 	return tokenFromResponse(t, client, req)
 }
 
-func userToken(t *testing.T, client *http.Client, username string) string {
+func userToken(t *testing.T, client *http.Client, username, clientID, redirectURI, scope string) string {
 	t.Helper()
 	body := fmt.Sprintf(`{"username":%q,"password":"Dev-Passw0rd!local"}`, username)
 	resp := do(t, client, http.MethodPost, autheliaOrigin+"/api/firstfactor", body, "application/json")
@@ -231,8 +283,8 @@ func userToken(t *testing.T, client *http.Client, username string) string {
 	digest := sha256.Sum256([]byte(verifier))
 	challenge := base64.RawURLEncoding.EncodeToString(digest[:])
 	values := url.Values{
-		"client_id": {"entitybase-cli"}, "response_type": {"code"},
-		"redirect_uri": {"http://127.0.0.1:47992/callback"}, "scope": {"openid groups"},
+		"client_id": {clientID}, "response_type": {"code"},
+		"redirect_uri": {redirectURI}, "scope": {scope},
 		"audience": {"entitybase"}, "state": {state}, "code_challenge": {challenge}, "code_challenge_method": {"S256"},
 	}
 	resp = do(t, client, http.MethodGet, autheliaOrigin+"/api/oidc/authorization?"+values.Encode(), "", "")
@@ -249,7 +301,7 @@ func userToken(t *testing.T, client *http.Client, username string) string {
 	if location.Query().Get("state") != state || location.Query().Get("code") == "" {
 		t.Fatalf("authorization redirect missing matching state or code: %s", location)
 	}
-	form := url.Values{"grant_type": {"authorization_code"}, "client_id": {"entitybase-cli"}, "code": {location.Query().Get("code")}, "redirect_uri": {"http://127.0.0.1:47992/callback"}, "code_verifier": {verifier}}
+	form := url.Values{"grant_type": {"authorization_code"}, "client_id": {clientID}, "code": {location.Query().Get("code")}, "redirect_uri": {redirectURI}, "code_verifier": {verifier}}
 	req, err := http.NewRequest(http.MethodPost, autheliaOrigin+"/api/oidc/token", strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatal(err)

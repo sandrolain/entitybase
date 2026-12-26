@@ -36,10 +36,13 @@ identity_providers:
     claims_policies:
       entitybase:
         access_token: [groups]
+      entitybase-admin-ui:
+        access_token: [groups]
+        id_token: [preferred_username, name]
     cors:
       endpoints: [authorization, token, revocation]
       # Authelia excludes localhost from the redirect-URI-derived origins.
-      allowed_origins: ['https://app.eb.localhost:8443', 'http://localhost:5173']
+      allowed_origins: ['https://app.eb.localhost:8443', 'http://localhost:5173', 'http://127.0.0.1:8081']
       allowed_origins_from_client_redirect_uris: true
     clients:
       # Public browser client. Authorization Code + PKCE, with refresh tokens.
@@ -71,6 +74,21 @@ identity_providers:
         response_types: [code]
         token_endpoint_auth_method: none
         claims_policy: entitybase
+        access_token_signed_response_alg: RS256
+      # Public browser client for the Entitybase admin console.
+      - client_id: entitybase-admin-ui
+        public: true
+        authorization_policy: one_factor
+        consent_mode: implicit
+        require_pkce: true
+        pkce_challenge_method: S256
+        redirect_uris: ['http://127.0.0.1:8081/ui/', 'http://localhost:5173/ui/']
+        audience: [entitybase]
+        scopes: [openid, groups, profile]
+        grant_types: [authorization_code]
+        response_types: [code]
+        token_endpoint_auth_method: none
+        claims_policy: entitybase-admin-ui
         access_token_signed_response_alg: RS256
       # Service account of the reminders job (secret: dev-reminders-secret-not-for-production).
       # Its token carries no groups: rules match it with $auth.sub = "reminders".

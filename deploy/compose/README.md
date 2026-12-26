@@ -12,6 +12,7 @@ Caddy provides HTTPS on `*.eb.localhost:8443`. Browsers and `curl` resolve these
 | Example SPA | `https://app.eb.localhost:8443` |
 | Entitybase data API | `https://api.eb.localhost:8443` or `http://127.0.0.1:8080` |
 | Entitybase admin API | `http://127.0.0.1:8081` (not routed through Caddy) |
+| Entitybase admin console | `http://127.0.0.1:8081/ui/` |
 | Authelia | `https://auth.eb.localhost:8443` |
 | OpenObserve | `http://127.0.0.1:5080` |
 
@@ -55,6 +56,10 @@ curl --cacert .secrets/tls.crt \
 Service tokens do not contain groups. In entity rules, identify this service with `$auth.sub = "reminders"`.
 
 To publish definitions, set `ENTITYBASE_TOKEN` to Anna's token and run `entitybase apply`. Stop the services with `task compose:down`.
+
+## Admin console
+
+Open `http://127.0.0.1:8081/ui/` and sign in as `anna` to browse entities; the console is read-only. `luca` can sign in at Authelia, but the console reports that access is denied. Trust the development certificate described above so the console can reach Authelia over HTTPS.
 
 ## SPA login
 

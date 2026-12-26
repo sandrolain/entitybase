@@ -15,6 +15,11 @@ services:
       ENTITYBASE_AUTH_JWKS_URL: https://auth.eb.localhost:8443/jwks.json
       ENTITYBASE_AUTH_CLAIMS_ROLES: groups
       ENTITYBASE_AUTH_ADMIN_ROLE: admin
+      ENTITYBASE_UI_ENABLED: "true"
+      ENTITYBASE_UI_CLIENT_ID: entitybase-admin-ui
+      ENTITYBASE_UI_AUTHORIZATION_URL: https://auth.eb.localhost:8443/api/oidc/authorization
+      ENTITYBASE_UI_TOKEN_URL: https://auth.eb.localhost:8443/api/oidc/token
+      ENTITYBASE_UI_SCOPES: openid,groups,profile
       ENTITYBASE_CORS_ALLOWED_ORIGINS: ${ENTITYBASE_CORS_ALLOWED_ORIGINS:-https://app.eb.localhost:8443,http://localhost:5173}
       SSL_CERT_FILE: /certs/tls.crt # trust the development certificate only
       ENTITYBASE_TELEMETRY_OTLP_ENDPOINT: openobserve:5081

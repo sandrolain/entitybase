@@ -1,0 +1,194 @@
+import type { UserManager } from "oidc-client-ts";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  ApiError,
+  apiGet,
+  apiGetEntities,
+  queryRetry,
+  queryRetryDelay,
+} from "./api";
+import {
+  completeCallbackOnce,
+  getSession,
+  resetCallbackForTests,
+} from "./auth";
+
+beforeEach(async () => {
+  resetCallbackForTests();
+  await completeCallbackOnce(
+    {
+      signinCallback: vi.fn().mockResolvedValue({
+        access_token: "admin-token",
+        state: {},
+        profile: { sub: "admin" },
+      }),
+    } as unknown as UserManager,
+    "",
+  );
+});
+
+describe("admin API client", () => {
+  it("rejects paths outside the admin API", async () => {
+    const fetcher = vi.fn();
+    await expect(apiGet("/users", { fetcher })).rejects.toThrow(
+      "API path is not allowed",
+    );
+    await expect(apiGet("/_admin/v2/entities", { fetcher })).rejects.toThrow(
+      "API path is not allowed",
+    );
+    await expect(apiGet("/_admin/v1/../../x", { fetcher })).rejects.toThrow(
+      "API path is not allowed",
+    );
+    await expect(apiGet("/_admin/v1/%2e%2e/x", { fetcher })).rejects.toThrow(
+      "API path is not allowed",
+    );
+    await expect(
+      apiGet("https://other.example/_admin/v1/entities", { fetcher }),
+    ).rejects.toThrow("API path is not allowed");
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("allows reads without a session when authentication is disabled", async () => {
+    resetCallbackForTests();
+    const fetcher = vi
+      .fn()
+      .mockResolvedValue(new Response("[]", { status: 200 }));
+    await expect(
+      apiGet("/_admin/v1/entities", { fetcher, authDisabled: true }),
+    ).resolves.toEqual([]);
+    expect(fetcher).toHaveBeenCalledWith(
+      "/_admin/v1/entities",
+      expect.objectContaining({
+        headers: { Accept: "application/json" },
+        cache: "no-store",
+      }),
+    );
+  });
+
+  it("passes AbortSignal through and disables HTTP caching", async () => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValue(new Response("[]", { status: 200 }));
+    const controller = new AbortController();
+    await apiGet("/_admin/v1/entities", { fetcher, signal: controller.signal });
+    expect(fetcher).toHaveBeenCalledWith(
+      "/_admin/v1/entities",
+      expect.objectContaining({ signal: controller.signal, cache: "no-store" }),
+    );
+  });
+
+  it("requires the entities response to be an array", async () => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValue(
+        new Response(JSON.stringify({ entities: [] }), { status: 200 }),
+      );
+    await expect(apiGetEntities({ fetcher })).rejects.toThrow(
+      "Invalid entities response",
+    );
+  });
+
+  it("uses a GET without credentials and surfaces server errors", async () => {
+    const fetcher = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ title: "No access" }), {
+        status: 403,
+        headers: {
+          "X-Request-ID": "req-123",
+          "Retry-After": "5",
+          "Content-Type": "application/json",
+        },
+      }),
+    );
+    try {
+      await apiGet("/_admin/v1/entities", { fetcher });
+      throw new Error("Expected request to fail");
+    } catch (error) {
+      expect(error).toBeInstanceOf(ApiError);
+      expect(error).toMatchObject({
+        status: 403,
+        title: "No access",
+        requestId: "req-123",
+        retryAfter: "5",
+      });
+    }
+    expect(fetcher).toHaveBeenCalledWith(
+      "/_admin/v1/entities",
+      expect.objectContaining({
+        method: "GET",
+        credentials: "omit",
+        redirect: "error",
+      }),
+    );
+  });
+
+  it("clears the session and emits session-expired on 401", async () => {
+    const expired = vi.fn();
+    window.addEventListener("admin-session-expired", expired);
+    const fetcher = vi
+      .fn()
+      .mockResolvedValue(new Response(null, { status: 401 }));
+    await expect(
+      apiGet("/_admin/v1/entities", { fetcher }),
+    ).rejects.toMatchObject({
+      status: 401,
+    });
+    expect(getSession()).toBeNull();
+    expect(expired).toHaveBeenCalledOnce();
+    window.removeEventListener("admin-session-expired", expired);
+  });
+
+  it("ignores a 401 from a request made with an older session", async () => {
+    let resolveResponse!: (response: Response) => void;
+    const fetcher = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveResponse = resolve;
+        }),
+    );
+    const expired = vi.fn();
+    window.addEventListener("admin-session-expired", expired);
+    const request = apiGet("/_admin/v1/entities", { fetcher });
+    resetCallbackForTests();
+    await completeCallbackOnce(
+      {
+        signinCallback: vi.fn().mockResolvedValue({
+          access_token: "new-token",
+          state: {},
+          profile: { sub: "new" },
+        }),
+      } as unknown as UserManager,
+      "",
+    );
+    resolveResponse(new Response(null, { status: 401 }));
+    await expect(request).rejects.toMatchObject({ status: 401 });
+    expect(getSession()?.accessToken).toBe("new-token");
+    expect(expired).not.toHaveBeenCalled();
+    window.removeEventListener("admin-session-expired", expired);
+  });
+
+  it("allows at most two attempts for 429 and honors Retry-After up to 30 seconds", () => {
+    const error = new ApiError(
+      new Response(null, { status: 429, headers: { "Retry-After": "80" } }),
+      "Slow down",
+    );
+    expect(queryRetry(0, error)).toBe(true);
+    expect(queryRetry(1, error)).toBe(false);
+    expect(queryRetryDelay(0, error)).toBe(30_000);
+  });
+
+  it("does not retry other 4xx and allows one retry for network and 5xx errors", () => {
+    const forbidden = new ApiError(
+      new Response(null, { status: 403 }),
+      "Forbidden",
+    );
+    const unavailable = new ApiError(
+      new Response(null, { status: 503 }),
+      "Unavailable",
+    );
+    expect(queryRetry(0, forbidden)).toBe(false);
+    expect(queryRetry(0, unavailable)).toBe(true);
+    expect(queryRetry(1, unavailable)).toBe(false);
+    expect(queryRetry(0, new TypeError("network"))).toBe(true);
+    expect(queryRetry(1, new TypeError("network"))).toBe(false);
+  });
+});

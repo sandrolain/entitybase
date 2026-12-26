@@ -1,42 +1,48 @@
-import type { RouterHistory } from "@tanstack/react-router";
+import type { QueryClient } from "@tanstack/react-query";
 import {
   createHashHistory,
   createRootRoute,
   createRoute,
   createRouter,
-  Link,
-  Outlet,
+  type RouterHistory,
 } from "@tanstack/react-router";
+import type { UserManager } from "oidc-client-ts";
+import type { AppConfig } from "./config";
+import { HomePage, LoginErrorPage, NotFoundPage } from "./pages";
+import { AppShell } from "./shell";
 
-function NotFoundPage() {
-  return (
-    <main>
-      <h1>Page not found</h1>
-      <p>The page you requested could not be found.</p>
-      <Link to="/">Go to home</Link>
-    </main>
-  );
+interface RouterOptions {
+  config: AppConfig;
+  manager: UserManager | null;
+  queryClient: QueryClient;
 }
 
-const rootRoute = createRootRoute({
-  component: Outlet,
-  notFoundComponent: NotFoundPage,
-});
+function createRouteTree(options: RouterOptions) {
+  const rootRoute = createRootRoute({
+    component: () => <AppShell {...options} />,
+  });
+  const homeRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/",
+    component: () => <HomePage authDisabled={options.config.auth_disabled} />,
+  });
+  const loginErrorRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/login-error",
+    component: LoginErrorPage,
+  });
+  const notFoundRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "$",
+    component: NotFoundPage,
+  });
+  return rootRoute.addChildren([homeRoute, loginErrorRoute, notFoundRoute]);
+}
 
-const homeRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/",
-  component: function HomePage() {
-    return (
-      <main>
-        <h1>Entitybase console</h1>
-      </main>
-    );
-  },
-});
-
-const routeTree = rootRoute.addChildren([homeRoute]);
-
-export function createAppRouter(history: RouterHistory = createHashHistory()) {
+export function createAppRouter(
+  options: RouterOptions,
+  history: RouterHistory = createHashHistory(),
+) {
+  const routeTree = createRouteTree(options);
   return createRouter({ routeTree, history });
 }
