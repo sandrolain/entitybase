@@ -7,7 +7,13 @@ import { Link, Outlet, useRouterState } from "@tanstack/react-router";
 import { Activity, Boxes, CircleAlert, LogOut, Menu, Send } from "lucide-react";
 import type { UserManager } from "oidc-client-ts";
 import * as React from "react";
-import { ApiError, apiGetEntities, queryRetry, queryRetryDelay } from "./api";
+import {
+  ApiError,
+  apiGetEntities,
+  isEntityName,
+  queryRetry,
+  queryRetryDelay,
+} from "./api";
 import {
   type AuthSession,
   beginLogin,
@@ -109,8 +115,12 @@ function SignedInConsole({
   const pathname = useRouterState({
     select: (state) => state.location.pathname,
   });
+  const entityName = pathname.replace(/^\/entities\//, "");
+  const entityTitle =
+    entityName !== pathname && isEntityName(entityName) ? entityName : null;
   const titleRef = React.useRef<HTMLHeadingElement>(null);
   const pageTitle =
+    entityTitle ??
     navigation.find((item) => item.path === pathname)?.title ??
     "Page not found";
   React.useEffect(() => {
@@ -148,7 +158,10 @@ function SignedInConsole({
                 <AnimatedSidebarMenuButton
                   href={href}
                   icon={<Icon className="size-4" />}
-                  isActive={pathname === path}
+                  isActive={
+                    pathname === path ||
+                    (path === "/entities" && pathname.startsWith("/entities/"))
+                  }
                 >
                   {title}
                 </AnimatedSidebarMenuButton>
@@ -213,6 +226,7 @@ function SignedInConsole({
         >
           {entities.error ? (
             <ErrorState
+              title="Could not load entities"
               error={entities.error}
               retry={() => void entities.refetch()}
             />

@@ -1,8 +1,7 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { queryRetry, queryRetryDelay } from "./api";
 import {
   completeCallbackOnce,
   createUserManager,
@@ -10,6 +9,7 @@ import {
   stripCallbackParameters,
 } from "./auth";
 import { loadConfig } from "./config";
+import { createQueryClient } from "./query-client";
 import { createAppRouter } from "./router";
 import { initializeTheme } from "./theme";
 import "./styles.css";
@@ -45,11 +45,7 @@ async function start() {
         window.location.hash = result.returnRoute;
       }
     }
-    const queryClient = new QueryClient({
-      defaultOptions: {
-        queries: { retry: queryRetry, retryDelay: queryRetryDelay },
-      },
-    });
+    const queryClient = createQueryClient();
     const router = createAppRouter({ config, manager, queryClient });
     root.render(
       <StrictMode>

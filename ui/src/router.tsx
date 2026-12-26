@@ -8,9 +8,10 @@ import {
 } from "@tanstack/react-router";
 import type { UserManager } from "oidc-client-ts";
 import type { AppConfig } from "./config";
+import { EntitiesPage } from "./entities";
+import { EntityDetailPage } from "./entity-detail";
 import {
   DeliveriesPage,
-  EntitiesPage,
   HomePage,
   InvalidRecordsPage,
   LoginErrorPage,
@@ -41,11 +42,34 @@ function createRouteTree(options: RouterOptions) {
   const entitiesRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/entities",
-    component: EntitiesPage,
+    component: () => (
+      <EntitiesPage authDisabled={options.config.auth_disabled} />
+    ),
+  });
+  const entityDetailRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/entities/$name",
+    validateSearch: (search: Record<string, unknown>) => ({
+      version:
+        typeof search.version === "number" &&
+        Number.isInteger(search.version) &&
+        search.version > 0
+          ? search.version
+          : typeof search.version === "string" &&
+              /^[1-9]\d*$/.test(search.version)
+            ? Number(search.version)
+            : undefined,
+    }),
+    component: () => (
+      <EntityDetailPage authDisabled={options.config.auth_disabled} />
+    ),
   });
   const invalidRecordsRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/invalid-records",
+    validateSearch: (search: Record<string, unknown>) => ({
+      entity: typeof search.entity === "string" ? search.entity : undefined,
+    }),
     component: InvalidRecordsPage,
   });
   const deliveriesRoute = createRoute({
@@ -61,6 +85,7 @@ function createRouteTree(options: RouterOptions) {
   return rootRoute.addChildren([
     homeRoute,
     entitiesRoute,
+    entityDetailRoute,
     invalidRecordsRoute,
     deliveriesRoute,
     loginErrorRoute,

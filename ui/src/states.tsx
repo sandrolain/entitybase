@@ -41,9 +41,11 @@ export function EmptyState({
 }
 
 export function ErrorState({
+  title,
   error,
   retry,
 }: {
+  title: string;
   error: unknown;
   retry: () => void;
 }) {
@@ -61,7 +63,8 @@ export function ErrorState({
         />
         <div className="space-y-2">
           <h2 className="font-semibold">
-            Could not load entities{status ? ` (${status})` : ""}.
+            {title}
+            {status ? ` (${status})` : ""}.
           </h2>
           {requestId && (
             <p className="text-sm text-muted-foreground">

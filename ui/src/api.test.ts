@@ -6,12 +6,14 @@ import {
   apiGetEntities,
   queryRetry,
   queryRetryDelay,
+  validateEntities,
 } from "./api";
 import {
   completeCallbackOnce,
   getSession,
   resetCallbackForTests,
 } from "./auth";
+import { parseJson } from "./json";
 
 beforeEach(async () => {
   resetCallbackForTests();
@@ -28,6 +30,42 @@ beforeEach(async () => {
 });
 
 describe("admin API client", () => {
+  it("preserves large integers and decimal spellings when raw JSON is supported", () => {
+    const raw = parseJson('{"large":9007199254740993,"decimal":1.0}') as Record<
+      string,
+      unknown
+    >;
+    expect(JSON.stringify(raw)).toBe(
+      '{"large":9007199254740993,"decimal":1.0}',
+    );
+  });
+
+  it("rejects malformed entity fields and unsupported statuses", () => {
+    expect(() =>
+      validateEntities([
+        {
+          name: "bad name",
+          version: 1,
+          status: "active",
+          definition: {},
+          hash: "x",
+          created_at: "2026-01-01T00:00:00Z",
+        },
+      ]),
+    ).toThrow("Invalid entities response");
+    expect(() =>
+      validateEntities([
+        {
+          name: "customers",
+          version: 1,
+          status: "unknown",
+          definition: {},
+          hash: "x",
+          created_at: "2026-01-01T00:00:00Z",
+        },
+      ]),
+    ).toThrow("Invalid entities response");
+  });
   it("rejects paths outside the admin API", async () => {
     const fetcher = vi.fn();
     await expect(apiGet("/users", { fetcher })).rejects.toThrow(

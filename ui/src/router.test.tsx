@@ -70,9 +70,128 @@ function renderAt(
 }
 
 describe("application router", () => {
+  const entityV1 = {
+    name: "customers",
+    version: 1,
+    status: "active",
+    definition: { label: "<img src=x onerror=alert(1)>" },
+    hash: "hash-1",
+    created_at: "2026-01-01T00:00:00Z",
+  };
+  const entityDetail = {
+    ...entityV1,
+    version: 2,
+    hash: "hash-2",
+    created_at: "2026-02-01T00:00:00Z",
+    versions: [
+      entityV1,
+      {
+        ...entityV1,
+        version: 2,
+        hash: "hash-2",
+        created_at: "2026-02-01T00:00:00Z",
+      },
+    ],
+  };
+  const routeEntities = (detailStatus = 200) =>
+    fetcher.mockImplementation((path: string) => {
+      if (path === "/_admin/v1/entities/customers")
+        return Promise.resolve(
+          new Response(JSON.stringify(entityDetail), { status: detailStatus }),
+        );
+      return Promise.resolve(
+        new Response(JSON.stringify([entityV1]), { status: 200 }),
+      );
+    });
+
+  it("filters entities by name and announces the result count", async () => {
+    fetcher.mockResolvedValue(
+      new Response(JSON.stringify([entityV1, { ...entityV1, name: "orders" }])),
+    );
+    renderAt("/entities", true);
+    expect(await screen.findByRole("link", { name: "customers" })).toBeTruthy();
+    fireEvent.change(
+      screen.getByRole("searchbox", { name: "Filter entities by name" }),
+      { target: { value: "order" } },
+    );
+    expect(await screen.findByRole("link", { name: "orders" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "customers" })).toBeNull();
+    expect(
+      screen
+        .getAllByRole("status")
+        .some((node) => node.textContent === "1 result"),
+    ).toBe(true);
+  });
+
+  it("distinguishes an empty collection from a filter with no matches", async () => {
+    fetcher.mockResolvedValue(new Response("[]"));
+    renderAt("/entities", true);
+    expect(
+      await screen.findByRole("heading", { name: "No entities" }),
+    ).toBeTruthy();
+    cleanup();
+    fetcher.mockResolvedValue(new Response(JSON.stringify([entityV1])));
+    renderAt("/entities", true);
+    fireEvent.change(
+      await screen.findByRole("searchbox", { name: "Filter entities by name" }),
+      { target: { value: "missing" } },
+    );
+    expect(
+      await screen.findByRole("heading", { name: "No results" }),
+    ).toBeTruthy();
+  });
+
+  it("shows the requested definition version and updates it through the URL state", async () => {
+    routeEntities();
+    renderAt("/entities/customers?version=1", true);
+    expect(
+      await screen.findByRole("heading", { name: "customers" }),
+    ).toBeTruthy();
+    expect(await screen.findByText(/Definition · version 1/)).toBeTruthy();
+    expect(
+      screen.getByLabelText("Definition for version 1").textContent,
+    ).toContain("<img src=x");
+    fireEvent.click(screen.getByRole("button", { name: /Version 2/ }));
+    expect(await screen.findByText(/Definition · version 2/)).toBeTruthy();
+  });
+
+  it("falls back to the current definition for an invalid version", async () => {
+    routeEntities();
+    renderAt("/entities/customers?version=999", true);
+    expect(await screen.findByText(/Definition · version 2/)).toBeTruthy();
+  });
+
+  it("renders a missing entity as Entity not found without Retry", async () => {
+    routeEntities(404);
+    renderAt("/entities/customers", true);
+    expect(
+      await screen.findByRole("heading", { name: "Entity not found" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("announces successful and failed clipboard copies", async () => {
+    fetcher.mockResolvedValue(new Response("[]"));
+    renderAt("/entities", true);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    // The copy control is exercised on the entity detail below.
+    cleanup();
+    routeEntities();
+    renderAt("/entities/customers", true);
+    fireEvent.click(await screen.findByRole("button", { name: "Copy hash" }));
+    expect(await screen.findByText("Copied")).toBeTruthy();
+    writeText.mockRejectedValueOnce(new Error("denied"));
+    fireEvent.click(screen.getByRole("button", { name: "Copy definition" }));
+    expect(await screen.findByText("Copy failed")).toBeTruthy();
+  });
+
   it("shows authentication disabled and the entity count", async () => {
     fetcher.mockResolvedValue(
-      new Response(JSON.stringify([{ id: "one" }, { id: "two" }])),
+      new Response(JSON.stringify([entityV1, { ...entityV1, name: "orders" }])),
     );
     renderAt("/", true);
     expect(await screen.findByText("2", { selector: "p" })).toBeTruthy();
@@ -155,7 +274,7 @@ describe("application router", () => {
 
   it("hides console data after sign out", async () => {
     await seedSession();
-    fetcher.mockResolvedValue(new Response(JSON.stringify([{ id: "one" }])));
+    fetcher.mockResolvedValue(new Response(JSON.stringify([entityV1])));
     renderAt("/");
     expect(await screen.findByText("1", { selector: "p" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Sign out/ }));
@@ -192,6 +311,18 @@ describe("application router", () => {
     expect(document.activeElement?.id).toBe("main-content");
     expect(screen.getByRole("heading", { name: "Entities" })).toBeTruthy();
   });
+
+  it.each(["/entities/%25", "/entities/Not-Valid"])(
+    "keeps the console usable for the invalid name in %s",
+    async (path) => {
+      fetcher.mockResolvedValue(new Response(JSON.stringify([])));
+      renderAt(path, true);
+      expect(
+        await screen.findByRole("heading", { name: "Entity not found" }),
+      ).toBeTruthy();
+      expect(screen.getByRole("link", { name: "Entities" })).toBeTruthy();
+    },
+  );
 
   it("shows the not found page inside the console", async () => {
     fetcher.mockResolvedValue(new Response(JSON.stringify([])));

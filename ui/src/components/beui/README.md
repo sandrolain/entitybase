@@ -5,5 +5,6 @@ Copied from the [beUI](https://beui.dev/) registry (`https://beui.dev/r/<name>.j
 - `animated-sidebar`: submenus are removed.
 - `animated-sidebar`: the mobile drawer has a default width, because its portal cannot read the provider's CSS variables.
 - `animated-badge`: content swaps use `mode="wait"`. The original `popLayout` mode injects `<style>` elements, which the console's content security policy blocks.
+- `input`: unchanged.
 
 Do not add components that inject styles or load remote resources.
