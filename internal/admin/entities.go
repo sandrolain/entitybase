@@ -29,17 +29,31 @@ type service struct {
 }
 
 func (s service) authorizeGlobalAdmin(r *http.Request, message string) error {
-	if !auth.TenantRequired(r.Context()) || auth.Disabled(r.Context()) {
-		return nil
-	}
-	id, ok := auth.FromContext(r.Context())
-	if s.globalAdminRole != "" && ok && slices.Contains(id.Roles, s.globalAdminRole) {
+	if s.canPublish(r) {
 		return nil
 	}
 	if s.sink != nil {
 		s.sink.Record(audit.Entry("access_denied", actor(r), r.Method, r.URL.Path, http.StatusForbidden))
 	}
 	return httpx.Fail(http.StatusForbidden, message)
+}
+
+func (s service) canPublish(r *http.Request) bool {
+	if !auth.TenantRequired(r.Context()) || auth.Disabled(r.Context()) {
+		return true
+	}
+	id, ok := auth.FromContext(r.Context())
+	return s.globalAdminRole != "" && ok && slices.Contains(id.Roles, s.globalAdminRole)
+}
+
+func (s service) me(w http.ResponseWriter, r *http.Request) error {
+	id, ok := auth.FromContext(r.Context())
+	subject := "anonymous"
+	if ok {
+		subject = id.Subject
+	}
+	httpx.JSON(w, http.StatusOK, map[string]any{"subject": subject, "can_publish": s.canPublish(r)})
+	return nil
 }
 
 type result struct {
@@ -174,10 +188,8 @@ func (s service) publish(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		if auth.TenantRequired(r.Context()) {
-			for _, op := range registry.Operations() {
-				if _, public, _ := e.Rule(op); public {
-					return httpx.Fail(422, "Public rules are incompatible with tenant authentication")
-				}
+			if hasPublicRule(e) {
+				return httpx.Fail(422, "Public rules are incompatible with tenant authentication")
 			}
 		}
 		if name := r.PathValue("name"); name != "" && name != e.Name {
@@ -217,11 +229,16 @@ func (s service) publish(w http.ResponseWriter, r *http.Request) error {
 			if err != nil && !errors.Is(err, store.ErrNotFound) {
 				return err
 			}
+			if mode == "PUT" {
+				if !exists {
+					return store.ErrNotFound
+				}
+				if err := matchEntity(r, old.Version); err != nil {
+					return err
+				}
+			}
 			if !apply && mode == "POST" && exists {
 				return store.ErrConflict
-			}
-			if mode == "PUT" && !exists {
-				return store.ErrNotFound
 			}
 			if exists && apply && old.Hash == e.Hash() {
 				versions = append(versions, map[string]any{"name": e.Name, "version": old.Version})
@@ -296,11 +313,8 @@ func (s service) publish(w http.ResponseWriter, r *http.Request) error {
 		}
 		return nil
 	}, entries...)
-	if errors.Is(err, catalog.ErrRuleTarget) {
-		return httpx.Fail(422, err.Error())
-	}
-	if errors.Is(err, catalog.ErrWebhookSecret) {
-		return httpx.Fail(422, err.Error())
+	if mapped := catalogFailure(err); mapped != nil {
+		return mapped
 	}
 	if err != nil {
 		return err
@@ -308,11 +322,40 @@ func (s service) publish(w http.ResponseWriter, r *http.Request) error {
 	if apply {
 		httpx.JSON(w, 200, versions)
 	} else {
+		w.Header().Set("ETag", entityETag(versions[0]["version"].(int)))
 		code := 200
 		if mode == "POST" {
 			code = 201
 		}
 		httpx.JSON(w, code, versions[0])
+	}
+	return nil
+}
+
+func catalogFailure(err error) error {
+	if errors.Is(err, catalog.ErrRuleTarget) || errors.Is(err, catalog.ErrWebhookSecret) {
+		return httpx.Fail(422, err.Error())
+	}
+	if errors.Is(err, catalog.ErrTrashDependency) {
+		return httpx.Fail(409, err.Error())
+	}
+	return nil
+}
+
+func hasPublicRule(e *registry.Entity) bool {
+	for _, op := range registry.Operations() {
+		if _, public, _ := e.Rule(op); public {
+			return true
+		}
+	}
+	return false
+}
+
+func entityETag(version int) string { return fmt.Sprintf("%q", strconv.Itoa(version)) }
+
+func matchEntity(r *http.Request, version int) error {
+	if h := r.Header.Get("If-Match"); h != "" && h != "*" && h != entityETag(version) {
+		return httpx.Fail(http.StatusPreconditionFailed, "Precondition Failed")
 	}
 	return nil
 }
@@ -343,6 +386,7 @@ func (s service) detail(w http.ResponseWriter, r *http.Request) error {
 	}
 	out := version(e.Version)
 	out["versions"] = vs
+	w.Header().Set("ETag", entityETag(e.Version.Version))
 	httpx.JSON(w, 200, out)
 	return nil
 }
@@ -401,6 +445,9 @@ func (s service) validate(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if auth.TenantRequired(r.Context()) && hasPublicRule(e) {
+		return httpx.Fail(422, "Public rules are incompatible with tenant authentication")
+	}
 	if e.Name != r.PathValue("name") {
 		return httpx.Fail(400, "Entity name mismatch")
 	}
@@ -425,12 +472,20 @@ func (s service) validate(w http.ResponseWriter, r *http.Request) error {
 		return &httpx.Failure{Code: 422, Message: "Rule tests failed", Details: map[string]any{"failures": failures}}
 	}
 	tenant := adminTenant(r)
-	out, err := scan(r.Context(), s.c.Store, e, 0, tenant, nil)
+	out := result{Examples: []invalidRecord{}}
+	if replaced {
+		out, err = scan(r.Context(), s.c.Store, e, 0, tenant, nil)
+	}
 	if err == nil {
-		err = s.c.Store.WithTx(r.Context(), func(tx store.Tx) error {
-			_, activeErr := tx.GetEntity(r.Context(), e.Name)
-			if activeErr != nil && !errors.Is(activeErr, store.ErrNotFound) {
-				return activeErr
+		err = s.c.Check(r.Context(), []string{e.Name}, func(tx store.Tx) error {
+			_, err := tx.GetEntity(r.Context(), e.Name)
+			if errors.Is(err, store.ErrNotFound) {
+				// A new entity has no table yet, hence no records to check.
+				_, err = tx.PublishEntity(r.Context(), s.c.Schema(e), raw, e.Hash(), "")
+				return err
+			}
+			if err != nil {
+				return err
 			}
 			out.Duplicates, err = tx.FindUniqueDuplicates(r.Context(), s.c.Schema(e), 20, tenant)
 			if err != nil {
@@ -453,8 +508,15 @@ func (s service) validate(w http.ResponseWriter, r *http.Request) error {
 				}
 				out.Examples = append(out.Examples, example)
 			}
-			return err
-		})
+			if len(out.Duplicates) == 0 && !out.HiddenDuplicates {
+				_, err = tx.PublishEntity(r.Context(), s.c.Schema(e), raw, e.Hash(), "")
+				return err
+			}
+			return nil
+		}, e)
+	}
+	if mapped := catalogFailure(err); mapped != nil {
+		return mapped
 	}
 	if err == nil {
 		httpx.JSON(w, 200, out)

@@ -232,3 +232,65 @@ func TestRelatedRulesUseTransactionalDefinitions(t *testing.T) {
 		t.Fatalf("rolled-back target version: %d, %v", version.Version, err)
 	}
 }
+
+func TestCheckAlwaysRollsBackAndPropagatesErrors(t *testing.T) {
+	ctx := context.Background()
+	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "db.sqlite"), sqlite.Options{ReadPoolSize: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	c, err := catalog.New(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial := []byte(`{"name":"checked","schema":{"type":"object","properties":{"value":{"type":"string"}}}}`)
+	e, err := registry.Parse(initial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Publish(ctx, []string{e.Name}, func(tx store.Tx) error {
+		_, err := tx.PublishEntity(ctx, catalog.Schema(e), initial, e.Hash(), "")
+		return err
+	}, e); err != nil {
+		t.Fatal(err)
+	}
+	before, err := db.ListEntities(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entryBefore, ok := c.Get("checked")
+	if !ok {
+		t.Fatal("missing initial snapshot")
+	}
+	changed := []byte(`{"name":"checked","schema":{"type":"object","properties":{"value":{"type":"integer"}}}}`)
+	updated, err := registry.Parse(changed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Check(ctx, []string{"checked"}, func(tx store.Tx) error {
+		_, err := tx.PublishEntity(ctx, catalog.Schema(updated), changed, updated.Hash(), "")
+		return err
+	}, updated); err != nil {
+		t.Fatal(err)
+	}
+	after, err := db.ListEntities(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entryAfter, ok := c.Get("checked")
+	if !ok {
+		t.Fatal("missing snapshot after Check")
+	}
+	if len(before) != len(after) || before[0].Version != after[0].Version || entryBefore.Version.Version != entryAfter.Version.Version || entryBefore.Version.Hash != entryAfter.Version.Hash {
+		t.Fatalf("Check changed catalog/store: before=%+v after=%+v", before, after)
+	}
+	want := errors.New("check callback failure")
+	if err := c.Check(ctx, []string{"checked"}, func(store.Tx) error { return want }); !errors.Is(err, want) {
+		t.Fatalf("Check error=%v", err)
+	}
+}

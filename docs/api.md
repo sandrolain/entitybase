@@ -102,10 +102,11 @@ Admin requests use the same bearer header and require the configured admin role.
 | Method and path | Purpose |
 |---|---|
 | `GET /healthz`, `GET /readyz` | Listener liveness and datastore readiness (`204` or `503`). |
+| `GET /_admin/v1/me` | Return the caller's `subject` and `can_publish`, which tells whether the caller may validate and publish definitions. |
 | `GET /_admin/v1/entities` | List entities. |
 | `POST /_admin/v1/entities` | Publish an entity (`201`). Global admin role with tenants. |
-| `GET /_admin/v1/entities/{name}` | Read definition and state. |
-| `PUT /_admin/v1/entities/{name}` | Publish or update definition; optional `force` query parameter. Global admin role with tenants. |
+| `GET /_admin/v1/entities/{name}` | Read definition and state; `ETag` carries the current version. |
+| `PUT /_admin/v1/entities/{name}` | Publish or update definition; optional `force` query parameter and `If-Match` header. Global admin role with tenants. |
 | `DELETE /_admin/v1/entities/{name}` | Disable an entity (`204`). Global admin role with tenants. |
 | `POST /_admin/v1/entities/{name}/enable` | Enable an entity. Global admin role with tenants. |
 | `POST /_admin/v1/entities/{name}/validate` | Validate a definition without publishing. Global admin role with tenants. |
@@ -117,6 +118,17 @@ Admin requests use the same bearer header and require the configured admin role.
 | `GET /_admin/v1/deliveries` | List webhook deliveries (`status=failed` or `pending`, default `failed`; `limit` default 100, maximum 200). |
 | `POST /_admin/v1/deliveries/{id}/retry` | Retry a failed webhook delivery. |
 | `GET /openapi.json` | OpenAPI document for admin routes and active data entities. |
+
+### Publishing safely
+
+`GET`, `POST`, and `PUT` on a definition return its version as an `ETag`, such as `"3"`. Send it back as `If-Match: "3"` on `PUT` to publish only if nobody published in the meantime; otherwise the response is `412 Precondition Failed`. Without `If-Match`, the last publication wins. `POST` on the collection and `apply` ignore the header.
+
+`validate` runs the checks of a publication and changes nothing. A definition that cannot be published gets the same error, such as a relation to a missing entity (`422`) or a cascade to an entity without a trash (`409`). Problems with existing records are reported with `200`:
+
+- `count` and `examples` describe records that would become invalid. Publishing them requires `force`.
+- `duplicates` lists values that violate a unique constraint. `force` does not bypass them. While they are present, checks involving other entities and webhook secrets are skipped: resolve the duplicates and validate again.
+
+A successful check is not a reservation: records and definitions can change before the publication, which repeats every check. `validate` reads all records of the entity and, like a publication, blocks writes while it checks relations and builds any new indexes, so avoid calling it on every keystroke.
 
 ### Compatibility checks and tenants
 

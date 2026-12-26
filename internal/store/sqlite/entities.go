@@ -337,7 +337,7 @@ func (t *transaction) ValidateEntityChanges(ctx context.Context, changed []store
 					}
 				}
 				if !found {
-					return fmt.Errorf("entity %s field %s is used by relation %s.%s", name, field, name, field)
+					return fmt.Errorf("%w: entity %s field %s is used by relation %s.%s", store.ErrInvalidRelation, name, field, name, field)
 				}
 			}
 		}
@@ -366,7 +366,7 @@ func (t *transaction) ValidateEntityChanges(ctx context.Context, changed []store
 		for field, rel := range def.Relations {
 			target, ok := byName[rel.Entity]
 			if !ok || target.Status != "active" {
-				return fmt.Errorf("relation %s.%s references missing or disabled entity %s", source.Name, field, rel.Entity)
+				return fmt.Errorf("%w: relation %s.%s references missing or disabled entity %s", store.ErrInvalidRelation, source.Name, field, rel.Entity)
 			}
 			if candidate, changedSource := changedByName[source.Name]; changedSource {
 				found := false
@@ -377,7 +377,7 @@ func (t *transaction) ValidateEntityChanges(ctx context.Context, changed []store
 					}
 				}
 				if !found {
-					return fmt.Errorf("entity %s field %s is used by relation %s.%s", source.Name, field, source.Name, field)
+					return fmt.Errorf("%w: entity %s field %s is used by relation %s.%s", store.ErrInvalidRelation, source.Name, field, source.Name, field)
 				}
 			}
 		}
@@ -388,7 +388,7 @@ func (t *transaction) ValidateEntityChanges(ctx context.Context, changed []store
 		for field, rel := range source.Relations {
 			target, ok := byName[rel.Entity]
 			if !ok || target.Status != "active" {
-				return fmt.Errorf("relation %s.%s references missing or disabled entity %s", source.Name, field, rel.Entity)
+				return fmt.Errorf("%w: relation %s.%s references missing or disabled entity %s", store.ErrInvalidRelation, source.Name, field, rel.Entity)
 			}
 		}
 	}

@@ -28,6 +28,8 @@ type Catalog struct {
 	current      atomic.Pointer[snapshot]
 }
 
+var errCheckRollback = errors.New("catalog check rollback")
+
 func New(ctx context.Context, s store.Store, tenantScoped ...bool) (*Catalog, error) {
 	c := &Catalog{Store: s, tenantScoped: len(tenantScoped) > 0 && tenantScoped[0]}
 	if err := c.reload(ctx); err != nil {
@@ -156,36 +158,8 @@ func (c *Catalog) Publish(ctx context.Context, names []string, fn func(store.Tx)
 		if err := fn(tx); err != nil {
 			return err
 		}
-		next, err = c.load(ctx, tx, previous, prepared...)
-		if err != nil {
-			return err
-		}
-		if err := validateTrashDependencies(next); err != nil {
-			return err
-		}
-		if err := validateRuleTargets(previous, next); err != nil {
-			return err
-		}
-		changed := make([]store.EntitySchema, 0, len(names))
-		for _, name := range names {
-			entry, ok := next[name]
-			if !ok {
-				return store.ErrNotFound
-			}
-			previousEntry, existed := previous[name]
-			if !existed || previousEntry.Version.Version != entry.Version.Version {
-				for _, hook := range entry.Entity.Webhooks {
-					if secret, ok := os.LookupEnv(hook.SecretEnv); !ok || secret == "" {
-						return fmt.Errorf("%w: %s", ErrWebhookSecret, hook.SecretEnv)
-					}
-				}
-			}
-			changed = append(changed, entry.Schema)
-		}
-		if err := tx.ValidateEntityChanges(ctx, changed); err != nil {
-			return err
-		}
-		return syncIndexes(ctx, tx, next)
+		next, err = c.validateTransaction(ctx, tx, previous, names, false, prepared...)
+		return err
 	}); err != nil {
 		return err
 	}
@@ -195,9 +169,74 @@ func (c *Catalog) Publish(ctx context.Context, names []string, fn func(store.Tx)
 	return nil
 }
 
+// Check runs the same checks as Publish, always rolls back and leaves the
+// snapshot unchanged. Names that fn does not publish may be missing.
+func (c *Catalog) Check(ctx context.Context, names []string, fn func(store.Tx) error, prepared ...*registry.Entity) error {
+	err := c.Store.WithTx(ctx, func(tx store.Tx) error {
+		previous, err := c.load(ctx, tx, *c.current.Load())
+		if err != nil {
+			return err
+		}
+		if err := fn(tx); err != nil {
+			return err
+		}
+		if _, err := c.validateTransaction(ctx, tx, previous, names, true, prepared...); err != nil {
+			return err
+		}
+		return errCheckRollback
+	})
+	// errors.Is would also match, and hide, a failed rollback joined to the sentinel.
+	if err == errCheckRollback { //nolint:errorlint
+		return nil
+	}
+	return err
+}
+
+func (c *Catalog) validateTransaction(ctx context.Context, tx store.Tx, previous snapshot, names []string, allowMissing bool, prepared ...*registry.Entity) (snapshot, error) {
+	next, err := c.load(ctx, tx, previous, prepared...)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateTrashDependencies(next); err != nil {
+		return nil, err
+	}
+	if err := validateRuleTargets(previous, next); err != nil {
+		return nil, err
+	}
+	changed := make([]store.EntitySchema, 0, len(names))
+	for _, name := range names {
+		entry, ok := next[name]
+		if !ok {
+			if allowMissing {
+				continue
+			}
+			return nil, store.ErrNotFound
+		}
+		previousEntry, existed := previous[name]
+		if !existed || previousEntry.Version.Version != entry.Version.Version {
+			for _, hook := range entry.Entity.Webhooks {
+				if secret, ok := os.LookupEnv(hook.SecretEnv); !ok || secret == "" {
+					return nil, fmt.Errorf("%w: %s", ErrWebhookSecret, hook.SecretEnv)
+				}
+			}
+		}
+		changed = append(changed, entry.Schema)
+	}
+	if err := tx.ValidateEntityChanges(ctx, changed); err != nil {
+		return nil, err
+	}
+	if err := syncIndexes(ctx, tx, next); err != nil {
+		return nil, err
+	}
+	return next, nil
+}
+
 // ErrRuleTarget identifies a publication rejected by a cross-entity rule.
 var ErrRuleTarget = errors.New("invalid related rule field")
 var ErrWebhookSecret = errors.New("webhook secret environment variable is missing or empty")
+
+// ErrTrashDependency is a conflict: adding a trash to the target resolves it.
+var ErrTrashDependency = fmt.Errorf("%w: trash dependency", store.ErrConflict)
 
 func validateRuleTargets(previous, next snapshot) error {
 	resolve := func(name string) *registry.Entity {
@@ -247,7 +286,7 @@ func validateTrashDependencies(entries snapshot) error {
 		}
 		for field, relation := range entry.Schema.Relations {
 			if relation.OnDelete == "cascade" && entries[relation.Entity].Schema.TrashRetention == 0 {
-				return fmt.Errorf("%w: %s.%s depends in cascade on %s without trash", store.ErrConflict, entry.Schema.Name, field, relation.Entity)
+				return fmt.Errorf("%w: %s.%s depends in cascade on %s without trash", ErrTrashDependency, entry.Schema.Name, field, relation.Entity)
 			}
 		}
 	}

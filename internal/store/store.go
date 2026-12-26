@@ -16,6 +16,7 @@ var (
 	// ErrInvalidSearch covers unsearchable entities, texts and a requested sort.
 	ErrInvalidSearch   = errors.New("invalid search: it needs search fields, no sort, and a word or 3 characters")
 	ErrReferenced      = errors.New("referenced")
+	ErrInvalidRelation = errors.New("invalid relation")
 	ErrUniqueViolation = errors.New("unique constraint violation")
 )
 

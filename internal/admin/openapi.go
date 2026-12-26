@@ -29,6 +29,7 @@ func register(m *http.ServeMux, st store.Store, c *catalog.Catalog, verifier *au
 		method, path, id string
 		fn               func(http.ResponseWriter, *http.Request) error
 	}{
+		{"GET", "/_admin/v1/me", "getCaller", s.me},
 		{"GET", base, "listEntities", s.list},
 		{"POST", base, "createEntity", s.publish},
 		{"GET", base + "/{name}", "getEntity", s.detail},
@@ -62,6 +63,17 @@ func register(m *http.ServeMux, st store.Store, c *catalog.Catalog, verifier *au
 		}
 		if route.id == "applyEntities" || route.id == "publishEntity" {
 			op.Parameters = append(op.Parameters, &huma.Param{Name: "force", In: "query", Schema: &huma.Schema{Type: "boolean"}})
+		}
+		if route.id == "publishEntity" {
+			op.Parameters = append(op.Parameters, &huma.Param{Name: "If-Match", In: "header", Schema: &huma.Schema{Type: "string"}})
+			op.Responses["412"] = &huma.Response{Description: "If-Match precondition failed"}
+			op.Responses[code].Headers = map[string]*huma.Param{"ETag": {Schema: &huma.Schema{Type: "string"}}}
+		}
+		if route.id == "getCaller" {
+			op.Responses[code].Content = map[string]*huma.MediaType{"application/json": {Schema: &huma.Schema{Type: "object", Required: []string{"subject", "can_publish"}, Properties: map[string]*huma.Schema{"subject": {Type: "string"}, "can_publish": {Type: "boolean"}}}}}
+		}
+		if route.id == "getEntity" || route.id == "createEntity" {
+			op.Responses[code].Headers = map[string]*huma.Param{"ETag": {Schema: &huma.Schema{Type: "string"}}}
 		}
 		if route.id == "listInvalid" {
 			op.Parameters = append(op.Parameters, &huma.Param{Name: "limit", In: "query", Schema: &huma.Schema{Type: "integer"}}, &huma.Param{Name: "cursor", In: "query", Schema: &huma.Schema{Type: "string"}})
