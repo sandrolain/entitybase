@@ -25,6 +25,9 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 	if Defaults().Files.MaxSize != 100<<20 {
 		t.Fatalf("unexpected files.max_size default: %d", Defaults().Files.MaxSize)
 	}
+	if Defaults().UI.Enabled || Defaults().UI.AudienceParameter != "audience" || !reflect.DeepEqual(Defaults().UI.Scopes, []string{"openid"}) {
+		t.Fatalf("unexpected UI defaults: %#v", Defaults().UI)
+	}
 	t.Setenv("ENTITYBASE_AUTH_DISABLED", "true")
 	c, err := Load("")
 	if err != nil {
@@ -44,6 +47,101 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 	}
 	if c.DataDir != "./env" {
 		t.Fatalf("override not applied: %q", c.DataDir)
+	}
+}
+
+func TestUIConfigYAMLAndEnvironment(t *testing.T) {
+	t.Setenv("ENTITYBASE_AUTH_DISABLED", "true")
+	p := filepath.Join(t.TempDir(), "ui.yaml")
+	if err := os.WriteFile(p, []byte("ui:\n  enabled: true\n  client_id: yaml-client\n  authorization_url: https://issuer.example/authorize\n  token_url: https://issuer.example/token\n  scopes: [openid, profile]\n  audience_parameter: resource\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.UI.Enabled || c.UI.ClientID != "yaml-client" || c.UI.AuthorizationURL != "https://issuer.example/authorize" || c.UI.TokenURL != "https://issuer.example/token" || !reflect.DeepEqual(c.UI.Scopes, []string{"openid", "profile"}) || c.UI.AudienceParameter != "resource" {
+		t.Fatalf("unexpected UI YAML: %#v", c.UI)
+	}
+	for key, value := range map[string]string{"ENABLED": "false", "CLIENT_ID": "env-client", "AUTHORIZATION_URL": "http://localhost/authorize", "TOKEN_URL": "https://login.example/token", "SCOPES": "openid,email", "AUDIENCE_PARAMETER": ""} {
+		t.Setenv("ENTITYBASE_UI_"+key, value)
+	}
+	c, err = Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.UI.Enabled || c.UI.ClientID != "env-client" || c.UI.AuthorizationURL != "http://localhost/authorize" || c.UI.TokenURL != "https://login.example/token" || !reflect.DeepEqual(c.UI.Scopes, []string{"openid", "email"}) || c.UI.AudienceParameter != "" {
+		t.Fatalf("unexpected UI environment overrides: %#v", c.UI)
+	}
+}
+
+func TestUIConfigValidation(t *testing.T) {
+	base := Defaults()
+	base.Auth.Disabled = true
+	base.UI.Enabled = true
+	for _, value := range []string{"invalid", "Audience", "audiences"} {
+		c := base
+		c.UI.AudienceParameter = value
+		if err := c.Validate(); err == nil {
+			t.Errorf("audience_parameter %q should be rejected", value)
+		}
+	}
+	for _, scopes := range [][]string{nil, {}, {"profile"}, {"openid", ""}, {"openid profile"}, {"openid\tprofile"}, {"openid\nprofile"}, {"open\u0085id"}} {
+		c := base
+		c.UI.Scopes = scopes
+		if err := c.Validate(); err == nil {
+			t.Errorf("scopes %#v should be rejected", scopes)
+		}
+	}
+	// An inactive UI does not require login settings or validate its fields.
+	c := Defaults()
+	c.Auth.Disabled = true
+	c.UI = UIConfig{ClientID: "", AuthorizationURL: "", TokenURL: "", Scopes: []string{""}, AudienceParameter: "bad"}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("disabled UI with incomplete settings: %v", err)
+	}
+	// With auth disabled, enabled UI does not require OAuth login settings.
+	c = base
+	c.UI.ClientID, c.UI.AuthorizationURL, c.UI.TokenURL = "", "", ""
+	if err := c.Validate(); err != nil {
+		t.Fatalf("disabled auth should not require UI login settings: %v", err)
+	}
+
+	c = Defaults()
+	c.UI.Enabled = true
+	c.UI.ClientID = "client"
+	c.Auth.Issuer, c.Auth.Audience, c.Auth.AdminRole, c.Auth.JWKSURL = "https://issuer.example", "entitybase", "admin", "https://issuer.example/jwks"
+	for _, tc := range []struct {
+		name string
+		edit func(*UIConfig)
+	}{
+		{"client id", func(u *UIConfig) { u.ClientID = " " }},
+		{"missing authorization URL", func(u *UIConfig) { u.AuthorizationURL = "" }},
+		{"authorization URL userinfo", func(u *UIConfig) { u.AuthorizationURL = "https://user@issuer.example/auth" }},
+		{"authorization URL fragment", func(u *UIConfig) { u.AuthorizationURL = "https://issuer.example/auth#fragment" }},
+		{"authorization URL insecure", func(u *UIConfig) { u.AuthorizationURL = "http://issuer.example/auth" }},
+		{"authorization URL invalid scheme", func(u *UIConfig) { u.AuthorizationURL = "ftp://issuer.example/auth" }},
+		{"missing token URL", func(u *UIConfig) { u.TokenURL = "" }},
+		{"token URL userinfo", func(u *UIConfig) { u.TokenURL = "https://user@issuer.example/token" }},
+		{"token URL fragment", func(u *UIConfig) { u.TokenURL = "https://issuer.example/token#fragment" }},
+		{"token URL insecure", func(u *UIConfig) { u.TokenURL = "http://issuer.example/token" }},
+		{"token URL invalid scheme", func(u *UIConfig) { u.TokenURL = "ftp://issuer.example/token" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := c
+			tc.edit(&cfg.UI)
+			if err := cfg.Validate(); err == nil {
+				t.Fatal("expected validation failure")
+			}
+		})
+	}
+	for _, raw := range []string{"http://localhost/auth", "http://127.0.0.1:8080/auth", "http://[::1]/auth"} {
+		cfg := c
+		cfg.UI.AuthorizationURL = raw
+		cfg.UI.TokenURL = raw
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("loopback URL %q: %v", raw, err)
+		}
 	}
 }
 

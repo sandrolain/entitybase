@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/goccy/go-yaml"
 )
@@ -29,6 +30,17 @@ type Config struct {
 	CORS            CORSConfig      `yaml:"cors"`
 	Sync            SyncConfig      `yaml:"sync"`
 	MCP             MCPConfig       `yaml:"mcp"`
+	UI              UIConfig        `yaml:"ui"`
+}
+
+// UIConfig controls the optional admin console login configuration.
+type UIConfig struct {
+	Enabled           bool     `yaml:"enabled"`
+	ClientID          string   `yaml:"client_id"`
+	AuthorizationURL  string   `yaml:"authorization_url"`
+	TokenURL          string   `yaml:"token_url"`
+	Scopes            []string `yaml:"scopes"`
+	AudienceParameter string   `yaml:"audience_parameter"`
 }
 type FilesConfig struct {
 	MaxSize int64 `yaml:"max_size"`
@@ -63,7 +75,7 @@ type TelemetryConfig struct {
 }
 
 func Defaults() Config {
-	return Config{DataAddress: "127.0.0.1:8080", AdminAddress: "127.0.0.1:8081", DataDir: "./data", BusyTimeout: 5 * time.Second, Synchronous: "NORMAL", ReadPoolSize: 4, ShutdownTimeout: 10 * time.Second, MaxBodySize: 10 << 20, Files: FilesConfig{MaxSize: 100 << 20, MinFree: 1 << 30}, Telemetry: TelemetryConfig{Headers: map[string]string{}}, Auth: DefaultAuthConfig(), RateLimit: RateLimitConfig{RequestsPerSecond: 20, Burst: 40}, Sync: SyncConfig{TombstoneRetention: 720 * time.Hour}}
+	return Config{DataAddress: "127.0.0.1:8080", AdminAddress: "127.0.0.1:8081", DataDir: "./data", BusyTimeout: 5 * time.Second, Synchronous: "NORMAL", ReadPoolSize: 4, ShutdownTimeout: 10 * time.Second, MaxBodySize: 10 << 20, Files: FilesConfig{MaxSize: 100 << 20, MinFree: 1 << 30}, Telemetry: TelemetryConfig{Headers: map[string]string{}}, Auth: DefaultAuthConfig(), RateLimit: RateLimitConfig{RequestsPerSecond: 20, Burst: 40}, Sync: SyncConfig{TombstoneRetention: 720 * time.Hour}, UI: UIConfig{Scopes: []string{"openid"}, AudienceParameter: "audience"}}
 }
 
 // Load reads an optional YAML file, applies ENTITYBASE_* overrides, and validates the result.
@@ -122,6 +134,19 @@ func Load(path string) (Config, error) {
 		set(key, dst)
 	}
 	set("MCP_AUDIENCE", &c.MCP.Audience)
+	for key, dst := range map[string]*string{"UI_CLIENT_ID": &c.UI.ClientID, "UI_AUTHORIZATION_URL": &c.UI.AuthorizationURL, "UI_TOKEN_URL": &c.UI.TokenURL, "UI_AUDIENCE_PARAMETER": &c.UI.AudienceParameter} {
+		set(key, dst)
+	}
+	if v, ok := os.LookupEnv("ENTITYBASE_UI_ENABLED"); ok {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return Config{}, fmt.Errorf("UI_ENABLED: %w", err)
+		}
+		c.UI.Enabled = b
+	}
+	if v, ok := os.LookupEnv("ENTITYBASE_UI_SCOPES"); ok {
+		c.UI.Scopes = splitList(v)
+	}
 	for key, dst := range map[string]*bool{"MCP_ENABLED": &c.MCP.Enabled, "MCP_WRITES": &c.MCP.Writes} {
 		if v, ok := os.LookupEnv("ENTITYBASE_" + key); ok {
 			b, err := strconv.ParseBool(v)
@@ -232,6 +257,42 @@ func (c Config) Validate() error {
 	if c.MCP.Enabled && !c.Auth.Disabled && (strings.TrimSpace(c.MCP.Audience) == "" || c.MCP.Audience == c.Auth.Audience) {
 		return fmt.Errorf("mcp.audience is required and must differ from auth.audience")
 	}
+	if c.UI.Enabled {
+		if c.UI.AudienceParameter != "" && c.UI.AudienceParameter != "audience" && c.UI.AudienceParameter != "resource" {
+			return fmt.Errorf("ui.audience_parameter must be audience, resource, or empty")
+		}
+		if len(c.UI.Scopes) == 0 {
+			return fmt.Errorf("ui.scopes must include openid and contain valid scopes")
+		}
+		hasOpenID := false
+		for _, scope := range c.UI.Scopes {
+			if scope == "openid" {
+				hasOpenID = true
+			}
+			if scope == "" {
+				return fmt.Errorf("ui.scopes must include openid and contain valid scopes")
+			}
+			for _, r := range scope {
+				if unicode.IsSpace(r) || unicode.IsControl(r) {
+					return fmt.Errorf("ui.scopes must include openid and contain valid scopes")
+				}
+			}
+		}
+		if !hasOpenID {
+			return fmt.Errorf("ui.scopes must include openid and contain valid scopes")
+		}
+		if !c.Auth.Disabled {
+			if strings.TrimSpace(c.UI.ClientID) == "" {
+				return fmt.Errorf("ui.client_id is required when authentication is enabled")
+			}
+			if secure, valid := validateSecureURL(c.UI.AuthorizationURL); !valid || !secure {
+				return fmt.Errorf("ui.authorization_url is invalid")
+			}
+			if secure, valid := validateSecureURL(c.UI.TokenURL); !valid || !secure {
+				return fmt.Errorf("ui.token_url is invalid")
+			}
+		}
+	}
 	return c.Auth.Validate()
 }
 
@@ -301,12 +362,11 @@ func (c AuthConfig) Validate() error {
 		return fmt.Errorf("auth: jwks_url and jwks_file are mutually exclusive")
 	}
 	if c.JWKSURL != "" {
-		u, err := url.Parse(c.JWKSURL)
-		if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		secure, valid := validateSecureURL(c.JWKSURL)
+		if !valid {
 			return fmt.Errorf("auth: invalid jwks_url")
 		}
-		loopback := IsLoopbackHost(u.Hostname())
-		if u.Scheme != "https" && (u.Scheme != "http" || !loopback) {
+		if !secure {
 			return fmt.Errorf("auth: jwks_url requires HTTPS except on loopback")
 		}
 	}
@@ -338,6 +398,14 @@ func (c AuthConfig) Validate() error {
 		return fmt.Errorf("auth: subject and roles claim paths are required")
 	}
 	return nil
+}
+
+func validateSecureURL(raw string) (secure, valid bool) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+		return false, false
+	}
+	return u.Scheme == "https" || (u.Scheme == "http" && IsLoopbackHost(u.Hostname())), true
 }
 
 // IsLoopbackHost reports whether host is localhost or a loopback IP literal.

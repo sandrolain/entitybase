@@ -120,6 +120,30 @@ func testConfig(t *testing.T) config.Config {
 	return c
 }
 
+func TestRequireUIAssets(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		enabled  bool
+		included bool
+		wantErr  bool
+	}{
+		{"disabled without assets", false, false, false},
+		{"disabled with assets", false, true, false},
+		{"enabled with assets", true, true, false},
+		{"enabled without assets", true, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := requireUIAssets(tc.enabled, tc.included)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if err != nil && (!strings.Contains(err.Error(), "ui.enabled") || !strings.Contains(err.Error(), "task build")) {
+				t.Fatalf("unclear missing UI error: %v", err)
+			}
+		})
+	}
+}
+
 func get(t *testing.T, addr net.Addr, path string) int {
 	t.Helper()
 	res, err := http.Get("http://" + addr.String() + path)

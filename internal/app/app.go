@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sandrolain/entitybase/internal/admin"
+	"github.com/sandrolain/entitybase/internal/adminui"
 	"github.com/sandrolain/entitybase/internal/api"
 	"github.com/sandrolain/entitybase/internal/audit"
 	"github.com/sandrolain/entitybase/internal/auth"
@@ -34,6 +35,10 @@ func Run(ctx context.Context, c config.Config, version string) error {
 }
 
 func run(ctx context.Context, c config.Config, version string, ready func(data, admin net.Addr)) (err error) {
+	_, uiIncluded := adminui.Assets()
+	if err := requireUIAssets(c.UI.Enabled, uiIncluded); err != nil {
+		return err
+	}
 	if err := c.Validate(); err != nil {
 		return err
 	}
@@ -181,6 +186,13 @@ func run(ctx context.Context, c config.Config, version string, ready func(data, 
 		err = errors.Join(err, <-failures)
 	}
 	return err
+}
+
+func requireUIAssets(enabled, included bool) error {
+	if enabled && !included {
+		return fmt.Errorf("ui.enabled is true but the admin UI is not included in this binary; run task build")
+	}
+	return nil
 }
 
 func startWebhookWorker(ctx context.Context, db *sqlite.DB, cat *catalog.Catalog) func() {
