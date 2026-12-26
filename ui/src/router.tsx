@@ -11,6 +11,7 @@ import type { AppConfig } from "./config";
 import { DeliveriesPage } from "./deliveries";
 import { EntitiesPage } from "./entities";
 import { EntityDetailPage } from "./entity-detail";
+import { EntityEditorPage } from "./entity-editor";
 import { InvalidRecordsPage } from "./invalid-records";
 import { HomePage, LoginErrorPage, NotFoundPage } from "./pages";
 import { AppShell } from "./shell";
@@ -38,9 +39,7 @@ function createRouteTree(options: RouterOptions) {
   const entitiesRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/entities",
-    component: () => (
-      <EntitiesPage authDisabled={options.config.auth_disabled} />
-    ),
+    component: () => <EntitiesPage config={options.config} />,
   });
   const entityDetailRoute = createRoute({
     getParentRoute: () => rootRoute,
@@ -56,9 +55,18 @@ function createRouteTree(options: RouterOptions) {
             ? Number(search.version)
             : undefined,
     }),
-    component: () => (
-      <EntityDetailPage authDisabled={options.config.auth_disabled} />
-    ),
+    component: () => <EntityDetailPage config={options.config} />,
+  });
+  const entityEditRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/entities/$name/edit",
+    component: () => <EntityEditorPage config={options.config} />,
+  });
+  // Outside /entities/, where "new" is a valid entity name.
+  const newEntityRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/new-entity",
+    component: () => <EntityEditorPage config={options.config} />,
   });
   const invalidRecordsRoute = createRoute({
     getParentRoute: () => rootRoute,
@@ -89,6 +97,8 @@ function createRouteTree(options: RouterOptions) {
     homeRoute,
     entitiesRoute,
     entityDetailRoute,
+    entityEditRoute,
+    newEntityRoute,
     invalidRecordsRoute,
     deliveriesRoute,
     loginErrorRoute,

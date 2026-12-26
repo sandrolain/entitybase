@@ -190,22 +190,23 @@ func TestConfigJSONContainsOnlyAllowedFields(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"auth_disabled", "issuer", "client_id", "authorization_url", "token_url", "scopes", "audience", "audience_parameter"} {
+	for _, key := range []string{"auth_disabled", "writes", "issuer", "client_id", "authorization_url", "token_url", "scopes", "audience", "audience_parameter"} {
 		if _, ok := got[key]; !ok {
 			t.Errorf("missing config key %q", key)
 		}
 	}
-	if len(got) != 8 || strings.Contains(w.Body.String(), "secret-role") || strings.Contains(w.Body.String(), "jwks") || strings.Contains(w.Body.String(), "claims") {
+	if len(got) != 9 || got["writes"] != false || strings.Contains(w.Body.String(), "secret-role") || strings.Contains(w.Body.String(), "jwks") || strings.Contains(w.Body.String(), "claims") {
 		t.Fatalf("unexpected config fields: %s", w.Body.String())
 	}
 
+	ui.Writes = true
 	disabled, err := NewHandler(uiFS(), ui, config.AuthConfig{Disabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	w = httptest.NewRecorder()
 	disabled.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ui/config.json", nil))
-	if strings.TrimSpace(w.Body.String()) != `{"auth_disabled":true}` {
+	if strings.TrimSpace(w.Body.String()) != `{"auth_disabled":true,"writes":true}` {
 		t.Fatalf("disabled config = %s", w.Body.String())
 	}
 	if strings.Contains(w.Header().Get("Content-Security-Policy"), "connect-src 'self' ") {

@@ -62,6 +62,7 @@ mcp:
 
 ui:
   enabled: false
+  writes: false
   client_id: entitybase-admin-ui
   authorization_url: https://identity.example.com/authorize
   token_url: https://identity.example.com/oauth/token
@@ -113,6 +114,7 @@ These are the program defaults, before values from a YAML file or environment ov
 | `ENTITYBASE_MCP_AUDIENCE` | empty | MCP token audience; must differ from the REST audience when MCP is enabled. |
 | `ENTITYBASE_MCP_WRITES` | `false` | Register MCP create, update, and delete tools. |
 | `ENTITYBASE_UI_ENABLED` | `false` | Serve the [admin console](ui.md) under `/ui/` on the admin listener. |
+| `ENTITYBASE_UI_WRITES` | `false` | Show the commands that edit definitions to callers who may publish them. It does not restrict the admin API. |
 | `ENTITYBASE_UI_CLIENT_ID` | empty | OIDC client ID of the console; required when the console and authentication are enabled. |
 | `ENTITYBASE_UI_AUTHORIZATION_URL` | empty | Authorization endpoint of the identity provider; required like the client ID. |
 | `ENTITYBASE_UI_TOKEN_URL` | empty | Token endpoint of the identity provider; required like the client ID. |

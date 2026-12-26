@@ -35,7 +35,9 @@ type Config struct {
 
 // UIConfig controls the optional admin console login configuration.
 type UIConfig struct {
-	Enabled           bool     `yaml:"enabled"`
+	Enabled bool `yaml:"enabled"`
+	// Writes shows the editing commands; the API checks permissions either way.
+	Writes            bool     `yaml:"writes"`
 	ClientID          string   `yaml:"client_id"`
 	AuthorizationURL  string   `yaml:"authorization_url"`
 	TokenURL          string   `yaml:"token_url"`
@@ -169,17 +171,10 @@ func Load(path string) (Config, error) {
 	for key, dst := range map[string]*string{"UI_CLIENT_ID": &c.UI.ClientID, "UI_AUTHORIZATION_URL": &c.UI.AuthorizationURL, "UI_TOKEN_URL": &c.UI.TokenURL, "UI_AUDIENCE_PARAMETER": &c.UI.AudienceParameter} {
 		set(key, dst)
 	}
-	if v, ok := os.LookupEnv("ENTITYBASE_UI_ENABLED"); ok {
-		b, err := strconv.ParseBool(v)
-		if err != nil {
-			return Config{}, fmt.Errorf("UI_ENABLED: %w", err)
-		}
-		c.UI.Enabled = b
-	}
 	if v, ok := os.LookupEnv("ENTITYBASE_UI_SCOPES"); ok {
 		c.UI.Scopes = splitList(v)
 	}
-	for key, dst := range map[string]*bool{"MCP_ENABLED": &c.MCP.Enabled, "MCP_WRITES": &c.MCP.Writes} {
+	for key, dst := range map[string]*bool{"MCP_ENABLED": &c.MCP.Enabled, "MCP_WRITES": &c.MCP.Writes, "UI_ENABLED": &c.UI.Enabled, "UI_WRITES": &c.UI.Writes} {
 		if v, ok := os.LookupEnv("ENTITYBASE_" + key); ok {
 			b, err := strconv.ParseBool(v)
 			if err != nil {

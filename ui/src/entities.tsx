@@ -4,7 +4,12 @@ import { useMemo, useState } from "react";
 import { apiGetEntities, queryRetry, queryRetryDelay } from "./api";
 import { AnimatedBadge } from "./components/beui/animated-badge";
 import { Input } from "./components/beui/input";
+import type { AppConfig } from "./config";
+import { usePublishPermission } from "./permissions";
 import { EmptyState, ErrorState, LoadingState } from "./states";
+
+export const commandStyle =
+  "inline-flex min-h-9 items-center rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring";
 
 function statusStyle(status: string) {
   return status === "active" ? ("success" as const) : ("neutral" as const);
@@ -18,11 +23,9 @@ export function EntityStatus({ status }: { status: string }) {
   );
 }
 
-export function EntitiesPage({
-  authDisabled = false,
-}: {
-  authDisabled?: boolean;
-}) {
+export function EntitiesPage({ config }: { config: AppConfig }) {
+  const authDisabled = config.auth_disabled;
+  const permission = usePublishPermission(config);
   const [filter, setFilter] = useState("");
   const query = useQuery({
     queryKey: ["entities"],
@@ -50,6 +53,13 @@ export function EntitiesPage({
   if (!query.data) return <LoadingState label="Loading entities…" />;
   return (
     <section className="space-y-5">
+      {permission.status === "allowed" && (
+        <div className="flex justify-end">
+          <Link to="/new-entity" className={commandStyle}>
+            New entity
+          </Link>
+        </div>
+      )}
       <Input
         label="Filter entities by name"
         type="search"

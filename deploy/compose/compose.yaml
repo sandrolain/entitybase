@@ -16,6 +16,7 @@ services:
       ENTITYBASE_AUTH_CLAIMS_ROLES: groups
       ENTITYBASE_AUTH_ADMIN_ROLE: admin
       ENTITYBASE_UI_ENABLED: "true"
+      ENTITYBASE_UI_WRITES: "true"
       ENTITYBASE_UI_CLIENT_ID: entitybase-admin-ui
       ENTITYBASE_UI_AUTHORIZATION_URL: https://auth.eb.localhost:8443/api/oidc/authorization
       ENTITYBASE_UI_TOKEN_URL: https://auth.eb.localhost:8443/api/oidc/token

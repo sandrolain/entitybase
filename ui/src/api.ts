@@ -68,6 +68,21 @@ export async function apiGetEntity(
   );
 }
 
+export interface Caller {
+  subject: string;
+  can_publish: boolean;
+}
+
+export async function apiGetCaller(options: ApiOptions = {}): Promise<Caller> {
+  const value = await apiGet<Caller | null>("/_admin/v1/me", options);
+  if (
+    typeof value?.subject !== "string" ||
+    typeof value.can_publish !== "boolean"
+  )
+    throw new Error("Invalid caller response");
+  return value;
+}
+
 export interface ApiOptions {
   fetcher?: typeof fetch;
   authDisabled?: boolean;
@@ -79,20 +94,48 @@ export class ApiError extends Error {
   readonly title: string;
   readonly requestId: string | null;
   readonly retryAfter: string | null;
+  /** The other members of the problem document, such as errors or examples. */
+  readonly details: Record<string, unknown>;
 
-  constructor(response: Response, title: string) {
+  constructor(
+    response: Response,
+    title: string,
+    details: Record<string, unknown> = {},
+  ) {
     super(title || `Request failed (${response.status})`);
     this.name = "ApiError";
     this.status = response.status;
     this.title = title || `Request failed (${response.status})`;
     this.requestId = response.headers.get("X-Request-ID");
     this.retryAfter = response.headers.get("Retry-After");
+    this.details = details;
   }
 }
 
-export async function apiGet<T>(
+interface Write {
+  method: "POST" | "PUT";
+  /** Serialized by the caller, because raw numbers must keep their spelling. */
+  json: string;
+  ifMatch?: number;
+}
+
+export function apiGet<T>(path: string, options: ApiOptions = {}): Promise<T> {
+  return request(path, options);
+}
+
+/** Sends a change once: a lost answer does not tell whether it was applied. */
+export function apiWrite<T>(
   path: string,
+  write: Write,
   options: ApiOptions = {},
+): Promise<T> {
+  return request(path, options, write);
+}
+
+async function request<T>(
+  path: string,
+  options: ApiOptions,
+  write?: Write,
 ): Promise<T> {
   const { fetcher = fetch, authDisabled = false, signal } = options;
   const origin = window.location.origin;
@@ -121,15 +164,19 @@ export async function apiGet<T>(
   }
   const headers: Record<string, string> = { Accept: "application/json" };
   if (session) headers.Authorization = `Bearer ${session.accessToken}`;
+  if (write) headers["Content-Type"] = "application/json";
+  if (write?.ifMatch !== undefined) headers["If-Match"] = `"${write.ifMatch}"`;
   const response = await fetcher(path, {
-    method: "GET",
+    method: write?.method ?? "GET",
+    body: write?.json,
     credentials: "omit",
     redirect: "error",
     headers,
     cache: "no-store",
     signal,
   });
-  if (response.status === 401 || response.status === 403) {
+  // Publishing may need a further role, so a refused write keeps the session.
+  if (response.status === 401 || (response.status === 403 && !write)) {
     if (session && getSession() === session) {
       clearSession(session);
       window.dispatchEvent(
@@ -143,20 +190,17 @@ export async function apiGet<T>(
   }
   if (!response.ok) {
     let title = response.statusText;
+    let details: Record<string, unknown> = {};
     try {
       const body: unknown = parseJson(await response.text());
-      if (
-        body &&
-        typeof body === "object" &&
-        "title" in body &&
-        typeof body.title === "string"
-      ) {
-        title = body.title;
+      if (body && typeof body === "object" && !Array.isArray(body)) {
+        details = body as Record<string, unknown>;
+        if (typeof details.title === "string") title = details.title;
       }
     } catch {
       // The response body is optional.
     }
-    throw new ApiError(response, title);
+    throw new ApiError(response, title, details);
   }
   return parseJson(await response.text()) as T;
 }

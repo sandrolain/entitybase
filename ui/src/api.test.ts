@@ -3,7 +3,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
   apiGet,
+  apiGetCaller,
   apiGetEntities,
+  apiWrite,
   queryRetry,
   queryRetryDelay,
   validateEntities,
@@ -216,6 +218,71 @@ describe("admin API client", () => {
     expect(getSession()).toBeNull();
     expect(denied).toHaveBeenCalledOnce();
     window.removeEventListener("admin-access-denied", denied);
+  });
+
+  it("keeps the session and the details when a write is refused", async () => {
+    const denied = vi.fn();
+    window.addEventListener("admin-access-denied", denied);
+    for (const status of [403, 409, 412, 422]) {
+      const fetcher = vi.fn().mockResolvedValue(
+        new Response('{"title":"Refused","count":2,"examples":[]}', {
+          status,
+        }),
+      );
+      await expect(
+        apiWrite(
+          "/_admin/v1/entities/items",
+          { method: "PUT", json: '{"max":9007199254740993}', ifMatch: 3 },
+          { fetcher },
+        ),
+      ).rejects.toMatchObject({
+        status,
+        title: "Refused",
+        details: { count: 2, examples: [] },
+      });
+      expect(fetcher).toHaveBeenCalledExactlyOnceWith(
+        "/_admin/v1/entities/items",
+        expect.objectContaining({
+          method: "PUT",
+          body: '{"max":9007199254740993}',
+          credentials: "omit",
+          redirect: "error",
+          headers: {
+            Accept: "application/json",
+            Authorization: "Bearer admin-token",
+            "Content-Type": "application/json",
+            "If-Match": '"3"',
+          },
+        }),
+      );
+    }
+    expect(getSession()).not.toBeNull();
+    expect(denied).not.toHaveBeenCalled();
+    window.removeEventListener("admin-access-denied", denied);
+  });
+
+  it("ends the session on a 401 to a write and rejects foreign paths", async () => {
+    const write = { method: "POST", json: "{}" } as const;
+    const fetcher = vi
+      .fn()
+      .mockResolvedValue(new Response(null, { status: 401 }));
+    await expect(
+      apiWrite("https://other.example/_admin/v1/entities", write, { fetcher }),
+    ).rejects.toThrow("API path is not allowed");
+    expect(fetcher).not.toHaveBeenCalled();
+    await expect(
+      apiWrite("/_admin/v1/entities", write, { fetcher }),
+    ).rejects.toMatchObject({ status: 401 });
+    expect(getSession()).toBeNull();
+  });
+
+  it("rejects a malformed caller", async () => {
+    for (const body of ["null", "{}", '{"subject":"a","can_publish":"yes"}'])
+      await expect(
+        apiGetCaller({
+          fetcher: vi.fn().mockResolvedValue(new Response(body)),
+        }),
+      ).rejects.toThrow("Invalid caller response");
   });
 
   it("ignores a late 403 from an older session", async () => {

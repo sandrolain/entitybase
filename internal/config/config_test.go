@@ -26,7 +26,7 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 	if Defaults().Files.MaxSize != 100<<20 {
 		t.Fatalf("unexpected files.max_size default: %d", Defaults().Files.MaxSize)
 	}
-	if Defaults().UI.Enabled || Defaults().UI.AudienceParameter != "audience" || !reflect.DeepEqual(Defaults().UI.Scopes, []string{"openid"}) {
+	if Defaults().UI.Enabled || Defaults().UI.Writes || Defaults().UI.AudienceParameter != "audience" || !reflect.DeepEqual(Defaults().UI.Scopes, []string{"openid"}) {
 		t.Fatalf("unexpected UI defaults: %#v", Defaults().UI)
 	}
 	t.Setenv("ENTITYBASE_AUTH_DISABLED", "true")
@@ -54,24 +54,24 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 func TestUIConfigYAMLAndEnvironment(t *testing.T) {
 	t.Setenv("ENTITYBASE_AUTH_DISABLED", "true")
 	p := filepath.Join(t.TempDir(), "ui.yaml")
-	if err := os.WriteFile(p, []byte("ui:\n  enabled: true\n  client_id: yaml-client\n  authorization_url: https://issuer.example/authorize\n  token_url: https://issuer.example/token\n  scopes: [openid, profile]\n  audience_parameter: resource\n"), 0600); err != nil {
+	if err := os.WriteFile(p, []byte("ui:\n  enabled: true\n  writes: true\n  client_id: yaml-client\n  authorization_url: https://issuer.example/authorize\n  token_url: https://issuer.example/token\n  scopes: [openid, profile]\n  audience_parameter: resource\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	c, err := Load(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !c.UI.Enabled || c.UI.ClientID != "yaml-client" || c.UI.AuthorizationURL != "https://issuer.example/authorize" || c.UI.TokenURL != "https://issuer.example/token" || !reflect.DeepEqual(c.UI.Scopes, []string{"openid", "profile"}) || c.UI.AudienceParameter != "resource" {
+	if !c.UI.Enabled || !c.UI.Writes || c.UI.ClientID != "yaml-client" || c.UI.AuthorizationURL != "https://issuer.example/authorize" || c.UI.TokenURL != "https://issuer.example/token" || !reflect.DeepEqual(c.UI.Scopes, []string{"openid", "profile"}) || c.UI.AudienceParameter != "resource" {
 		t.Fatalf("unexpected UI YAML: %#v", c.UI)
 	}
-	for key, value := range map[string]string{"ENABLED": "false", "CLIENT_ID": "env-client", "AUTHORIZATION_URL": "http://localhost/authorize", "TOKEN_URL": "https://login.example/token", "SCOPES": "openid,email", "AUDIENCE_PARAMETER": ""} {
+	for key, value := range map[string]string{"ENABLED": "false", "WRITES": "false", "CLIENT_ID": "env-client", "AUTHORIZATION_URL": "http://localhost/authorize", "TOKEN_URL": "https://login.example/token", "SCOPES": "openid,email", "AUDIENCE_PARAMETER": ""} {
 		t.Setenv("ENTITYBASE_UI_"+key, value)
 	}
 	c, err = Load(p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.UI.Enabled || c.UI.ClientID != "env-client" || c.UI.AuthorizationURL != "http://localhost/authorize" || c.UI.TokenURL != "https://login.example/token" || !reflect.DeepEqual(c.UI.Scopes, []string{"openid", "email"}) || c.UI.AudienceParameter != "" {
+	if c.UI.Enabled || c.UI.Writes || c.UI.ClientID != "env-client" || c.UI.AuthorizationURL != "http://localhost/authorize" || c.UI.TokenURL != "https://login.example/token" || !reflect.DeepEqual(c.UI.Scopes, []string{"openid", "email"}) || c.UI.AudienceParameter != "" {
 		t.Fatalf("unexpected UI environment overrides: %#v", c.UI)
 	}
 }

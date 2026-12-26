@@ -116,13 +116,17 @@ function SignedInConsole({
   const pathname = useRouterState({
     select: (state) => state.location.pathname,
   });
-  const entityName = pathname.replace(/^\/entities\//, "");
+  const [, entityName, edit] =
+    /^\/entities\/([^/]+)(\/edit)?$/.exec(pathname) ?? [];
   const entityTitle =
-    entityName !== pathname && isEntityName(entityName) ? entityName : null;
+    entityName && isEntityName(entityName)
+      ? `${edit ? "Edit " : ""}${entityName}`
+      : null;
   const titleRef = React.useRef<HTMLHeadingElement>(null);
   const pageTitle =
     entityTitle ??
     navigation.find((item) => item.path === pathname)?.title ??
+    (pathname === "/new-entity" ? "New entity" : null) ??
     "Page not found";
   React.useEffect(() => {
     if (pathname) titleRef.current?.focus();
@@ -161,7 +165,9 @@ function SignedInConsole({
                   icon={<Icon className="size-4" />}
                   isActive={
                     pathname === path ||
-                    (path === "/entities" && pathname.startsWith("/entities/"))
+                    (path === "/entities" &&
+                      (pathname.startsWith("/entities/") ||
+                        pathname === "/new-entity"))
                   }
                 >
                   {title}

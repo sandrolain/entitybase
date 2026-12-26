@@ -1,5 +1,6 @@
 export interface AppConfig {
   auth_disabled: boolean;
+  writes?: boolean;
   issuer?: string;
   client_id?: string;
   authorization_url?: string;
@@ -24,7 +25,8 @@ export function validateConfig(value: unknown): AppConfig {
   if (typeof raw.auth_disabled !== "boolean") {
     throw new Error("Invalid configuration: auth_disabled must be a boolean");
   }
-  if (raw.auth_disabled) return { auth_disabled: true };
+  const writes = raw.writes === true ? { writes: true } : {};
+  if (raw.auth_disabled) return { auth_disabled: true, ...writes };
 
   const scopes = raw.scopes;
   if (
@@ -47,6 +49,7 @@ export function validateConfig(value: unknown): AppConfig {
   }
   return {
     auth_disabled: false,
+    ...writes,
     issuer: requiredString(raw.issuer, "issuer"),
     client_id: requiredString(raw.client_id, "client_id"),
     authorization_url: requiredString(

@@ -6,16 +6,16 @@ import {
   useSearch,
 } from "@tanstack/react-router";
 import { apiGetEntity, isEntityName, queryRetry, queryRetryDelay } from "./api";
+import type { AppConfig } from "./config";
 import { CopyButton } from "./copy-button";
-import { EntityStatus } from "./entities";
+import { commandStyle, EntityStatus } from "./entities";
 import { JsonCode } from "./json-code";
+import { usePublishPermission } from "./permissions";
 import { EmptyState, ErrorState, LoadingState } from "./states";
 
-export function EntityDetailPage({
-  authDisabled = false,
-}: {
-  authDisabled?: boolean;
-}) {
+export function EntityDetailPage({ config }: { config: AppConfig }) {
+  const authDisabled = config.auth_disabled;
+  const permission = usePublishPermission(config);
   const { name } = useParams({ from: "/entities/$name" });
   const { version: requestedVersion } = useSearch({ from: "/entities/$name" });
   const navigate = useNavigate({ from: "/entities/$name" });
@@ -52,12 +52,23 @@ export function EntityDetailPage({
   const definition = JSON.stringify(selected.definition, null, 2);
   return (
     <section className="space-y-6">
-      <Link
-        to="/entities"
-        className="mb-4 inline-block text-sm font-medium text-primary underline-offset-4 hover:underline"
-      >
-        ← All entities
-      </Link>
+      <div className="flex min-h-9 items-center justify-between gap-3">
+        <Link
+          to="/entities"
+          className="text-sm font-medium text-primary underline-offset-4 hover:underline"
+        >
+          ← All entities
+        </Link>
+        {permission.status === "allowed" && (
+          <Link
+            to="/entities/$name/edit"
+            params={{ name }}
+            className={commandStyle}
+          >
+            Edit
+          </Link>
+        )}
+      </div>
       <div className="grid gap-3 rounded-lg border bg-card p-5 sm:grid-cols-2">
         <div>
           <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">

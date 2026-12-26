@@ -28,7 +28,7 @@ func NewHandler(assets fs.FS, ui config.UIConfig, authCfg config.AuthConfig) (ht
 		}
 	}
 
-	values := map[string]any{"auth_disabled": authCfg.Disabled}
+	values := map[string]any{"auth_disabled": authCfg.Disabled, "writes": ui.Writes}
 	if !authCfg.Disabled {
 		values["issuer"] = authCfg.Issuer
 		values["client_id"] = ui.ClientID

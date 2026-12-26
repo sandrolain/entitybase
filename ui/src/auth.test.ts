@@ -206,6 +206,13 @@ describe("OIDC authentication", () => {
       resource: "admin-api",
     });
     expect(manager.settings.redirect_uri).toBe("http://localhost:3000/ui/");
+    expect(validateConfig({ auth_disabled: true, writes: true })).toEqual({
+      auth_disabled: true,
+      writes: true,
+    });
+    expect(validateConfig({ auth_disabled: true, writes: "yes" })).toEqual({
+      auth_disabled: true,
+    });
     expect(validateConfig({ auth_disabled: true })).toEqual({
       auth_disabled: true,
     });

@@ -566,6 +566,95 @@ describe("application router", () => {
     ).toBe(true);
   });
 
+  it.each([
+    {
+      writes: true,
+      caller: '{"subject":"a","can_publish":true}',
+      shown: true,
+      editor: "The editor is not ready yet",
+    },
+    {
+      writes: true,
+      caller: '{"subject":"a","can_publish":false}',
+      shown: false,
+    },
+    {
+      writes: true,
+      caller: "{}",
+      shown: false,
+      editor: "Could not check your permissions.",
+    },
+    {
+      writes: false,
+      caller: '{"subject":"a","can_publish":true}',
+      shown: false,
+    },
+  ])("shows editing commands only when allowed: %o", async (item) => {
+    fetcher.mockImplementation((path: string) =>
+      Promise.resolve(
+        new Response(
+          path === "/_admin/v1/me"
+            ? item.caller
+            : JSON.stringify(
+                path === "/_admin/v1/entities/customers"
+                  ? entityDetail
+                  : [entityV1],
+              ),
+        ),
+      ),
+    );
+    const wasAsked = () =>
+      fetcher.mock.calls.some(([path]) => path === "/_admin/v1/me");
+    for (const { path, ready, command, href } of [
+      {
+        path: "/entities",
+        ready: "customers",
+        command: "New entity",
+        href: "/new-entity",
+      },
+      {
+        path: "/entities/customers",
+        ready: "← All entities",
+        command: "Edit",
+        href: "/entities/customers/edit",
+      },
+    ]) {
+      renderAt(path, true, null, { writes: item.writes });
+      await screen.findByRole("link", { name: ready });
+      if (item.shown)
+        expect(
+          (await screen.findByRole("link", { name: command })).getAttribute(
+            "href",
+          ),
+        ).toBe(href);
+      else {
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        });
+        expect(screen.queryByRole("link", { name: command })).toBeNull();
+      }
+      cleanup();
+    }
+    for (const path of ["/new-entity", "/entities/customers/edit"]) {
+      renderAt(path, true, null, { writes: item.writes });
+      expect(
+        await screen.findByRole(
+          "heading",
+          { name: item.editor ?? "Editing is not available" },
+          // A failed check is repeated once after a second.
+          { timeout: 3000 },
+        ),
+      ).toBeTruthy();
+      expect(
+        screen.getByRole("heading", {
+          name: path === "/new-entity" ? "New entity" : "Edit customers",
+        }),
+      ).toBeTruthy();
+      cleanup();
+    }
+    expect(wasAsked()).toBe(item.writes);
+  });
+
   it("distinguishes an empty collection from a filter with no matches", async () => {
     fetcher.mockResolvedValue(new Response("[]"));
     renderAt("/entities", true);
