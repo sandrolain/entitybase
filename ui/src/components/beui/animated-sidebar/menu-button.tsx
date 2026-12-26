@@ -31,7 +31,7 @@ export interface AnimatedSidebarMenuButtonProps {
   /** Link rel, used with `href`. Defaults to "noreferrer noopener" for `_blank`. */
   rel?: string;
   /** Called when the item is clicked. */
-  onSelect?: () => void;
+  onSelect?: (event: React.MouseEvent<HTMLElement>) => void;
   /** Classes merged onto the button or link element. */
   className?: string;
 }
@@ -61,7 +61,7 @@ export function AnimatedSidebarMenuButton({
       event.preventDefault();
       return;
     }
-    onSelect?.();
+    onSelect?.(event);
     const shouldCloseOnSelect = closeOnSelect ?? ariaExpanded === undefined;
     if (context.isMobile && shouldCloseOnSelect) {
       context.setOpenMobile(false);

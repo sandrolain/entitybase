@@ -31,20 +31,19 @@ export function jsonTokens(json: string): JsonToken[] {
 }
 
 export const JsonCode = memo(function JsonCode({ json }: { json: string }) {
-  let offset = 0;
   return (
     <code>
-      {jsonTokens(json).map(({ text, className }) => {
-        const key = offset;
-        offset += text.length;
-        return className ? (
+      {jsonTokens(json).map(({ text, className }, key) =>
+        className ? (
+          // By position, so that typing updates elements instead of replacing them.
+          // biome-ignore lint/suspicious/noArrayIndexKey: tokens have no state.
           <span key={key} className={className}>
             {text}
           </span>
         ) : (
           text
-        );
-      })}
+        ),
+      )}
     </code>
   );
 });

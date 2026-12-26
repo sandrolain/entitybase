@@ -3,7 +3,12 @@ import {
   type UseQueryResult,
   useQuery,
 } from "@tanstack/react-query";
-import { Link, Outlet, useRouterState } from "@tanstack/react-router";
+import {
+  Link,
+  Outlet,
+  useNavigate,
+  useRouterState,
+} from "@tanstack/react-router";
 import { Activity, Boxes, CircleAlert, LogOut, Menu, Send } from "lucide-react";
 import type { UserManager } from "oidc-client-ts";
 import * as React from "react";
@@ -34,6 +39,7 @@ import {
   AnimatedSidebarTrigger,
 } from "./components/beui/animated-sidebar";
 import type { AppConfig } from "./config";
+import { clearDrafts, hasDrafts } from "./drafts";
 import { CenteredCard, ErrorState, LoadingState } from "./states";
 import { ThemeToggle } from "./theme-toggle";
 
@@ -58,7 +64,7 @@ const navigation = [
     path: "/deliveries",
     icon: Send,
   },
-];
+] as const;
 
 export function EntityCount({ authDisabled }: { authDisabled: boolean }) {
   const query = useQuery({
@@ -116,6 +122,7 @@ function SignedInConsole({
   const pathname = useRouterState({
     select: (state) => state.location.pathname,
   });
+  const navigate = useNavigate();
   const [, entityName, edit] =
     /^\/entities\/([^/]+)(\/edit)?$/.exec(pathname) ?? [];
   const entityTitle =
@@ -163,6 +170,14 @@ function SignedInConsole({
                 <AnimatedSidebarMenuButton
                   href={href}
                   icon={<Icon className="size-4" />}
+                  onSelect={(event) => {
+                    if (event.metaKey || event.ctrlKey || event.shiftKey)
+                      return;
+                    // Following the link would bypass the router, which could
+                    // not ask before leaving unpublished changes.
+                    event.preventDefault();
+                    void navigate({ to: path });
+                  }}
                   isActive={
                     pathname === path ||
                     (path === "/entities" &&
@@ -231,7 +246,8 @@ function SignedInConsole({
           tabIndex={-1}
           className="w-full max-w-6xl flex-1 space-y-5 p-5 outline-none md:p-8"
         >
-          {entities.error ? (
+          {/* Keep an open page, and what is typed in it, if a refresh fails. */}
+          {entities.error && !entities.data ? (
             <ErrorState
               title="Could not load entities"
               error={entities.error}
@@ -263,6 +279,7 @@ export function AppShell({ config, manager, queryClient }: ShellProps) {
     if (config.auth_disabled) return;
     const clearConsole = (reason: "expired" | "denied" | "signed-out") => {
       void forgetSession(queryClient);
+      if (reason === "signed-out") clearDrafts();
       setSession(null);
       setExpired(reason === "expired");
       setAccessDenied(reason === "denied");
@@ -345,6 +362,12 @@ export function AppShell({ config, manager, queryClient }: ShellProps) {
     }
   };
   const handleSignOut = () => {
+    if (
+      hasDrafts() &&
+      !window.confirm("Sign out? Your unpublished drafts will be deleted.")
+    )
+      return;
+    clearDrafts();
     void signOut(queryClient);
     setSession(null);
     setExpired(false);

@@ -14,6 +14,7 @@ import {
   getSession,
   resetCallbackForTests,
 } from "./auth";
+import { hasDrafts, writeDraft } from "./drafts";
 import { createAppRouter } from "./router";
 
 const fetcher = vi.fn();
@@ -571,7 +572,7 @@ describe("application router", () => {
       writes: true,
       caller: '{"subject":"a","can_publish":true}',
       shown: true,
-      editor: "The editor is not ready yet",
+      editor: "Definition",
     },
     {
       writes: true,
@@ -639,7 +640,7 @@ describe("application router", () => {
       renderAt(path, true, null, { writes: item.writes });
       expect(
         await screen.findByRole(
-          "heading",
+          item.shown ? "textbox" : "heading",
           { name: item.editor ?? "Editing is not available" },
           // A failed check is repeated once after a second.
           { timeout: 3000 },
@@ -818,7 +819,18 @@ describe("application router", () => {
     fetcher.mockResolvedValue(new Response(JSON.stringify([entityV1])));
     renderAt("/");
     expect(await screen.findByText("1", { selector: "p" })).toBeTruthy();
+    writeDraft("admin", "customers", {
+      text: "{}",
+      base: 1,
+      savedAt: "2026-01-01T00:00:00Z",
+    });
+    const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
+    vi.stubGlobal("confirm", confirm);
     fireEvent.click(screen.getByRole("button", { name: /Sign out/ }));
+    expect(getSession()).not.toBeNull();
+    expect(hasDrafts()).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: /Sign out/ }));
+    expect(hasDrafts()).toBe(false);
     expect(await screen.findByRole("button", { name: "Sign in" })).toBeTruthy();
     expect(screen.queryByText("1", { selector: "p" })).toBeNull();
   });
@@ -828,6 +840,11 @@ describe("application router", () => {
     fetcher.mockResolvedValue(new Response(JSON.stringify([entityV1])));
     renderAt("/");
     expect(await screen.findByText("1", { selector: "p" })).toBeTruthy();
+    writeDraft("admin", "customers", {
+      text: "{}",
+      base: 1,
+      savedAt: "2026-01-01T00:00:00Z",
+    });
     fireEvent(
       window,
       new StorageEvent("storage", {
@@ -839,6 +856,7 @@ describe("application router", () => {
     expect(screen.queryByText("1", { selector: "p" })).toBeNull();
     expect(screen.queryByText("Session expired")).toBeNull();
     expect(getSession()).toBeNull();
+    expect(hasDrafts()).toBe(false);
     expect(localStorage.getItem("entitybase-signed-out")).toBeNull();
   });
 

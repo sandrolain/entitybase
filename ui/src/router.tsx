@@ -60,7 +60,12 @@ function createRouteTree(options: RouterOptions) {
   const entityEditRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/entities/$name/edit",
-    component: () => <EntityEditorPage config={options.config} />,
+    component: () => (
+      <EntityEditorPage
+        config={options.config}
+        name={entityEditRoute.useParams().name}
+      />
+    ),
   });
   // Outside /entities/, where "new" is a valid entity name.
   const newEntityRoute = createRoute({

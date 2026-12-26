@@ -4,6 +4,8 @@ import type { AppConfig } from "./config";
 
 export interface PublishPermission {
   status: "pending" | "allowed" | "denied" | "error";
+  /** Identifies the caller; empty until the answer arrives. */
+  subject: string;
   error: unknown;
   retry: () => void;
 }
@@ -31,5 +33,10 @@ export function usePublishPermission(config: AppConfig): PublishPermission {
     else if (caller.isError) status = "error";
     else if (caller.data.can_publish) status = "allowed";
   }
-  return { status, error: caller.error, retry: () => void caller.refetch() };
+  return {
+    status,
+    subject: caller.data?.subject ?? "",
+    error: caller.error,
+    retry: () => void caller.refetch(),
+  };
 }
