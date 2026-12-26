@@ -1,4 +1,4 @@
-import { Link, useNavigate, useSearch } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import * as React from "react";
 import { getSession } from "./auth";
 import { EntityCount } from "./shell";
@@ -12,20 +12,6 @@ export function HomePage({ authDisabled }: { authDisabled: boolean }) {
       </h2>
       <EntityCount authDisabled={authDisabled} />
     </section>
-  );
-}
-
-export function InvalidRecordsPage() {
-  const search = useSearch({ from: "/invalid-records" });
-  return (
-    <EmptyState
-      title="Coming next"
-      description={
-        search.entity
-          ? `Records for ${search.entity} that do not match the current definition will appear here.`
-          : "Records that do not match the current definition will appear here."
-      }
-    />
   );
 }
 

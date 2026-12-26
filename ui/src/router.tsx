@@ -10,10 +10,10 @@ import type { UserManager } from "oidc-client-ts";
 import type { AppConfig } from "./config";
 import { EntitiesPage } from "./entities";
 import { EntityDetailPage } from "./entity-detail";
+import { InvalidRecordsPage } from "./invalid-records";
 import {
   DeliveriesPage,
   HomePage,
-  InvalidRecordsPage,
   LoginErrorPage,
   NotFoundPage,
 } from "./pages";
@@ -70,7 +70,9 @@ function createRouteTree(options: RouterOptions) {
     validateSearch: (search: Record<string, unknown>) => ({
       entity: typeof search.entity === "string" ? search.entity : undefined,
     }),
-    component: InvalidRecordsPage,
+    component: () => (
+      <InvalidRecordsPage authDisabled={options.config.auth_disabled} />
+    ),
   });
   const deliveriesRoute = createRoute({
     getParentRoute: () => rootRoute,

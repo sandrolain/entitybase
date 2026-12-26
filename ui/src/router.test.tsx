@@ -24,6 +24,218 @@ beforeEach(() => {
   fetcher.mockReset();
   vi.stubGlobal("fetch", fetcher);
 });
+
+describe("invalid records page", () => {
+  const record = (id: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    revision: 1,
+    schema_version: 2,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-02T00:00:00Z",
+    data: {},
+    ...extra,
+  });
+  const entityList = () =>
+    new Response(
+      JSON.stringify([
+        {
+          name: "customers",
+          version: 1,
+          status: "active",
+          definition: {},
+          hash: "h",
+          created_at: "2026-01-01T00:00:00Z",
+        },
+        {
+          name: "orders",
+          version: 1,
+          status: "active",
+          definition: {},
+          hash: "h",
+          created_at: "2026-01-01T00:00:00Z",
+        },
+      ]),
+    );
+
+  it("keeps the selection in the URL and sends no invalid-record request before selection", async () => {
+    fetcher.mockImplementation((path: string) =>
+      path === "/_admin/v1/entities"
+        ? Promise.resolve(entityList())
+        : Promise.resolve(
+            new Response(JSON.stringify({ items: [], next_cursor: "" })),
+          ),
+    );
+    renderAt("/invalid-records", true);
+    expect(
+      await screen.findByRole("combobox", { name: "Entity" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("heading", { name: "Choose an entity" }),
+    ).toBeTruthy();
+    expect(
+      fetcher.mock.calls.some(([path]) => String(path).includes("/invalid?")),
+    ).toBe(false);
+    fireEvent.change(screen.getByRole("combobox", { name: "Entity" }), {
+      target: { value: "customers" },
+    });
+    expect(
+      await screen.findByRole("heading", { name: "No invalid records" }),
+    ).toBeTruthy();
+    expect(fetcher).toHaveBeenCalledWith(
+      "/_admin/v1/entities/customers/invalid?limit=50",
+      expect.anything(),
+    );
+    expect(screen.getByRole("link", { name: "Entity details" })).toBeTruthy();
+  });
+
+  it("paginates with an encoded cursor and removes repeated IDs", async () => {
+    fetcher.mockImplementation((path: string) => {
+      if (path === "/_admin/v1/entities") return Promise.resolve(entityList());
+      if (path === "/_admin/v1/entities/customers/invalid?limit=50")
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              items: [
+                record("one", { warnings: [{ path: "", message: "bad" }] }),
+              ],
+              next_cursor: "a+/=",
+            }),
+          ),
+        );
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            items: [record("one"), record("two")],
+            next_cursor: "",
+          }),
+        ),
+      );
+    });
+    renderAt("/invalid-records?entity=customers", true);
+    expect(await screen.findByText("record: bad")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByText("All 2 loaded")).toBeTruthy();
+    expect(fetcher).toHaveBeenCalledWith(
+      "/_admin/v1/entities/customers/invalid?limit=50&cursor=a%2B%2F%3D",
+      expect.anything(),
+    );
+    expect(screen.getAllByRole("heading", { name: "one" })).toHaveLength(1);
+  });
+
+  it("keeps first page records after a later failure and retries only that page", async () => {
+    let allowLaterPage = false;
+    fetcher.mockImplementation((path: string) => {
+      if (path === "/_admin/v1/entities") return Promise.resolve(entityList());
+      if (path === "/_admin/v1/entities/customers/invalid?limit=50")
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ items: [record("kept")], next_cursor: "next" }),
+          ),
+        );
+      return Promise.resolve(
+        !allowLaterPage
+          ? new Response(null, { status: 400 })
+          : new Response(
+              JSON.stringify({ items: [record("later")], next_cursor: "" }),
+            ),
+      );
+    });
+    renderAt("/invalid-records?entity=customers", true);
+    expect(await screen.findByRole("heading", { name: "kept" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "kept" })).toBeTruthy();
+    allowLaterPage = true;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("heading", { name: "later" })).toBeTruthy();
+    expect(screen.getByText("All 2 loaded")).toBeTruthy();
+  });
+
+  it("shows missing reasons, exact large numbers, and HTML as text", async () => {
+    fetcher.mockImplementation((path: string) =>
+      path === "/_admin/v1/entities"
+        ? Promise.resolve(entityList())
+        : Promise.resolve(
+            new Response(
+              '{"items":[{"id":"large-id","revision":1,"schema_version":1,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-02T00:00:00Z","data":{"amount":9007199254740993,"html":"<img src=x onerror=alert(1)>"}}],"next_cursor":""}',
+            ),
+          ),
+    );
+    renderAt("/invalid-records?entity=customers", true);
+    expect(
+      await screen.findByText(
+        "No reason reported. A referenced record may be missing.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show record data" }));
+    expect(screen.getByText(/"amount": 9007199254740993,/)).toBeTruthy();
+    expect(
+      await screen.findByText(/<img src=x onerror=alert\(1\)>/),
+    ).toBeTruthy();
+    expect(document.querySelector("img[src='x']")).toBeNull();
+  });
+
+  it("shows that an entity has no invalid records", async () => {
+    fetcher.mockImplementation((path: string) =>
+      Promise.resolve(
+        path === "/_admin/v1/entities"
+          ? entityList()
+          : new Response('{"items":[],"next_cursor":""}'),
+      ),
+    );
+    renderAt("/invalid-records?entity=customers", true);
+    expect(
+      await screen.findByRole("heading", { name: "No invalid records" }),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
+  });
+
+  it("handles invalid names and 404", async () => {
+    fetcher.mockImplementation((path: string) =>
+      path === "/_admin/v1/entities"
+        ? Promise.resolve(entityList())
+        : Promise.resolve(new Response(null, { status: 404 })),
+    );
+    renderAt("/invalid-records?entity=customers", true);
+    expect(
+      await screen.findByRole("heading", { name: "Entity not found" }),
+    ).toBeTruthy();
+    cleanup();
+    fetcher.mockClear();
+    renderAt("/invalid-records?entity=Bad-Name", true);
+    expect(
+      await screen.findByRole("heading", { name: "Entity not found" }),
+    ).toBeTruthy();
+    expect(
+      fetcher.mock.calls.some(([path]) => String(path).includes("/invalid?")),
+    ).toBe(false);
+  });
+
+  it("does not show records from the previous entity after switching", async () => {
+    fetcher.mockImplementation((path: string) => {
+      if (path === "/_admin/v1/entities") return Promise.resolve(entityList());
+      const id = String(path).includes("/orders/")
+        ? "order-record"
+        : "customer-record";
+      return Promise.resolve(
+        new Response(JSON.stringify({ items: [record(id)], next_cursor: "" })),
+      );
+    });
+    renderAt("/invalid-records?entity=customers", true);
+    expect(
+      await screen.findByRole("heading", { name: "customer-record" }),
+    ).toBeTruthy();
+    fireEvent.change(screen.getByRole("combobox", { name: "Entity" }), {
+      target: { value: "orders" },
+    });
+    expect(
+      await screen.findByRole("heading", { name: "order-record" }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("heading", { name: "customer-record" }),
+    ).toBeNull();
+  });
+});
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
