@@ -6,8 +6,16 @@ import type { AppConfig } from "./config";
 import { CopyButton } from "./copy-button";
 import { type Draft, readDraft, removeDraft, writeDraft } from "./drafts";
 import { commandStyle } from "./entities";
+import { offsetInText } from "./field-model";
+import { FieldsEditor } from "./fields-editor";
+import { buttonStyle } from "./form-controls";
 import { parseJson } from "./json";
-import { formatJson, isJsonObject } from "./json-document";
+import {
+  formatJson,
+  isJsonObject,
+  type JsonObject,
+  type JsonPath,
+} from "./json-document";
 import { JsonEditor, type JsonEditorHandle } from "./json-editor";
 import {
   findJsonProblem,
@@ -23,8 +31,6 @@ const NEW_DEFINITION = formatJson({
   name: "",
   schema: { type: "object", properties: {} },
 });
-const buttonStyle =
-  "min-h-9 rounded-md border bg-card px-3 text-sm font-medium hover:bg-muted disabled:cursor-not-allowed disabled:opacity-50";
 
 export function definitionProblem(text: string): JsonProblem | null {
   const problem = findJsonProblem(text);
@@ -213,6 +219,22 @@ function DefinitionEditor({
   const [stored, setStored] = useState(true);
   const problem = useMemo(() => definitionProblem(text), [text]);
   const dirty = text !== current.text;
+  const definition = useMemo(
+    () => (problem ? null : (parseJson(text) as JsonObject)),
+    [problem, text],
+  );
+  const [view, setView] = useState(problem ? "json" : "fields");
+  // Where to put the caret once the JSON view is on screen.
+  const [target, setTarget] = useState<number | null>(null);
+  useEffect(() => {
+    if (view !== "json" || target === null) return;
+    editor.current?.show(target);
+    setTarget(null);
+  }, [view, target]);
+  const openJson = (path: JsonPath) => {
+    setView("json");
+    setTarget(offsetInText(text, definition, path));
+  };
   useEffect(() => {
     if (dirty)
       setStored(
@@ -269,6 +291,21 @@ function DefinitionEditor({
         </p>
       )}
       <div className="flex flex-wrap gap-2">
+        {/* biome-ignore lint/a11y/useSemanticElements: a fieldset would add a form group. */}
+        <div role="group" aria-label="View" className="mr-2 flex gap-1">
+          {(["fields", "json"] as const).map((item) => (
+            <button
+              key={item}
+              type="button"
+              aria-pressed={view === item}
+              disabled={item === "fields" && problem !== null}
+              onClick={() => setView(item)}
+              className={`${buttonStyle} aria-pressed:border-primary aria-pressed:text-primary`}
+            >
+              {item === "fields" ? "Fields" : "JSON"}
+            </button>
+          ))}
+        </div>
         <button
           type="button"
           className={buttonStyle}
@@ -314,20 +351,38 @@ function DefinitionEditor({
           Discard changes
         </button>
       </div>
-      <JsonEditor
-        ref={editor}
-        label="Definition"
-        value={text}
-        caret={history.caret}
-        moves={history.moves}
-        invalid={problem !== null}
-        describedBy="definition-status"
-        onChange={(next, caret, typing) =>
-          history.change({ text: next, base, caret }, typing)
-        }
-        undo={history.undo}
-        redo={history.redo}
-      />
+      {view === "fields" ? (
+        definition ? (
+          <FieldsEditor
+            definition={definition}
+            isNew={entity === null}
+            onChange={(next, typing) =>
+              history.change({ text: formatJson(next), base, caret: 0 }, typing)
+            }
+            openJson={openJson}
+          />
+        ) : (
+          <EmptyState
+            title="The JSON has an error"
+            description="Fix it in the JSON view to see the fields again."
+          />
+        )
+      ) : (
+        <JsonEditor
+          ref={editor}
+          label="Definition"
+          value={text}
+          caret={history.caret}
+          moves={history.moves}
+          invalid={problem !== null}
+          describedBy="definition-status"
+          onChange={(next, caret, typing) =>
+            history.change({ text: next, base, caret }, typing)
+          }
+          undo={history.undo}
+          redo={history.redo}
+        />
+      )}
       <div className="flex min-h-9 flex-wrap items-center gap-3 text-sm">
         <p
           id="definition-status"
@@ -344,7 +399,10 @@ function DefinitionEditor({
           <button
             type="button"
             className={buttonStyle}
-            onClick={() => editor.current?.show(problem.offset)}
+            onClick={() => {
+              setView("json");
+              setTarget(problem.offset);
+            }}
           >
             Go to error
           </button>

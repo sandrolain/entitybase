@@ -572,7 +572,7 @@ describe("application router", () => {
       writes: true,
       caller: '{"subject":"a","can_publish":true}',
       shown: true,
-      editor: "Definition",
+      editor: "Fields",
     },
     {
       writes: true,
@@ -640,7 +640,7 @@ describe("application router", () => {
       renderAt(path, true, null, { writes: item.writes });
       expect(
         await screen.findByRole(
-          item.shown ? "textbox" : "heading",
+          "heading",
           { name: item.editor ?? "Editing is not available" },
           // A failed check is repeated once after a second.
           { timeout: 3000 },
