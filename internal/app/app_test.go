@@ -12,12 +12,20 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
+	adminpkg "github.com/sandrolain/entitybase/internal/admin"
+	"github.com/sandrolain/entitybase/internal/adminui"
+	"github.com/sandrolain/entitybase/internal/audit"
+	"github.com/sandrolain/entitybase/internal/auth"
+	"github.com/sandrolain/entitybase/internal/catalog"
 	"github.com/sandrolain/entitybase/internal/config"
 	"github.com/sandrolain/entitybase/internal/files"
 	"github.com/sandrolain/entitybase/internal/store"
@@ -82,6 +90,111 @@ func TestFileCleanupRunsImmediatelyAndPeriodically(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	stop()
+}
+
+func TestAdminUIRoutingPreservesAuthenticationAndRateLimit(t *testing.T) {
+	c := testConfig(t)
+	c.Auth.Disabled = false
+	c.Auth.Issuer = "https://issuer.example"
+	c.Auth.Audience = "entitybase"
+	c.Auth.AdminRole = "owner"
+	c.Auth.Claims.Subject, c.Auth.Claims.Roles = "sub", "roles"
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := jwk.Import(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := key.Set(jwk.KeyIDKey, "test"); err != nil {
+		t.Fatal(err)
+	}
+	set := jwk.NewSet()
+	if err := set.AddKey(key); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Auth.JWKSFile = filepath.Join(c.DataDir, "keys.json")
+	if err := os.WriteFile(c.Auth.JWKSFile, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := auth.New(context.Background(), c.Auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sqlite.Open(context.Background(), filepath.Join(c.DataDir, "entitybase.db"), sqlite.Options{ReadPoolSize: c.ReadPoolSize})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	cat, err := catalog.New(context.Background(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink := audit.New(db)
+	defer func() { _ = sink.Close(context.Background()) }()
+	limiter := auth.NewLimiter(0.01, 2)
+	adminHandler := adminpkg.HandlerWithReload(db, c.MaxBodySize, verifier, limiter, sink, nil, cat)
+	ui, err := adminui.NewHandler(fstest.MapFS{
+		"index.html":    &fstest.MapFile{Data: []byte("admin ui")},
+		"assets/app.js": &fstest.MapFile{Data: []byte("app")},
+	}, config.UIConfig{}, config.AuthConfig{Disabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := routeAdminUI(ui, adminHandler)
+	token := func(subject, role string) string {
+		t.Helper()
+		payload, err := json.Marshal(map[string]any{"iss": c.Auth.Issuer, "aud": c.Auth.Audience, "exp": time.Now().Add(time.Hour).Unix(), "sub": subject, "roles": []string{role}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		headers := jws.NewHeaders()
+		if err := headers.Set(jws.KeyIDKey, "test"); err != nil {
+			t.Fatal(err)
+		}
+		signed, err := jws.Sign(payload, jws.WithKey(jwa.EdDSA(), priv, jws.WithProtectedHeaders(headers)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(signed)
+	}
+	request := func(path, bearer, remote string) int {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		r.RemoteAddr = remote
+		if bearer != "" {
+			r.Header.Set("Authorization", "Bearer "+bearer)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	checks := []struct {
+		path, bearer string
+		want         int
+	}{
+		{"/ui/", "", http.StatusOK},
+		{"/_admin/v1/entities", "", http.StatusUnauthorized},
+		{"/_admin/v1/entities", token("reader", "reader"), http.StatusForbidden},
+		{"/_admin/v1/entities", token("owner", "owner"), http.StatusOK},
+		{"/openapi.json", "", http.StatusUnauthorized},
+	}
+	for i, tc := range checks {
+		if got := request(tc.path, tc.bearer, "127.0.0.1:"+strconv.Itoa(40000+i)); got != tc.want {
+			t.Errorf("%s status = %d, want %d", tc.path, got, tc.want)
+		}
+	}
+	owner := token("limited-owner", "owner")
+	remote := "127.0.0.1:41000"
+	for i, want := range []int{http.StatusOK, http.StatusOK, http.StatusTooManyRequests} {
+		if got := request("/_admin/v1/entities", owner, remote); got != want {
+			t.Errorf("rate limit request %d status = %d, want %d", i+1, got, want)
+		}
+	}
 }
 
 func TestDataDirectoryLockSurvivesLockFileRemoval(t *testing.T) {
@@ -171,7 +284,7 @@ func TestRunServesAndStops(t *testing.T) {
 			addr net.Addr
 			path string
 			code int
-		}{{a[0], "/healthz", 204}, {a[0], "/readyz", 204}, {a[1], "/healthz", 204}, {a[1], "/readyz", 204}} {
+		}{{a[0], "/healthz", 204}, {a[0], "/readyz", 204}, {a[1], "/healthz", 204}, {a[1], "/readyz", 204}, {a[1], "/ui/", 404}} {
 			if code := get(t, check.addr, check.path); code != check.code {
 				t.Errorf("%s%s: %d", check.addr, check.path, code)
 			}
@@ -188,6 +301,36 @@ func TestRunServesAndStops(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("shutdown did not complete")
+	}
+}
+
+func TestRouteAdminUIOnlyClaimsUIPaths(t *testing.T) {
+	ui, err := adminui.NewHandler(fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("ui")}}, config.UIConfig{}, config.AuthConfig{Disabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminCalls := 0
+	adminHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		adminCalls++
+		w.WriteHeader(http.StatusUnauthorized)
+	})
+	h := routeAdminUI(ui, adminHandler)
+	for _, path := range []string{"/_admin/v1/entities", "/openapi.json", "/uix", "//ui/", "/_admin/../ui/"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if w.Code != http.StatusUnauthorized {
+			t.Errorf("%s status = %d, want 401", path, w.Code)
+		}
+	}
+	for _, path := range []string{"/ui/../_admin/v1/entities", "/ui/%2e%2e/_admin/v1/entities"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if w.Code != http.StatusNotFound {
+			t.Errorf("%s status = %d, want 404", path, w.Code)
+		}
+	}
+	if adminCalls != 5 {
+		t.Errorf("admin calls = %d, want 5", adminCalls)
 	}
 }
 

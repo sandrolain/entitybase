@@ -42,6 +42,38 @@ type UIConfig struct {
 	Scopes            []string `yaml:"scopes"`
 	AudienceParameter string   `yaml:"audience_parameter"`
 }
+
+// TokenOrigin returns the token endpoint origin allowed by the UI CSP.
+func (c UIConfig) TokenOrigin() (string, error) {
+	u, err := url.Parse(c.TokenURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Opaque != "" {
+		return "", fmt.Errorf("invalid UI token URL origin")
+	}
+	host := u.Hostname()
+	if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
+		return "", fmt.Errorf("invalid UI token URL origin; use localhost instead of an IPv6 literal")
+	}
+	const allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-"
+	if strings.Trim(host, allowed) != "" {
+		return "", fmt.Errorf("invalid UI token URL origin")
+	}
+	port := u.Port()
+	if strings.Contains(u.Host, ":") && port == "" {
+		return "", fmt.Errorf("invalid UI token URL port")
+	}
+	if port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 || strings.Trim(port, "0123456789") != "" {
+			return "", fmt.Errorf("invalid UI token URL port")
+		}
+	}
+	origin := u.Scheme + "://" + host
+	if port != "" {
+		origin += ":" + port
+	}
+	return origin, nil
+}
+
 type FilesConfig struct {
 	MaxSize int64 `yaml:"max_size"`
 	MinFree int64 `yaml:"min_free"`
@@ -290,6 +322,9 @@ func (c Config) Validate() error {
 			}
 			if secure, valid := validateSecureURL(c.UI.TokenURL); !valid || !secure {
 				return fmt.Errorf("ui.token_url is invalid")
+			}
+			if _, err := c.UI.TokenOrigin(); err != nil {
+				return fmt.Errorf("ui.token_url: %w", err)
 			}
 		}
 	}

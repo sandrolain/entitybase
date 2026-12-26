@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -35,12 +36,19 @@ func Run(ctx context.Context, c config.Config, version string) error {
 }
 
 func run(ctx context.Context, c config.Config, version string, ready func(data, admin net.Addr)) (err error) {
-	_, uiIncluded := adminui.Assets()
+	assets, uiIncluded := adminui.Assets()
 	if err := requireUIAssets(c.UI.Enabled, uiIncluded); err != nil {
 		return err
 	}
 	if err := c.Validate(); err != nil {
 		return err
+	}
+	var uiHandler http.Handler
+	if c.UI.Enabled {
+		uiHandler, err = adminui.NewHandler(assets, c.UI, c.Auth)
+		if err != nil {
+			return fmt.Errorf("initialize admin UI: %w", err)
+		}
 	}
 	lock, err := lockDataDir(c.DataDir)
 	if err != nil {
@@ -145,9 +153,13 @@ func run(ctx context.Context, c config.Config, version string, ready func(data, 
 		}
 		return verifier.Reload(ctx)
 	}
+	adminHandler := admin.HandlerWithReload(s, c.MaxBodySize, verifier, limiter, sink, reloadJWKS, cat)
+	if c.UI.Enabled {
+		adminHandler = routeAdminUI(uiHandler, adminHandler)
+	}
 	servers := []*http.Server{
 		newServer(telemetry.Instrument(httpx.CORS(httpx.LoopbackHost(dataListener.Addr(), dataHandler), c.CORS.AllowedOrigins), "data")),
-		newServer(telemetry.Instrument(httpx.LoopbackHost(adminListener.Addr(), admin.HandlerWithReload(s, c.MaxBodySize, verifier, limiter, sink, reloadJWKS, cat)), "admin")),
+		newServer(telemetry.Instrument(httpx.LoopbackHost(adminListener.Addr(), adminHandler), "admin")),
 	}
 	if c.Auth.JWKSFile != "" {
 		defer startReloadOnHUP(ctx, sink, verifier, tokens)()
@@ -186,6 +198,16 @@ func run(ctx context.Context, c config.Config, version string, ready func(data, 
 		err = errors.Join(err, <-failures)
 	}
 	return err
+}
+
+func routeAdminUI(ui, adminHandler http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ui" || strings.HasPrefix(r.URL.Path, "/ui/") {
+			ui.ServeHTTP(w, r)
+			return
+		}
+		adminHandler.ServeHTTP(w, r)
+	})
 }
 
 func requireUIAssets(enabled, included bool) error {

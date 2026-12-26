@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -135,13 +136,28 @@ func TestUIConfigValidation(t *testing.T) {
 			}
 		})
 	}
-	for _, raw := range []string{"http://localhost/auth", "http://127.0.0.1:8080/auth", "http://[::1]/auth"} {
+	for _, raw := range []string{"http://localhost/auth", "http://127.0.0.1:8080/auth"} {
 		cfg := c
 		cfg.UI.AuthorizationURL = raw
 		cfg.UI.TokenURL = raw
 		if err := cfg.Validate(); err != nil {
 			t.Errorf("loopback URL %q: %v", raw, err)
 		}
+	}
+	c.UI.TokenURL = "https://issuer.example/token"
+	c.UI.AuthorizationURL = "http://[::1]/auth"
+	if err := c.Validate(); err != nil {
+		t.Errorf("IPv6 loopback authorization URL: %v", err)
+	}
+	for _, raw := range []string{"https://[::1]/token", "https://host.example:0/token", "https://host.example:65536/token", "https://host.example:abc/token"} {
+		cfg := c
+		cfg.UI.TokenURL = raw
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("token URL %q should be rejected", raw)
+		}
+	}
+	if _, err := (UIConfig{TokenURL: "https://[::1]/token"}).TokenOrigin(); err == nil || !strings.Contains(err.Error(), "localhost") {
+		t.Errorf("IPv6 token origin error = %v, want localhost suggestion", err)
 	}
 }
 
