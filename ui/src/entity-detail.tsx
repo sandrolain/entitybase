@@ -8,6 +8,7 @@ import {
 import { apiGetEntity, isEntityName, queryRetry, queryRetryDelay } from "./api";
 import { CopyButton } from "./copy-button";
 import { EntityStatus } from "./entities";
+import { JsonCode } from "./json-code";
 import { EmptyState, ErrorState, LoadingState } from "./states";
 
 export function EntityDetailPage({
@@ -157,7 +158,7 @@ export function EntityDetailPage({
             className="max-h-[70vh] overflow-auto rounded-lg border bg-card p-4 text-xs leading-5 focus-visible:ring-2 focus-visible:ring-ring"
           >
             <pre>
-              <code>{definition}</code>
+              <JsonCode json={definition} />
             </pre>
           </section>
         </section>

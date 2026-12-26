@@ -172,7 +172,7 @@ describe("invalid records page", () => {
       ),
     ).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Show record data" }));
-    expect(screen.getByText(/"amount": 9007199254740993,/)).toBeTruthy();
+    expect(screen.getByText("9007199254740993")).toBeTruthy();
     expect(
       await screen.findByText(/<img src=x onerror=alert\(1\)>/),
     ).toBeTruthy();

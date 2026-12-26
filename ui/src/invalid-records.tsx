@@ -13,6 +13,7 @@ import {
   apiGetInvalidRecords,
   type InvalidRecord,
 } from "./invalid-records-api";
+import { JsonCode } from "./json-code";
 import { EmptyState, ErrorState, LoadingState } from "./states";
 
 function isNotFound(error: unknown) {
@@ -115,7 +116,7 @@ function RecordCard({
               className="max-h-80 min-w-0 overflow-auto rounded-md border bg-muted/30 p-3 text-xs leading-5 focus-visible:ring-2 focus-visible:ring-ring"
             >
               <pre className="whitespace-pre-wrap break-all">
-                <code>{recordJson}</code>
+                <JsonCode json={recordJson} />
               </pre>
             </section>
           </div>
