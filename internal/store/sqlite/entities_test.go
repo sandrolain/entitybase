@@ -124,7 +124,7 @@ func TestUniqueDuplicateCheckIncludesWrongTypeLegacyValues(t *testing.T) {
 	}
 	unique := store.EntitySchema{Name: "items", Fields: []store.Field{{Name: "key", Kind: "string"}}, Unique: [][]string{{"key"}}}
 	if err := db.WithTx(ctx, func(tx store.Tx) error {
-		groups, err := tx.FindUniqueDuplicates(ctx, unique, 20)
+		groups, err := tx.FindUniqueDuplicates(ctx, unique, 20, nil)
 		if err != nil {
 			return err
 		}
@@ -159,7 +159,7 @@ func TestInvalidPageDuringWrite(t *testing.T) {
 		}
 		readCtx, cancel := context.WithTimeout(ctx, time.Second)
 		defer cancel()
-		page, err := db.FindInvalid(readCtx, "items", 1, "")
+		page, err := db.FindInvalid(readCtx, "items", 1, "", nil)
 		if err != nil {
 			return err
 		}

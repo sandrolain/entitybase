@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,7 +17,6 @@ import (
 	"github.com/sandrolain/entitybase/internal/auth"
 	"github.com/sandrolain/entitybase/internal/catalog"
 	"github.com/sandrolain/entitybase/internal/httpx"
-	"github.com/sandrolain/entitybase/internal/query"
 	"github.com/sandrolain/entitybase/internal/registry"
 	"github.com/sandrolain/entitybase/internal/ruletest"
 	"github.com/sandrolain/entitybase/internal/store"
@@ -30,119 +28,27 @@ type service struct {
 	sink            audit.Sink
 }
 
-func sameWebhooks(a, b []registry.Webhook) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	byName := make(map[string]registry.Webhook, len(a))
-	for _, hook := range a {
-		byName[hook.Name] = hook
-	}
-	for _, hook := range b {
-		prior, ok := byName[hook.Name]
-		if !ok || prior.URL != hook.URL || prior.SecretEnv != hook.SecretEnv || (prior.Schedule == nil) != (hook.Schedule == nil) {
-			return false
-		}
-		if prior.Schedule != nil && (prior.Schedule.Field != hook.Schedule.Field || prior.Schedule.Filter != hook.Schedule.Filter) {
-			return false
-		}
-		if len(prior.Events) != len(hook.Events) {
-			return false
-		}
-		events := make(map[string]int, len(prior.Events))
-		for _, event := range prior.Events {
-			events[event]++
-		}
-		for _, event := range hook.Events {
-			events[event]--
-			if events[event] < 0 {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-func (s service) authorizeWebhookChange(r *http.Request, old *store.EntityVersion, proposed *registry.Entity) error {
+func (s service) authorizeGlobalAdmin(r *http.Request, message string) error {
 	if !auth.TenantRequired(r.Context()) || auth.Disabled(r.Context()) {
 		return nil
 	}
-	var activeWebhooks []registry.Webhook
-	var active *registry.Entity
-	if old != nil {
-		var err error
-		active, err = registry.Parse(old.Definition)
-		if err != nil {
-			return err
-		}
-		activeWebhooks = active.Webhooks
-	}
-	if sameWebhooks(activeWebhooks, proposed.Webhooks) && sameWebhookFilterSchema(active, proposed) {
-		return nil
-	}
-	id, _ := auth.FromContext(r.Context())
-	if s.globalAdminRole != "" && slices.Contains(id.Roles, s.globalAdminRole) {
+	id, ok := auth.FromContext(r.Context())
+	if s.globalAdminRole != "" && ok && slices.Contains(id.Roles, s.globalAdminRole) {
 		return nil
 	}
 	if s.sink != nil {
 		s.sink.Record(audit.Entry("access_denied", actor(r), r.Method, r.URL.Path, http.StatusForbidden))
 	}
-	return httpx.Fail(http.StatusForbidden, "Global admin role required to change entity webhooks")
-}
-
-func sameWebhookFilterSchema(a, b *registry.Entity) bool {
-	if a == nil || b == nil {
-		return true
-	}
-	for _, hook := range a.Webhooks {
-		if hook.Schedule == nil || hook.FilterAST == nil {
-			continue
-		}
-		var equal = true
-		hook.FilterAST.Walk(func(ref query.Operand) {
-			if !equal || ref.Kind != query.RuleField {
-				return
-			}
-			af, aok := a.Field(ref.Name)
-			bf, bok := b.Field(ref.Name)
-			if !aok || !bok || af != bf || !sameSchemaField(a.Schema, b.Schema, ref.Name) {
-				equal = false
-			}
-		})
-		if !equal {
-			return false
-		}
-	}
-	return true
-}
-
-func sameSchemaField(a, b []byte, name string) bool {
-	fieldSchema := func(raw []byte) json.RawMessage {
-		var root map[string]any
-		if json.Unmarshal(raw, &root) != nil {
-			return nil
-		}
-		current := root
-		var property map[string]any
-		for _, part := range strings.Split(name, ".") {
-			properties, _ := current["properties"].(map[string]any)
-			property, _ = properties[part].(map[string]any)
-			if property == nil {
-				return nil
-			}
-			current = property
-		}
-		encoded, _ := json.Marshal(property)
-		return encoded
-	}
-	return string(fieldSchema(a)) == string(fieldSchema(b))
+	return httpx.Fail(http.StatusForbidden, message)
 }
 
 type result struct {
-	Count      int                    `json:"count"`
-	Examples   []invalidRecord        `json:"examples"`
-	Duplicates []store.DuplicateGroup `json:"duplicates,omitempty"`
+	Count            int                    `json:"count"`
+	Examples         []invalidRecord        `json:"examples"`
+	Duplicates       []store.DuplicateGroup `json:"duplicates,omitempty"`
+	HiddenDuplicates bool                   `json:"hidden_duplicates,omitempty"`
 }
+
 type invalidRecord struct {
 	ID     string               `json:"id"`
 	Errors []registry.Violation `json:"errors"`
@@ -150,7 +56,7 @@ type invalidRecord struct {
 
 func scan(ctx context.Context, reader interface {
 	ScanRecords(context.Context, string, func(store.Record) error) error
-}, e *registry.Entity, version int, mark func(string, int) error) (result, error) {
+}, e *registry.Entity, version int, tenant *string, mark func(string, int) error) (result, error) {
 	out := result{Examples: []invalidRecord{}}
 	err := reader.ScanRecords(ctx, e.Name, func(r store.Record) error {
 		doc, err := api.Document(r)
@@ -162,7 +68,7 @@ func scan(ctx context.Context, reader interface {
 		if len(v) > 0 {
 			invalid = version
 			out.Count++
-			if len(out.Examples) < 20 {
+			if (tenant == nil || r.TenantID == *tenant) && len(out.Examples) < 20 {
 				out.Examples = append(out.Examples, invalidRecord{r.ID, v})
 			}
 		}
@@ -174,7 +80,7 @@ func scan(ctx context.Context, reader interface {
 	return out, err
 }
 
-func scanRelations(ctx context.Context, tx store.Tx, e *registry.Entity, version int, force bool) (result, error) {
+func scanRelations(ctx context.Context, tx store.Tx, e *registry.Entity, version int, force bool, tenant *string) (result, error) {
 	out := result{Examples: []invalidRecord{}}
 	if len(e.Relations) == 0 {
 		return out, nil
@@ -213,7 +119,7 @@ func scanRelations(ctx context.Context, tx store.Tx, e *registry.Entity, version
 			return nil
 		}
 		out.Count++
-		if len(out.Examples) < 20 {
+		if (tenant == nil || r.TenantID == *tenant) && len(out.Examples) < 20 {
 			out.Examples = append(out.Examples, invalidRecord{r.ID, violations})
 		}
 		if force && r.InvalidSince != version {
@@ -231,9 +137,13 @@ func definition(raw json.RawMessage) (*registry.Entity, error) {
 	return e, nil
 }
 func (s service) publish(w http.ResponseWriter, r *http.Request) error {
+	if err := s.authorizeGlobalAdmin(r, "Global admin role required to validate or publish definitions"); err != nil {
+		return err
+	}
 	var raws []json.RawMessage
 	mode := r.Method
 	apply := r.URL.Path == "/_admin/v1/apply"
+	tenant := adminTenant(r)
 	if apply {
 		if err := httpx.Decode(r.Body, &raws); err != nil {
 			return err
@@ -307,13 +217,6 @@ func (s service) publish(w http.ResponseWriter, r *http.Request) error {
 			if err != nil && !errors.Is(err, store.ErrNotFound) {
 				return err
 			}
-			var activeVersion *store.EntityVersion
-			if exists {
-				activeVersion = &old
-			}
-			if err := s.authorizeWebhookChange(r, activeVersion, e); err != nil {
-				return err
-			}
 			if !apply && mode == "POST" && exists {
 				return store.ErrConflict
 			}
@@ -327,7 +230,7 @@ func (s service) publish(w http.ResponseWriter, r *http.Request) error {
 			if exists {
 				mark := func(id string, version int) error { return tx.SetRecordInvalid(ctx, e.Name, id, version) }
 				// A rejected publication rolls back any marker changes as well.
-				out, err := scan(ctx, tx, e, old.Version+1, mark)
+				out, err := scan(ctx, tx, e, old.Version+1, tenant, mark)
 				if err != nil {
 					return err
 				}
@@ -336,12 +239,28 @@ func (s service) publish(w http.ResponseWriter, r *http.Request) error {
 				}
 			}
 			if exists {
-				duplicates, err := tx.FindUniqueDuplicates(ctx, s.c.Schema(e), 20)
+				duplicates, err := tx.FindUniqueDuplicates(ctx, s.c.Schema(e), 20, nil)
 				if err != nil {
 					return err
 				}
 				if len(duplicates) > 0 {
-					return &httpx.Failure{Code: 422, Message: "Unique constraints would be violated", Details: map[string]any{"duplicates": duplicates}}
+					visible := duplicates
+					hidden := false
+					if tenant != nil {
+						visible, err = tx.FindUniqueDuplicates(ctx, s.c.Schema(e), 20, tenant)
+						if err != nil {
+							return err
+						}
+						hidden, err = tx.HasUniqueDuplicatesOutsideTenant(ctx, s.c.Schema(e), *tenant)
+						if err != nil {
+							return err
+						}
+					}
+					details := map[string]any{"duplicates": visible}
+					if hidden {
+						details["hidden_duplicates"] = true
+					}
+					return &httpx.Failure{Code: 422, Message: "Unique constraints would be violated", Details: details}
 				}
 			}
 			v, err := tx.PublishEntity(ctx, s.c.Schema(e), raws[i], e.Hash(), "")
@@ -367,7 +286,7 @@ func (s service) publish(w http.ResponseWriter, r *http.Request) error {
 			if err != nil {
 				return err
 			}
-			out, err := scanRelations(ctx, tx, e, current.Version, force)
+			out, err := scanRelations(ctx, tx, e, current.Version, force, tenant)
 			if err != nil {
 				return err
 			}
@@ -428,12 +347,12 @@ func (s service) detail(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 func (s service) disable(w http.ResponseWriter, r *http.Request) error {
+	if err := s.authorizeGlobalAdmin(r, "Global admin role required to change entity status"); err != nil {
+		return err
+	}
 	ctx := r.Context()
 	name := r.PathValue("name")
 	err := s.c.Publish(ctx, []string{name}, func(tx store.Tx) error {
-		if err := s.authorizeEntityStatusChange(r, tx, name); err != nil {
-			return err
-		}
 		if err := tx.SetEntityStatus(ctx, name, "disabled"); err != nil {
 			return err
 		}
@@ -446,12 +365,12 @@ func (s service) disable(w http.ResponseWriter, r *http.Request) error {
 	return err
 }
 func (s service) enable(w http.ResponseWriter, r *http.Request) error {
+	if err := s.authorizeGlobalAdmin(r, "Global admin role required to change entity status"); err != nil {
+		return err
+	}
 	ctx := r.Context()
 	name := r.PathValue("name")
 	err := s.c.Publish(ctx, []string{name}, func(tx store.Tx) error {
-		if err := s.authorizeEntityStatusChange(r, tx, name); err != nil {
-			return err
-		}
 		if err := tx.SetEntityStatus(ctx, name, "active"); err != nil {
 			return err
 		}
@@ -464,27 +383,6 @@ func (s service) enable(w http.ResponseWriter, r *http.Request) error {
 	return err
 }
 
-func (s service) authorizeEntityStatusChange(r *http.Request, tx store.Tx, name string) error {
-	if !auth.TenantRequired(r.Context()) || auth.Disabled(r.Context()) {
-		return nil
-	}
-	version, err := tx.GetEntity(r.Context(), name)
-	if err != nil {
-		return err
-	}
-	entity, err := registry.Parse(version.Definition)
-	if err != nil {
-		return err
-	}
-	if len(entity.Webhooks) == 0 {
-		return nil
-	}
-	// Reuse the webhook change policy while keeping the check in the status
-	// transaction. Treat the configured hooks as a protected change.
-	proposed := *entity
-	proposed.Webhooks = nil
-	return s.authorizeWebhookChange(r, &version, &proposed)
-}
 func actor(r *http.Request) string {
 	if id, ok := auth.FromContext(r.Context()); ok {
 		return id.Subject
@@ -492,6 +390,9 @@ func actor(r *http.Request) string {
 	return "anonymous"
 }
 func (s service) validate(w http.ResponseWriter, r *http.Request) error {
+	if err := s.authorizeGlobalAdmin(r, "Global admin role required to validate or publish definitions"); err != nil {
+		return err
+	}
 	var raw json.RawMessage
 	if err := httpx.Decode(r.Body, &raw); err != nil {
 		return err
@@ -523,25 +424,25 @@ func (s service) validate(w http.ResponseWriter, r *http.Request) error {
 	if len(failures) > 0 {
 		return &httpx.Failure{Code: 422, Message: "Rule tests failed", Details: map[string]any{"failures": failures}}
 	}
-	out, err := scan(r.Context(), s.c.Store, e, 0, nil)
+	tenant := adminTenant(r)
+	out, err := scan(r.Context(), s.c.Store, e, 0, tenant, nil)
 	if err == nil {
 		err = s.c.Store.WithTx(r.Context(), func(tx store.Tx) error {
-			active, activeErr := tx.GetEntity(r.Context(), e.Name)
+			_, activeErr := tx.GetEntity(r.Context(), e.Name)
 			if activeErr != nil && !errors.Is(activeErr, store.ErrNotFound) {
 				return activeErr
 			}
-			var activeVersion *store.EntityVersion
-			if activeErr == nil {
-				activeVersion = &active
-			}
-			if err := s.authorizeWebhookChange(r, activeVersion, e); err != nil {
-				return err
-			}
-			out.Duplicates, err = tx.FindUniqueDuplicates(r.Context(), s.c.Schema(e), 20)
+			out.Duplicates, err = tx.FindUniqueDuplicates(r.Context(), s.c.Schema(e), 20, tenant)
 			if err != nil {
 				return err
 			}
-			relations, err := scanRelations(r.Context(), tx, e, 0, false)
+			if tenant != nil {
+				out.HiddenDuplicates, err = tx.HasUniqueDuplicatesOutsideTenant(r.Context(), s.c.Schema(e), *tenant)
+				if err != nil {
+					return err
+				}
+			}
+			relations, err := scanRelations(r.Context(), tx, e, 0, false, tenant)
 			if err != nil {
 				return err
 			}
@@ -580,7 +481,7 @@ func (s service) invalid(w http.ResponseWriter, r *http.Request) error {
 		limit = n
 	}
 	cursor := r.URL.Query().Get("cursor")
-	page, err := s.c.Store.FindInvalid(r.Context(), e.Version.Name, limit, cursor)
+	page, err := s.c.Store.FindInvalid(r.Context(), e.Version.Name, limit, cursor, adminTenant(r))
 	release()
 	release = nil
 	if err != nil {

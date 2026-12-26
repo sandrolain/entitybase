@@ -70,4 +70,4 @@ Admins can inspect and retry deliveries:
 - `GET /_admin/v1/deliveries?status=failed&limit=100` lists failed deliveries. `status` is `failed` (default) or `pending`; `limit` defaults to 100 and is capped at 200. Each item includes `id`, `entity`, `webhook`, `event`, `record_id`, `revision`, `occurred_at`, `attempts`, `next_attempt`, `status`, and `last_error`.
 - `POST /_admin/v1/deliveries/{id}/retry` requeues a failed delivery and returns `204`; unknown IDs return `404`.
 
-Both routes require the admin role. When tenant claims are configured, an admin sees and can retry deliveries only for their own tenant. Changing webhook definitions while tenant claims are configured requires the configured global admin role; without tenant claims, the normal admin role applies.
+Both routes require the admin role. When tenant claims are configured, an admin sees and can retry deliveries only for their own tenant. Publishing definitions, including their webhooks, while tenant claims are configured requires the configured global admin role; without tenant claims, the normal admin role applies.

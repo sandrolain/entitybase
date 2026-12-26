@@ -93,7 +93,7 @@ These are the program defaults, before values from a YAML file or environment ov
 | `ENTITYBASE_AUTH_CLAIMS_ROLES` | `roles` | Dot-separated JWT claim path for roles. |
 | `ENTITYBASE_AUTH_CLAIMS_TENANT` | empty | Dot-separated tenant claim path; empty disables tenant scoping. |
 | `ENTITYBASE_AUTH_ADMIN_ROLE` | empty | Required admin role when authentication is enabled. |
-| `ENTITYBASE_AUTH_GLOBAL_ADMIN_ROLE` | empty | Additional role for global webhook changes when tenant scoping is enabled. |
+| `ENTITYBASE_AUTH_GLOBAL_ADMIN_ROLE` | empty | Additional role required to validate and publish definitions, and to enable or disable entities, when tenant scoping is enabled. |
 | `ENTITYBASE_CORS_ALLOWED_ORIGINS` | empty | Comma-separated allowed browser origins. |
 | `ENTITYBASE_RATE_LIMIT_DISABLED` | `false` | Disable request rate limiting. |
 | `ENTITYBASE_RATE_LIMIT_REQUESTS_PER_SECOND` | `20` | Average requests per second per authenticated subject. |
@@ -117,7 +117,9 @@ When `auth.claims.tenant` is set, its claim value scopes tenant-owned records an
 
 ## Admin roles
 
-`auth.admin_role` is required while authentication is enabled. It grants access to the admin API, including publishing entity definitions. `auth.global_admin_role` is optional. When tenant scoping is active, changing webhook definitions or enabling/disabling an entity that configures webhooks requires both the ordinary admin role and the global admin role. Other admin actions remain tenant-scoped. Without tenant scoping, the global role does not change the behavior.
+`auth.admin_role` is required while authentication is enabled. It grants access to the admin API and, without tenant scoping, includes publishing entity definitions.
+
+Definitions are shared by all tenants. When tenant scoping is active, validating and publishing them (including `entitybase apply`), and enabling or disabling any entity, require both the ordinary admin role and `auth.global_admin_role`. If the global role is not configured, nobody can perform these operations and the server logs a warning at startup. A global admin's token still needs a tenant claim, and record details stay limited to that tenant. Without tenant scoping, the global role does not change the behavior.
 
 ## CORS and rate limits
 

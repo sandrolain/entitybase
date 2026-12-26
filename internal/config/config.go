@@ -272,7 +272,7 @@ type AuthConfig struct {
 	MaxStale        time.Duration `yaml:"max_stale"`
 	Claims          ClaimsConfig  `yaml:"claims"`
 	AdminRole       string        `yaml:"admin_role"`
-	// GlobalAdminRole is required, with a tenant, to change webhooks.
+	// GlobalAdminRole is required, with a tenant, to validate or publish definitions and to change entity status.
 	GlobalAdminRole string `yaml:"global_admin_role"`
 }
 

@@ -79,7 +79,7 @@ task compose:down
 
 ## Use your own identity provider
 
-Configure Entitybase with your provider's issuer, audience, and JWKS endpoint, and map the provider's role claim if needed. Configure an admin role for definition publishing. See [configuration.md](configuration.md) for the supported settings and [rules.md](rules.md) for using subjects, roles, and tenant claims in access rules.
+Configure Entitybase with your provider's issuer, audience, and JWKS endpoint, and map the provider's role claim if needed. Configure an admin role for definition publishing and, if you use tenant claims, a global admin role as well. See [configuration.md](configuration.md) for the supported settings and [rules.md](rules.md) for using subjects, roles, and tenant claims in access rules.
 
 ## Run a local trial without authentication
 

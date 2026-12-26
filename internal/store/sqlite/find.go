@@ -127,8 +127,12 @@ func findIn(ctx context.Context, tx querier, q store.FindQuery) (page store.Page
 }
 
 // FindInvalid reads a bounded page in ID order using the read pool.
-func (d *DB) FindInvalid(ctx context.Context, name string, limit int, cursor string) (store.Page, error) {
-	return d.Find(ctx, store.FindQuery{Schema: store.EntitySchema{Name: name}, Filter: &query.Filter{Field: "invalid_since", Op: "gt", Value: 0}, Sort: []query.SortKey{{Field: "id"}}, Limit: limit, Cursor: cursor})
+func (d *DB) FindInvalid(ctx context.Context, name string, limit int, cursor string, tenant *string) (store.Page, error) {
+	var access *store.Access
+	if tenant != nil {
+		access = &store.Access{Tenant: *tenant, Deny: *tenant == ""}
+	}
+	return d.Find(ctx, store.FindQuery{Schema: store.EntitySchema{Name: name, TenantScoped: true}, Filter: &query.Filter{Field: "invalid_since", Op: "gt", Value: 0}, Access: access, Sort: []query.SortKey{{Field: "id"}}, Limit: limit, Cursor: cursor})
 }
 
 func pageSQL(tbl, where string, keys []orderKey) string {

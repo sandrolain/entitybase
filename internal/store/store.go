@@ -195,7 +195,8 @@ type Store interface {
 	Explain(context.Context, FindQuery) ([]string, error)
 	ListChanges(context.Context, ChangesQuery) (ChangesPage, error)
 	GetSyncState(context.Context) (SyncState, error)
-	FindInvalid(context.Context, string, int, string) (Page, error)
+	// FindInvalid returns invalid records, optionally restricted to the given tenant. A nil tenant includes all tenants; a non-nil tenant includes only that tenant.
+	FindInvalid(context.Context, string, int, string, *string) (Page, error)
 	// ScanRecords visits a consistent read-only snapshot.
 	ScanRecords(context.Context, string, func(Record) error) error
 	Ping(context.Context) error
@@ -226,7 +227,11 @@ type Tx interface {
 	ListEntities(context.Context) ([]EntityVersion, error)
 	SyncIndexes(context.Context, EntitySchema) error
 	ValidateEntityChanges(context.Context, []EntitySchema) error
-	FindUniqueDuplicates(context.Context, EntitySchema, int) ([]DuplicateGroup, error)
+	// FindUniqueDuplicates returns duplicate groups up to limit. A nil tenant includes all tenants;
+	// a non-nil tenant filters groups to that tenant before applying the limit. An empty tenant returns no groups.
+	FindUniqueDuplicates(context.Context, EntitySchema, int, *string) ([]DuplicateGroup, error)
+	// HasUniqueDuplicatesOutsideTenant reports whether duplicates exist outside tenant.
+	HasUniqueDuplicatesOutsideTenant(context.Context, EntitySchema, string) (bool, error)
 	PublishEntity(context.Context, EntitySchema, []byte, string, string) (int, error)
 	SetEntityStatus(context.Context, string, string) error
 	GetEntity(context.Context, string) (EntityVersion, error)

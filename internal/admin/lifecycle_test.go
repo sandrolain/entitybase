@@ -127,51 +127,59 @@ func TestTenantWebhookAdminBoundary(t *testing.T) {
 		return w
 	}
 	webhook := `"webhooks":[{"name":"push","events":["create","update"],"url":"https://example.test/one","secretEnv":"` + secretName + `"}]`
-	definition := func(hooks string) string {
-		return `{"name":"secured_hooks","schema":{"type":"object","properties":{}}` + hooks + `}`
+	definition := func(name, hooks string) string {
+		return `{"name":"` + name + `","schema":{"type":"object","properties":{}}` + hooks + `}`
 	}
-	if w := withAuth(tenantAdmin, "POST", base, definition(","+webhook)); w.Code != 403 {
-		t.Fatalf("tenant create with webhook: %d %s", w.Code, w.Body)
+	plain := definition("plain_entity", "")
+	hooked := definition("secured_hooks", ","+webhook)
+	denials := []struct{ method, path, body string }{
+		{"POST", base, plain},
+		{"POST", base, hooked},
+		{"POST", base, `{"bad":`},
+		{"PUT", base + "/plain_entity", plain},
+		{"PUT", base + "/secured_hooks", hooked},
+		{"PUT", base + "/missing?force=true", `{"bad":`},
+		{"POST", base + "/plain_entity/validate", plain},
+		{"POST", base + "/secured_hooks/validate", hooked},
+		{"POST", base + "/missing/validate", `{"bad":`},
+		{"POST", "/_admin/v1/apply", "[" + plain + "]"},
+		{"POST", "/_admin/v1/apply", `not json`},
+		{"DELETE", base + "/missing", ""},
+		{"POST", base + "/missing/enable", ""},
 	}
-	if len(spy.entries) != 1 || spy.entries[0].Action != "access_denied" || !strings.Contains(spy.entries[0].Details, "403") {
-		t.Fatalf("webhook denial audit missing: %#v", spy.entries)
+	for _, tc := range denials {
+		if w := withAuth(tenantAdmin, tc.method, tc.path, tc.body); w.Code != 403 {
+			t.Fatalf("tenant admin %s %s: %d %s", tc.method, tc.path, w.Code, w.Body)
+		}
 	}
-	if w := withAuth(globalAdmin, "POST", base, definition(","+webhook)); w.Code != 201 {
-		t.Fatalf("global create: %d %s", w.Code, w.Body)
+	if len(spy.entries) != len(denials) {
+		t.Fatalf("expected one denial audit per request: %#v", spy.entries)
 	}
-	unchanged := strings.Replace(definition(","+webhook), `"properties":{}`, `"properties":{"added":{"type":"string"}}`, 1)
-	unchanged = strings.Replace(unchanged, `"create","update"`, `"update","create"`, 1)
-	if w := withAuth(tenantAdmin, "PUT", base+"/secured_hooks", unchanged); w.Code != 200 {
-		t.Fatalf("tenant unchanged publish: %d %s", w.Code, w.Body)
+	for _, entry := range spy.entries {
+		if entry.Action != "access_denied" || !strings.Contains(entry.Details, "403") {
+			t.Fatalf("unexpected denial audit: %#v", entry)
+		}
 	}
-	changed := strings.Replace(unchanged, "https://example.test/one", "https://example.test/two", 1)
-	if w := withAuth(tenantAdmin, "PUT", base+"/secured_hooks?force=true", changed); w.Code != 403 {
-		t.Fatalf("tenant URL change: %d %s", w.Code, w.Body)
+	if w := withAuth(globalAdmin, "POST", base, plain); w.Code != 201 {
+		t.Fatalf("global create without webhook: %d %s", w.Code, w.Body)
 	}
-	if w := withAuth(tenantAdmin, "POST", base+"/secured_hooks/validate", changed); w.Code != 403 {
-		t.Fatalf("tenant validate webhook change: %d %s", w.Code, w.Body)
+	if w := withAuth(globalAdmin, "POST", base, hooked); w.Code != 201 {
+		t.Fatalf("global create with webhook: %d %s", w.Code, w.Body)
 	}
-	if w := withAuth(globalAdmin, "PUT", base+"/secured_hooks", changed); w.Code != 200 {
-		t.Fatalf("global URL change: %d %s", w.Code, w.Body)
+	for _, name := range []string{"plain_entity", "secured_hooks"} {
+		for _, tc := range []struct {
+			role, token string
+			wantStatus  int
+		}{{"tenant", tenantAdmin, 403}, {"global", globalAdmin, 204}} {
+			if w := withAuth(tc.token, "DELETE", base+"/"+name, ""); w.Code != tc.wantStatus {
+				t.Fatalf("%s disable %s: %d %s", tc.role, name, w.Code, w.Body)
+			}
+			if w := withAuth(tc.token, "POST", base+"/"+name+"/enable", ""); w.Code != tc.wantStatus {
+				t.Fatalf("%s enable %s: %d %s", tc.role, name, w.Code, w.Body)
+			}
+		}
 	}
-	scheduled := `{"name":"filtered_hooks","schema":{"type":"object","properties":{"when":{"type":"string","format":"date-time"},"owner":{"type":"string"}}},"indexes":["when"],"webhooks":[{"name":"remind","schedule":{"field":"when","filter":"owner = \"alice\""},"url":"https://example.test/one","secretEnv":"` + secretName + `"}]}`
-	if w := withAuth(globalAdmin, "POST", base, scheduled); w.Code != 201 {
-		t.Fatalf("global scheduled create: %d %s", w.Code, w.Body)
-	}
-	changedFilterSchema := strings.Replace(scheduled, `"owner":{"type":"string"}`, `"owner":{"type":"number"}`, 1)
-	if w := withAuth(tenantAdmin, "PUT", base+"/filtered_hooks", changedFilterSchema); w.Code != 403 {
-		t.Fatalf("tenant schema change affecting scheduled filter: %d %s", w.Code, w.Body)
-	}
-	without := definition("")
-	if w := withAuth(tenantAdmin, "PUT", base+"/secured_hooks", without); w.Code != 403 {
-		t.Fatalf("tenant remove: %d %s", w.Code, w.Body)
-	}
-	if w := withAuth(tenantAdmin, "POST", "/_admin/v1/apply", "["+without+`,{"name":"other_entity","schema":{"type":"object","properties":{}}}]`); w.Code != 403 {
-		t.Fatalf("apply protected change: %d %s", w.Code, w.Body)
-	}
-	if _, err := db.GetEntity(context.Background(), "other_entity"); err == nil {
-		t.Fatal("apply partially committed after webhook denial")
-	}
+	without := definition("secured_hooks", "")
 	noGlobalHandler, noGlobalTenant, _ := makeHandler("", true)
 	r := httptest.NewRequest("PUT", base+"/secured_hooks", strings.NewReader(without))
 	r.Header.Set("Content-Type", js)
@@ -189,6 +197,15 @@ func TestTenantWebhookAdminBoundary(t *testing.T) {
 	noTenantHandler.ServeHTTP(w, r)
 	if w.Code != 200 {
 		t.Fatalf("without tenant: %d %s", w.Code, w.Body)
+	}
+	for _, tc := range []struct{ method, path string }{{"DELETE", base + "/secured_hooks"}, {"POST", base + "/secured_hooks/enable"}} {
+		r = httptest.NewRequest(tc.method, tc.path, nil)
+		r.Header.Set("Authorization", "Bearer "+noTenantAdmin)
+		w = httptest.NewRecorder()
+		noTenantHandler.ServeHTTP(w, r)
+		if w.Code != 204 {
+			t.Fatalf("without tenant %s %s: %d %s", tc.method, tc.path, w.Code, w.Body)
+		}
 	}
 	if w := withAuth(globalAdmin, "PUT", base+"/secured_hooks", without); w.Code != 200 {
 		t.Fatalf("global remove: %d %s", w.Code, w.Body)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -223,6 +224,43 @@ func uniqueIndexTests(t *testing.T, f Factory) {
 			t.Error(err)
 		}
 	})
+	probeTests := []struct {
+		name   string
+		unique [][]string
+		rows   []struct{ id, tenant, data string }
+		want   bool
+	}{
+		{"other tenant duplicates", [][]string{{"first"}}, []struct{ id, tenant, data string }{{"a", "other", `{"first":"x"}`}, {"b", "other", `{"first":"x"}`}}, true},
+		{"own duplicates only", [][]string{{"first"}}, []struct{ id, tenant, data string }{{"a", "current", `{"first":"x"}`}, {"b", "current", `{"first":"x"}`}}, false},
+		{"no duplicates", [][]string{{"first"}}, []struct{ id, tenant, data string }{{"a", "other", `{"first":"x"}`}, {"b", "other", `{"first":"y"}`}}, false},
+		{"same value in different tenants", [][]string{{"first"}}, []struct{ id, tenant, data string }{{"a", "current", `{"first":"x"}`}, {"b", "other", `{"first":"x"}`}}, false},
+		{"empty and null tenant duplicates", [][]string{{"first"}}, []struct{ id, tenant, data string }{{"a", "", `{"first":"x"}`}, {"b", "", `{"first":"x"}`}}, true},
+		{"second unique constraint only", [][]string{{"first"}, {"second"}}, []struct{ id, tenant, data string }{{"a", "other", `{"first":"a","second":"x"}`}, {"b", "other", `{"first":"b","second":"x"}`}}, true},
+	}
+	for i, tc := range probeTests {
+		name := fmt.Sprintf("unique_probe_%d", i)
+		fields := []store.Field{{Name: "first", Kind: "string"}, {Name: "second", Kind: "string"}}
+		legacyProbe := store.EntitySchema{Name: name, TenantScoped: true, Fields: fields}
+		candidateProbe := legacyProbe
+		candidateProbe.Unique = tc.unique
+		if err := s.WithTx(ctx, func(tx store.Tx) error {
+			if _, err := tx.PublishEntity(ctx, legacyProbe, []byte(`{}`), "probe", ""); err != nil {
+				return err
+			}
+			for _, row := range tc.rows {
+				if err := tx.InsertRecord(ctx, name, store.Record{ID: row.id, TenantID: row.tenant, Data: []byte(row.data), SchemaVersion: 1}); err != nil {
+					return err
+				}
+			}
+			got, err := tx.HasUniqueDuplicatesOutsideTenant(ctx, candidateProbe, "current")
+			if err == nil && got != tc.want {
+				t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	schema := store.EntitySchema{Name: "unique_items", TenantScoped: true, Fields: []store.Field{{Name: "group", Kind: "string"}, {Name: "code", Kind: "integer"}, {Name: "optional", Kind: "string"}}, Indexes: [][]string{{"group", "code"}}, Unique: [][]string{{"group", "code"}, {"optional"}}}
 	// Legacy data can contain duplicates before a unique constraint is published.
 	legacy := store.EntitySchema{Name: "legacy_unique", TenantScoped: true, Fields: []store.Field{{Name: "group", Kind: "string"}, {Name: "code", Kind: "integer"}}}
@@ -242,12 +280,30 @@ func uniqueIndexTests(t *testing.T, f Factory) {
 	candidate := legacy
 	candidate.Unique = [][]string{{"group", "code"}}
 	if err := s.WithTx(ctx, func(tx store.Tx) error {
-		groups, err := tx.FindUniqueDuplicates(ctx, candidate, 20)
+		groups, err := tx.FindUniqueDuplicates(ctx, candidate, 20, nil)
 		if err != nil {
 			return err
 		}
 		if len(groups) != 1 || !reflect.DeepEqual(groups[0].IDs, []string{"x", "y"}) {
 			t.Fatalf("duplicate scan: %#v", groups)
+		}
+		tenant := "tenant"
+		groups, err = tx.FindUniqueDuplicates(ctx, candidate, 20, &tenant)
+		if err == nil && len(groups) == 1 {
+			sort.Strings(groups[0].IDs)
+		}
+		if err != nil || len(groups) != 1 || !reflect.DeepEqual(groups[0].IDs, []string{"x", "y"}) {
+			t.Fatalf("tenant duplicate scan: %#v %v", groups, err)
+		}
+		other := "other"
+		groups, err = tx.FindUniqueDuplicates(ctx, candidate, 20, &other)
+		if err != nil || len(groups) != 0 {
+			t.Fatalf("other tenant duplicate scan: %#v %v", groups, err)
+		}
+		empty := ""
+		groups, err = tx.FindUniqueDuplicates(ctx, candidate, 20, &empty)
+		if err != nil || len(groups) != 0 {
+			t.Fatalf("empty tenant duplicate scan: %#v %v", groups, err)
 		}
 		return nil
 	}); err != nil {
@@ -257,7 +313,7 @@ func uniqueIndexTests(t *testing.T, f Factory) {
 		if _, err := tx.PublishEntity(ctx, schema, []byte(`{"name":"unique_items","schema":{"type":"object","properties":{"group":{"type":"string"},"code":{"type":"integer"},"optional":{"type":"string"}}},"unique":[["group","code"],["optional"]]}`), "h", ""); err != nil {
 			return err
 		}
-		dup, err := tx.FindUniqueDuplicates(ctx, schema, 20)
+		dup, err := tx.FindUniqueDuplicates(ctx, schema, 20, nil)
 		if err != nil || len(dup) != 0 {
 			t.Fatalf("fresh duplicates: %#v %v", dup, err)
 		}
@@ -370,7 +426,7 @@ func paginationRegressions(t *testing.T, f Factory) {
 	}
 	cursor := ""
 	for _, i := range []int{0, 2} {
-		p, err := s.FindInvalid(ctx, schema.Name, 1, cursor)
+		p, err := s.FindInvalid(ctx, schema.Name, 1, cursor, nil)
 		if err != nil || len(p.Records) != 1 || p.Records[0].ID != fmt.Sprint(i) {
 			t.Fatalf("invalid page %d: %v", i, err)
 		}
@@ -378,5 +434,46 @@ func paginationRegressions(t *testing.T, f Factory) {
 	}
 	if cursor != "" {
 		t.Fatal("unexpected invalid cursor")
+	}
+	tenantSchema := store.EntitySchema{Name: "invalid_tenants", TenantScoped: true}
+	if err := s.WithTx(ctx, func(tx store.Tx) error {
+		if _, err := tx.PublishEntity(ctx, tenantSchema, []byte("{}"), "tenant-hash", ""); err != nil {
+			return err
+		}
+		for _, record := range []store.Record{
+			{ID: "a1", TenantID: "a", Data: []byte(`{"secret":"a1"}`), SchemaVersion: 1, InvalidSince: 1},
+			{ID: "b1", TenantID: "b", Data: []byte(`{"secret":"b1"}`), SchemaVersion: 1, InvalidSince: 1},
+			{ID: "a2", TenantID: "a", Data: []byte(`{"secret":"a2"}`), SchemaVersion: 1, InvalidSince: 1},
+			{ID: "b2", TenantID: "b", Data: []byte(`{"secret":"b2"}`), SchemaVersion: 1, InvalidSince: 1},
+		} {
+			if err := tx.InsertRecord(ctx, tenantSchema.Name, record); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for tenant, ids := range map[string][]string{"a": {"a1", "a2"}, "b": {"b1", "b2"}} {
+		cursor = ""
+		for _, id := range ids {
+			p, err := s.FindInvalid(ctx, tenantSchema.Name, 1, cursor, &tenant)
+			if err != nil || len(p.Records) != 1 || p.Records[0].ID != id {
+				t.Fatalf("tenant %s invalid page %s: %v", tenant, id, err)
+			}
+			cursor = p.NextCursor
+		}
+		if cursor != "" {
+			t.Fatalf("unexpected tenant %s invalid cursor", tenant)
+		}
+	}
+	p, err = s.FindInvalid(ctx, tenantSchema.Name, 10, "", nil)
+	if err != nil || len(p.Records) != 4 {
+		t.Fatalf("unscoped invalid records: count=%d err=%v", len(p.Records), err)
+	}
+	emptyTenant := ""
+	p, err = s.FindInvalid(ctx, tenantSchema.Name, 10, "", &emptyTenant)
+	if err != nil || len(p.Records) != 0 || p.NextCursor != "" {
+		t.Fatalf("empty tenant invalid records: count=%d err=%v", len(p.Records), err)
 	}
 }

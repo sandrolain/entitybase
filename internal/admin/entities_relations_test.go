@@ -54,7 +54,7 @@ func TestRelationScanRejectsMissingReferencesAndForceMarksRecords(t *testing.T) 
 		t.Fatal(err)
 	}
 	err = db.WithTx(ctx, func(tx store.Tx) error {
-		out, err := scanRelations(ctx, tx, e, 2, false)
+		out, err := scanRelations(ctx, tx, e, 2, false, nil)
 		if err != nil {
 			return err
 		}
@@ -66,7 +66,7 @@ func TestRelationScanRejectsMissingReferencesAndForceMarksRecords(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.WithTx(ctx, func(tx store.Tx) error { _, err := scanRelations(ctx, tx, e, 2, true); return err }); err != nil {
+	if err := db.WithTx(ctx, func(tx store.Tx) error { _, err := scanRelations(ctx, tx, e, 2, true, nil); return err }); err != nil {
 		t.Fatal(err)
 	}
 	for id, want := range map[string]int{"order-1": 2, "order-2": 2, "order-3": 0} {

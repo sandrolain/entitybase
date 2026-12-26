@@ -409,35 +409,58 @@ func compoundIndexName(entity string, fields []string) string {
 	}
 	return fmt.Sprintf("idx_compound_%d_%s%s", len(entity), entity, key.String())
 }
-func (t *transaction) FindUniqueDuplicates(ctx context.Context, s store.EntitySchema, limit int) ([]store.DuplicateGroup, error) {
+
+func uniqueExpressions(s store.EntitySchema, fields []string) ([]string, error) {
+	exprs := []string{}
+	if s.TenantScoped {
+		exprs = append(exprs, "ifnull(tenant_id,'')")
+	}
+	for _, name := range fields {
+		f, err := resolve(s, name)
+		if err != nil {
+			return nil, err
+		}
+		// Publication checks must include legacy values that do not match the
+		// newly declared scalar type. The write index still guards valid writes.
+		exprs = append(exprs, f.value)
+	}
+	return exprs, nil
+}
+
+func uniqueNonNullConditions(exprs []string) []string {
+	where := make([]string, len(exprs))
+	for i, expr := range exprs {
+		where[i] = expr + " IS NOT NULL"
+	}
+	return where
+}
+
+func (t *transaction) FindUniqueDuplicates(ctx context.Context, s store.EntitySchema, limit int, tenant *string) ([]store.DuplicateGroup, error) {
 	if err := validateSchema(s); err != nil {
 		return nil, err
 	}
 	if limit < 1 {
 		return []store.DuplicateGroup{}, nil
 	}
+	if tenant != nil && *tenant == "" {
+		return []store.DuplicateGroup{}, nil
+	}
 	tbl, _ := table(s.Name)
 	out := []store.DuplicateGroup{}
 	for _, fields := range s.Unique {
-		exprs := []string{}
-		if s.TenantScoped {
-			exprs = append(exprs, "ifnull(tenant_id,'')")
+		exprs, err := uniqueExpressions(s, fields)
+		if err != nil {
+			return nil, err
 		}
-		for _, name := range fields {
-			f, err := resolve(s, name)
-			if err != nil {
-				return nil, err
-			}
-			// Publication checks must include legacy values that do not match the
-			// newly declared scalar type. The write index still guards valid writes.
-			exprs = append(exprs, f.value)
-		}
-		where := make([]string, len(exprs))
-		for i, e := range exprs {
-			where[i] = e + " IS NOT NULL"
+		where := uniqueNonNullConditions(exprs)
+		args := []any{}
+		if tenant != nil {
+			where = append(where, "tenant_id=?")
+			args = append(args, *tenant)
 		}
 		q := "SELECT group_concat(id, char(31)) FROM " + tbl + " WHERE " + strings.Join(where, " AND ") + " GROUP BY " + strings.Join(exprs, ",") + " HAVING count(*)>1 LIMIT ?"
-		rows, err := t.conn.QueryContext(ctx, q, limit-len(out))
+		args = append(args, limit-len(out))
+		rows, err := t.conn.QueryContext(ctx, q, args...)
 		if err != nil {
 			return nil, mapError(err)
 		}
@@ -460,6 +483,34 @@ func (t *transaction) FindUniqueDuplicates(ctx context.Context, s store.EntitySc
 		}
 	}
 	return out, nil
+}
+
+func (t *transaction) HasUniqueDuplicatesOutsideTenant(ctx context.Context, s store.EntitySchema, tenant string) (bool, error) {
+	if err := validateSchema(s); err != nil {
+		return false, err
+	}
+	if !s.TenantScoped {
+		return false, nil
+	}
+	tbl, _ := table(s.Name)
+	for _, fields := range s.Unique {
+		exprs, err := uniqueExpressions(s, fields)
+		if err != nil {
+			return false, err
+		}
+		where := uniqueNonNullConditions(exprs)
+		where = append(where, "tenant_id IS NOT ?")
+		q := "SELECT 1 FROM " + tbl + " WHERE " + strings.Join(where, " AND ") + " GROUP BY " + strings.Join(exprs, ",") + " HAVING count(*)>1 LIMIT 1"
+		var found int
+		err = t.conn.QueryRowContext(ctx, q, tenant).Scan(&found)
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return false, mapError(err)
+		}
+	}
+	return false, nil
 }
 func (t *transaction) SetEntityStatus(ctx context.Context, name, status string) error {
 	if status != "active" && status != "disabled" {

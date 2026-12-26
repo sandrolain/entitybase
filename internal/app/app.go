@@ -60,6 +60,9 @@ func run(ctx context.Context, c config.Config, version string, ready func(data, 
 	if c.Auth.Disabled {
 		slog.Warn("authentication disabled; listeners restricted to loopback")
 	}
+	if !c.Auth.Disabled && c.Auth.Claims.Tenant != "" && c.Auth.GlobalAdminRole == "" {
+		slog.Warn("tenant authentication is enabled without a global admin role; no one can validate or publish definitions or change entity status")
+	}
 	defer func() {
 		stop, cancel := context.WithTimeout(context.Background(), c.ShutdownTimeout)
 		defer cancel()

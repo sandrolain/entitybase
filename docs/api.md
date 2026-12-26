@@ -103,17 +103,26 @@ Admin requests use the same bearer header and require the configured admin role.
 |---|---|
 | `GET /healthz`, `GET /readyz` | Listener liveness and datastore readiness (`204` or `503`). |
 | `GET /_admin/v1/entities` | List entities. |
-| `POST /_admin/v1/entities` | Publish an entity (`201`). |
+| `POST /_admin/v1/entities` | Publish an entity (`201`). Global admin role with tenants. |
 | `GET /_admin/v1/entities/{name}` | Read definition and state. |
-| `PUT /_admin/v1/entities/{name}` | Publish or update definition; optional `force` query parameter. |
-| `DELETE /_admin/v1/entities/{name}` | Disable an entity (`204`). |
-| `POST /_admin/v1/entities/{name}/enable` | Enable an entity. |
-| `POST /_admin/v1/entities/{name}/validate` | Validate a definition without publishing. |
-| `GET /_admin/v1/entities/{name}/invalid` | List invalid records; supports `limit` and `cursor`. |
+| `PUT /_admin/v1/entities/{name}` | Publish or update definition; optional `force` query parameter. Global admin role with tenants. |
+| `DELETE /_admin/v1/entities/{name}` | Disable an entity (`204`). Global admin role with tenants. |
+| `POST /_admin/v1/entities/{name}/enable` | Enable an entity. Global admin role with tenants. |
+| `POST /_admin/v1/entities/{name}/validate` | Validate a definition without publishing. Global admin role with tenants. |
+| `GET /_admin/v1/entities/{name}/invalid` | List invalid records of the caller's tenant, or all of them without tenant scoping; supports `limit` and `cursor`. |
 | `GET /_admin/v1/entities/{name}/explain` | Explain a query; supports `filter` and `sort`. |
 | `PATCH /_admin/v1/entities/{name}/records/{id}` | Correct a record administratively. |
-| `POST /_admin/v1/apply` | Publish an array of definitions; optional `force`. |
+| `POST /_admin/v1/apply` | Publish an array of definitions; optional `force`. Global admin role with tenants. |
 | `POST /_admin/v1/jwks/reload` | Reload authentication keys. |
 | `GET /_admin/v1/deliveries` | List webhook deliveries (`status=failed` or `pending`, default `failed`; `limit` default 100, maximum 200). |
 | `POST /_admin/v1/deliveries/{id}/retry` | Retry a failed webhook delivery. |
 | `GET /openapi.json` | OpenAPI document for admin routes and active data entities. |
+
+### Compatibility checks and tenants
+
+Definitions are shared by all tenants, so `validate` and publishing check the records of every tenant. When tenant scoping is active, the response describes only the caller's tenant:
+
+- `count` covers every tenant, while `examples` lists only the caller's records. A positive `count` with empty `examples` means that the problems found belong to other tenants. In `validate`, a record that fails both the schema and a relation check counts twice; a rejected publication reports only the first check that failed.
+- `duplicates` lists only the caller's groups. `hidden_duplicates: true` reports that other tenants also have records violating a unique constraint; publication is rejected in that case too.
+
+These totals describe data of other tenants without showing it, and the caller chooses the definition to check: by trying different schemas, a caller could infer values stored by other tenants. For this reason, validating and publishing require the global admin role when tenant scoping is active; see [configuration.md](configuration.md#admin-roles).

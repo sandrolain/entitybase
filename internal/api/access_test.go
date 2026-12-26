@@ -65,6 +65,7 @@ func setup(t *testing.T, tenant bool, sinks ...audit.Sink) fixture {
 	}
 	cfg := config.DefaultAuthConfig()
 	cfg.Issuer, cfg.Audience, cfg.AdminRole = "https://issuer.example", "entitybase", "admin"
+	cfg.GlobalAdminRole = "global-admin"
 	if tenant {
 		cfg.Claims.Tenant = "tenant"
 	}
@@ -87,7 +88,7 @@ func setup(t *testing.T, tenant bool, sinks ...audit.Sink) fixture {
 		{"twoRoles", "alice", "a", []string{"writer", "reader"}},
 		{"reorderedRoles", "alice", "a", []string{"reader", "writer"}},
 		{"otherTenant", "alice", "b", []string{"writer"}},
-		{"admin", "administrator", "a", []string{"admin"}},
+		{"admin", "administrator", "a", []string{"admin", "global-admin"}},
 	} {
 		claims, err := json.Marshal(map[string]any{"iss": cfg.Issuer, "aud": cfg.Audience, "exp": time.Now().Add(time.Hour).Unix(), "sub": user.sub, "tenant": user.tenant, "org": user.tenant, "roles": user.roles})
 		if err != nil {
