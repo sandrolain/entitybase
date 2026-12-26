@@ -1,13 +1,45 @@
 version: '3'
 
 tasks:
+  ui:install:
+    dir: ui
+    run: once
+    sources:
+      - package.json
+      - bun.lock
+    generates:
+      - node_modules
+    cmds:
+      - bun install --frozen-lockfile --ignore-scripts
+  ui:build:
+    dir: ui
+    deps: [ui:install]
+    cmds:
+      - bun run build
+  ui:dev:
+    dir: ui
+    deps: [ui:install]
+    cmds:
+      - bun run dev
+  ui:check:
+    dir: ui
+    deps: [ui:install]
+    cmds:
+      - bun run check
+  ui:test:
+    dir: ui
+    deps: [ui:install]
+    cmds:
+      - bun run test
   build:
+    deps: [ui:build]
     cmds:
       - mkdir -p bin
       - |
         CGO_ENABLED=0 go build -trimpath -ldflags "-X main.version={{.VERSION | default "dev"}}" -o bin/entitybase ./cmd/entitybase
   build:all:
     desc: Compile for every supported platform
+    deps: [ui:build]
     cmds:
       - for: [linux/amd64, linux/arm64, darwin/amd64, darwin/arm64]
         cmd: |
@@ -70,4 +102,4 @@ tasks:
     cmds:
       - docker compose --env-file deploy/compose/.env -f deploy/compose/compose.yaml down
   check:
-    deps: [lint, test, vuln]
+    deps: [lint, test, vuln, ui:check, ui:test]

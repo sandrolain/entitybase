@@ -3,5 +3,9 @@ bin
 data
 tmp
 .codex-logs
+.task
 .env
 **/.env
+ui/node_modules
+internal/adminui/dist/*
+!internal/adminui/dist/.gitkeep

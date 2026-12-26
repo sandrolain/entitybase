@@ -2,6 +2,8 @@ module github.com/sandrolain/entitybase
 
 go 1.27.5
 
+ignore ./ui/node_modules
+
 require (
 	github.com/danielgtaylor/huma/v2 v2.41.0
 	github.com/goccy/go-yaml v1.19.2

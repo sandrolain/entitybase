@@ -1,8 +1,12 @@
 /tmp
 /bin/
 /data/
+/.task/
 .env
 deploy/compose/.secrets/
+/ui/node_modules/
+/internal/adminui/dist/*
+!/internal/adminui/dist/.gitkeep
 
 # OS
 .DS_Store
