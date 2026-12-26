@@ -39,6 +39,7 @@ func TestNewHandlerRequiresIndex(t *testing.T) {
 func uiFS() fstest.MapFS {
 	return fstest.MapFS{
 		"index.html":            &fstest.MapFile{Data: []byte("<html>ok</html>")},
+		"licenses.txt":          &fstest.MapFile{Data: []byte("react MIT")},
 		".gitkeep":              &fstest.MapFile{Data: []byte("hidden")},
 		"assets/app.js":         &fstest.MapFile{Data: []byte("const ok = true;")},
 		"assets/site.css":       &fstest.MapFile{Data: []byte("body {}")},
@@ -67,6 +68,7 @@ func TestNewHandlerRoutesHeadersAndCache(t *testing.T) {
 		{"/ui", http.MethodGet, http.StatusPermanentRedirect, "", ""},
 		{"/ui/", http.MethodGet, http.StatusOK, "text/html; charset=utf-8", "no-cache"},
 		{"/ui/config.json", http.MethodGet, http.StatusOK, "application/json", "no-store"},
+		{"/ui/licenses.txt", http.MethodGet, http.StatusOK, "text/plain; charset=utf-8", "no-cache"},
 		{"/ui/assets/app.js", http.MethodGet, http.StatusOK, "text/javascript; charset=utf-8", "public, max-age=31536000, immutable"},
 		{"/ui/assets/site.css", http.MethodGet, http.StatusOK, "text/css; charset=utf-8", "public, max-age=31536000, immutable"},
 		{"/ui/assets/icon.svg", http.MethodGet, http.StatusOK, "image/svg+xml", "public, max-age=31536000, immutable"},
@@ -132,6 +134,20 @@ func TestNewHandlerRoutesHeadersAndCache(t *testing.T) {
 	if w.Code != http.StatusOK || w.Body.Len() != 0 {
 		t.Fatalf("HEAD status=%d body=%q", w.Code, w.Body.String())
 	}
+	r = httptest.NewRequest(http.MethodGet, "/ui/licenses.txt", nil)
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	licenseETag := w.Header().Get("ETag")
+	if w.Body.String() != "react MIT" || licenseETag == "" {
+		t.Fatalf("licenses response body=%q ETag=%q", w.Body.String(), licenseETag)
+	}
+	r = httptest.NewRequest(http.MethodGet, "/ui/licenses.txt", nil)
+	r.Header.Set("If-None-Match", licenseETag)
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusNotModified {
+		t.Fatalf("conditional licenses status = %d", w.Code)
+	}
 	for _, condition := range []string{`W/` + etag, `"other", ` + etag, "*"} {
 		r = httptest.NewRequest(http.MethodGet, "/ui/", nil)
 		r.Header.Set("If-None-Match", condition)
@@ -139,6 +155,25 @@ func TestNewHandlerRoutesHeadersAndCache(t *testing.T) {
 		h.ServeHTTP(w, r)
 		if w.Code != http.StatusNotModified {
 			t.Errorf("If-None-Match %q status = %d, want 304", condition, w.Code)
+		}
+	}
+}
+
+func TestHandlerLicensesOptionalAndRootIsNotServed(t *testing.T) {
+	assets := fstest.MapFS{
+		"index.html":      &fstest.MapFile{Data: []byte("index")},
+		"secret.txt":      &fstest.MapFile{Data: []byte("secret")},
+		"assets/asset.js": &fstest.MapFile{Data: []byte("asset")},
+	}
+	h, err := NewHandler(assets, config.UIConfig{}, config.AuthConfig{Disabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, route := range []string{"/ui/licenses.txt", "/ui/secret.txt"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, route, nil))
+		if w.Code != http.StatusNotFound {
+			t.Errorf("GET %s status = %d, want 404", route, w.Code)
 		}
 	}
 }

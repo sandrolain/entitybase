@@ -1,16 +1,23 @@
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vitest/config";
+import { licensesPlugin } from "./licenses.ts";
 
 export default defineConfig(({ command }) => ({
   base: command === "build" ? "./" : "/ui/",
-  plugins: [react(), tailwindcss()],
+  plugins: [
+    react(),
+    tailwindcss(),
+    ...(command === "build" ? [licensesPlugin()] : []),
+  ],
   build: {
     outDir: "../internal/adminui/dist",
     emptyOutDir: true,
     sourcemap: false,
     modulePreload: { polyfill: false },
     assetsInlineLimit: 0,
+    // The page is served locally or on a private network, so one file is fine.
+    chunkSizeWarningLimit: 700,
   },
   test: {
     environment: "jsdom",

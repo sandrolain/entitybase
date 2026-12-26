@@ -1,4 +1,4 @@
-import { clearSession, getSession } from "./auth";
+import { clearSession, getSession, isSessionExpired } from "./auth";
 import { parseJson } from "./json";
 
 export interface EntityVersion {
@@ -112,6 +112,13 @@ export async function apiGet<T>(
   }
   const session = getSession();
   if (!session && !authDisabled) throw new Error("Authentication required");
+  if (session && !authDisabled && isSessionExpired(session)) {
+    if (getSession() === session) {
+      clearSession(session);
+      window.dispatchEvent(new Event("admin-session-expired"));
+    }
+    throw new Error("Authentication required");
+  }
   const headers: Record<string, string> = { Accept: "application/json" };
   if (session) headers.Authorization = `Bearer ${session.accessToken}`;
   const response = await fetcher(path, {
@@ -122,10 +129,16 @@ export async function apiGet<T>(
     cache: "no-store",
     signal,
   });
-  if (response.status === 401) {
+  if (response.status === 401 || response.status === 403) {
     if (session && getSession() === session) {
       clearSession(session);
-      window.dispatchEvent(new Event("admin-session-expired"));
+      window.dispatchEvent(
+        new Event(
+          response.status === 401
+            ? "admin-session-expired"
+            : "admin-access-denied",
+        ),
+      );
     }
   }
   if (!response.ok) {

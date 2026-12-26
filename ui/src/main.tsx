@@ -6,6 +6,7 @@ import {
   completeCallbackOnce,
   createUserManager,
   hasOidcCallback,
+  registerPageLifecycle,
   stripCallbackParameters,
 } from "./auth";
 import { loadConfig } from "./config";
@@ -46,6 +47,7 @@ async function start() {
       }
     }
     const queryClient = createQueryClient();
+    registerPageLifecycle(queryClient, config.auth_disabled);
     const router = createAppRouter({ config, manager, queryClient });
     root.render(
       <StrictMode>

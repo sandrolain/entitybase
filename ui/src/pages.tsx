@@ -11,6 +11,14 @@ export function HomePage({ authDisabled }: { authDisabled: boolean }) {
         Workspace summary
       </h2>
       <EntityCount authDisabled={authDisabled} />
+      <a
+        className="inline-block text-xs text-muted-foreground underline-offset-4 hover:underline"
+        href="./licenses.txt"
+        target="_blank"
+        rel="noreferrer"
+      >
+        Open-source licenses
+      </a>
     </section>
   );
 }

@@ -9,7 +9,11 @@ import {
 } from "@testing-library/react";
 import type { UserManager } from "oidc-client-ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { completeCallbackOnce, resetCallbackForTests } from "./auth";
+import {
+  completeCallbackOnce,
+  getSession,
+  resetCallbackForTests,
+} from "./auth";
 import { createAppRouter } from "./router";
 
 const fetcher = vi.fn();
@@ -472,7 +476,10 @@ async function seedSession() {
       signinCallback: vi.fn().mockResolvedValue({
         access_token: "admin-token",
         state: {},
-        profile: { name: "Admin User" },
+        profile: {
+          name: "Admin User",
+          exp: Math.floor(Date.now() / 1000) + 3600,
+        },
       }),
       removeUser: vi.fn().mockResolvedValue(undefined),
     } as never,
@@ -641,6 +648,9 @@ describe("application router", () => {
     expect(
       await screen.findByRole("heading", { name: "Access denied" }),
     ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(await screen.findByRole("button", { name: "Sign in" })).toBeTruthy();
+    expect(localStorage.getItem("entitybase-signed-out")).toMatch(/^\d+$/);
   });
 
   it("shows Session expired after a 401", async () => {
@@ -661,7 +671,10 @@ describe("application router", () => {
           access_token: "admin-token",
           expires_at: Math.floor(Date.now() / 1000) + 10,
           state: {},
-          profile: { name: "Admin User" },
+          profile: {
+            name: "Admin User",
+            exp: Math.floor(Date.now() / 1000) + 3600,
+          },
         }),
       } as never,
       "",
@@ -684,7 +697,10 @@ describe("application router", () => {
           access_token: "admin-token",
           expires_at: Math.floor(Date.now() / 1000) + 10,
           state: {},
-          profile: { name: "Admin User" },
+          profile: {
+            name: "Admin User",
+            exp: Math.floor(Date.now() / 1000) + 3600,
+          },
         }),
       } as never,
       "",
@@ -716,6 +732,25 @@ describe("application router", () => {
     fireEvent.click(screen.getByRole("button", { name: /Sign out/ }));
     expect(await screen.findByRole("button", { name: "Sign in" })).toBeTruthy();
     expect(screen.queryByText("1", { selector: "p" })).toBeNull();
+  });
+
+  it("signs out when another tab sets the signed out marker", async () => {
+    await seedSession();
+    fetcher.mockResolvedValue(new Response(JSON.stringify([entityV1])));
+    renderAt("/");
+    expect(await screen.findByText("1", { selector: "p" })).toBeTruthy();
+    fireEvent(
+      window,
+      new StorageEvent("storage", {
+        key: "entitybase-signed-out",
+        newValue: "123",
+      }),
+    );
+    expect(await screen.findByRole("button", { name: "Sign in" })).toBeTruthy();
+    expect(screen.queryByText("1", { selector: "p" })).toBeNull();
+    expect(screen.queryByText("Session expired")).toBeNull();
+    expect(getSession()).toBeNull();
+    expect(localStorage.getItem("entitybase-signed-out")).toBeNull();
   });
 
   it("does not render a protected route without a session", async () => {

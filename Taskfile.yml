@@ -26,6 +26,11 @@ tasks:
     deps: [ui:install]
     cmds:
       - bun run check
+  ui:vuln:
+    dir: ui
+    deps: [ui:install]
+    cmds:
+      - bun audit
   ui:test:
     dir: ui
     deps: [ui:install]
@@ -102,4 +107,4 @@ tasks:
     cmds:
       - docker compose --env-file deploy/compose/.env -f deploy/compose/compose.yaml down
   check:
-    deps: [lint, test, vuln, ui:check, ui:test]
+    deps: [lint, test, vuln, ui:check, ui:test, ui:vuln]

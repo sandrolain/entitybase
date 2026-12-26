@@ -15,9 +15,9 @@ Without `--config`, the built-in defaults apply. The process handles interrupt a
 Entitybase starts two HTTP listeners:
 
 - The **data listener** serves the REST API, file API, and optional MCP endpoint.
-- The **admin listener** serves the control API, including definition publishing and JWKS reload.
+- The **admin listener** serves the control API, including definition publishing and JWKS reload, and the optional [admin console](ui.md).
 
-Both default to loopback: data on `127.0.0.1:8080`, admin on `127.0.0.1:8081`. The admin listener has its own authentication and rate limiting, but should remain private. Expose only the data listener through a trusted reverse proxy or private network, and use TLS at the proxy. Do not expose the admin listener publicly. If authentication is disabled, both listener addresses must be loopback; the server also checks the actual bound addresses.
+Both default to loopback: data on `127.0.0.1:8080`, admin on `127.0.0.1:8081`. The admin listener has its own authentication and rate limiting, but should remain private. Expose only the data listener through a trusted reverse proxy or private network, and use TLS at the proxy. Do not expose the admin listener publicly, even to reach the admin console: use a tunnel or a private TLS proxy, as described in [ui.md](ui.md#open-it-from-another-computer). If authentication is disabled, both listener addresses must be loopback; the server also checks the actual bound addresses.
 
 The built-in `GET /healthz` probe is available on both listeners and returns `204` when the HTTP server is responding. `GET /readyz` is available on the admin listener; it returns `204` when SQLite responds to a ping, or `503` when it does not. Probe the admin listener from inside the host or container network, without publishing that listener externally.
 

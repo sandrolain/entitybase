@@ -9,6 +9,7 @@ A single-binary REST backend on SQLite for people who already have an Identity P
 - **REST API:** CRUD, filtering, sorting, cursor pagination, relations and expansion, substring and full-text search.
 - **Client support:** incremental sync, trash and restore, idempotent creation with client-chosen IDs.
 - **Attachments, webhooks and MCP:** files stored on disk, signed webhooks through an outbox, a Model Context Protocol server for agents.
+- **Admin console:** an optional read-only web page to inspect definitions, invalid records and webhook deliveries.
 - **Operations:** one static binary with no CGO, backup and restore, OpenTelemetry traces and metrics.
 
 entitybase does not manage users, passwords or logins: it verifies the tokens issued by your Identity Provider.
@@ -67,7 +68,9 @@ task check
 task test:integration
 ```
 
-`task check` runs lint, tests and the vulnerability scan; the integration tests need Docker.
+`task check` runs lint, tests and the vulnerability scans of the server and the admin console; the integration tests need Docker.
+
+`task build` compiles the admin console with [Bun](https://bun.com/) and includes it in `bin/entitybase`. `go build` and `go install` alone produce a server without the console. The tool versions are in [`.tool-versions`](.tool-versions).
 
 ## License
 

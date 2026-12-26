@@ -59,13 +59,21 @@ mcp:
   enabled: false
   audience: entitybase-mcp
   writes: false
+
+ui:
+  enabled: false
+  client_id: entitybase-admin-ui
+  authorization_url: https://identity.example.com/authorize
+  token_url: https://identity.example.com/oauth/token
+  scopes: [openid]
+  audience_parameter: audience
 ```
 
 Remove `telemetry.otlp_endpoint` or leave it empty to disable telemetry export. `auth.jwks_url` and `auth.jwks_file` are mutually exclusive. A JWKS URL must use HTTPS, except an HTTP URL on loopback. `auth.algorithms` accepts RS256/384/512, PS256/384/512, ES256/384/512, and EdDSA. Clock skew must be between zero and two minutes.
 
 ## Environment variables
 
-These are the program defaults, before values from a YAML file or environment overrides. “Empty” means an empty string or unset. Variables with an empty default may be required when authentication or MCP is enabled.
+These are the program defaults, before values from a YAML file or environment overrides. “Empty” means an empty string or unset. Variables with an empty default may be required when authentication, MCP, or the admin console is enabled.
 
 | Variable | Default | Purpose |
 |---|---:|---|
@@ -104,6 +112,12 @@ These are the program defaults, before values from a YAML file or environment ov
 | `ENTITYBASE_MCP_ENABLED` | `false` | Enable MCP over the data listener. |
 | `ENTITYBASE_MCP_AUDIENCE` | empty | MCP token audience; must differ from the REST audience when MCP is enabled. |
 | `ENTITYBASE_MCP_WRITES` | `false` | Register MCP create, update, and delete tools. |
+| `ENTITYBASE_UI_ENABLED` | `false` | Serve the [admin console](ui.md) under `/ui/` on the admin listener. |
+| `ENTITYBASE_UI_CLIENT_ID` | empty | OIDC client ID of the console; required when the console and authentication are enabled. |
+| `ENTITYBASE_UI_AUTHORIZATION_URL` | empty | Authorization endpoint of the identity provider; required like the client ID. |
+| `ENTITYBASE_UI_TOKEN_URL` | empty | Token endpoint of the identity provider; required like the client ID. |
+| `ENTITYBASE_UI_SCOPES` | `openid` | Comma-separated scopes requested at sign-in; must include `openid`. |
+| `ENTITYBASE_UI_AUDIENCE_PARAMETER` | `audience` | Login parameter that carries the audience: `audience`, `resource`, or empty to omit it. |
 
 Duration values use Go duration syntax, such as `5s`, `15m`, or `720h`. Byte counts are integers. Boolean values use Go boolean syntax. CORS origins are comma-separated and must be exact `http://` or `https://` origins without paths, query strings, or fragments; wildcard and `null` are rejected.
 

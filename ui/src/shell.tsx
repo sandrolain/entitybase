@@ -8,7 +8,6 @@ import { Activity, Boxes, CircleAlert, LogOut, Menu, Send } from "lucide-react";
 import type { UserManager } from "oidc-client-ts";
 import * as React from "react";
 import {
-  ApiError,
   apiGetEntities,
   isEntityName,
   queryRetry,
@@ -18,7 +17,9 @@ import {
   type AuthSession,
   beginLogin,
   clearSession,
+  forgetSession,
   getSession,
+  SIGNED_OUT_KEY,
   signOut,
 } from "./auth";
 import {
@@ -251,6 +252,30 @@ export function AppShell({ config, manager, queryClient }: ShellProps) {
   const [expired, setExpired] = React.useState(false);
   const [loginMessage, setLoginMessage] = React.useState("");
   const isLoginError = pathname === "/login-error";
+  const [accessDenied, setAccessDenied] = React.useState(false);
+  React.useEffect(() => {
+    if (config.auth_disabled) return;
+    const clearConsole = (reason: "expired" | "denied" | "signed-out") => {
+      void forgetSession(queryClient);
+      setSession(null);
+      setExpired(reason === "expired");
+      setAccessDenied(reason === "denied");
+    };
+    const handleExpired = () => clearConsole("expired");
+    const handleDenied = () => clearConsole("denied");
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === SIGNED_OUT_KEY && event.newValue !== null)
+        clearConsole("signed-out");
+    };
+    window.addEventListener("admin-session-expired", handleExpired);
+    window.addEventListener("admin-access-denied", handleDenied);
+    window.addEventListener("storage", handleStorage);
+    return () => {
+      window.removeEventListener("admin-session-expired", handleExpired);
+      window.removeEventListener("admin-access-denied", handleDenied);
+      window.removeEventListener("storage", handleStorage);
+    };
+  }, [config.auth_disabled, queryClient]);
   const entities = useQuery({
     queryKey: ["entities"],
     queryFn: ({ signal }) =>
@@ -263,17 +288,6 @@ export function AppShell({ config, manager, queryClient }: ShellProps) {
     retry: queryRetry,
     retryDelay: queryRetryDelay,
   });
-  React.useEffect(() => {
-    const handleExpired = () => {
-      void queryClient.cancelQueries();
-      queryClient.clear();
-      setSession(null);
-      setExpired(true);
-    };
-    window.addEventListener("admin-session-expired", handleExpired);
-    return () =>
-      window.removeEventListener("admin-session-expired", handleExpired);
-  }, [queryClient]);
   React.useEffect(() => {
     const expiresAt = session?.expiresAt;
     if (
@@ -328,6 +342,7 @@ export function AppShell({ config, manager, queryClient }: ShellProps) {
     void signOut(queryClient);
     setSession(null);
     setExpired(false);
+    setAccessDenied(false);
   };
 
   if (isLoginError) return <Outlet />;
@@ -352,6 +367,16 @@ export function AppShell({ config, manager, queryClient }: ShellProps) {
         )}
       </CenteredCard>
     );
+  if (!config.auth_disabled && accessDenied)
+    return (
+      <CenteredCard>
+        <h1 className="text-xl font-semibold">Access denied</h1>
+        <p className="text-sm text-muted-foreground">
+          Your account cannot access the admin console.
+        </p>
+        <AuthAction onClick={handleSignOut}>Sign out</AuthAction>
+      </CenteredCard>
+    );
   if (!config.auth_disabled && !session)
     return (
       <CenteredCard>
@@ -365,20 +390,6 @@ export function AppShell({ config, manager, queryClient }: ShellProps) {
             {loginMessage}
           </p>
         )}
-      </CenteredCard>
-    );
-  if (
-    !config.auth_disabled &&
-    entities.error instanceof ApiError &&
-    entities.error.status === 403
-  )
-    return (
-      <CenteredCard>
-        <h1 className="text-xl font-semibold">Access denied</h1>
-        <p className="text-sm text-muted-foreground">
-          Your account cannot access the admin console.
-        </p>
-        <AuthAction onClick={handleSignOut}>Sign out</AuthAction>
       </CenteredCard>
     );
   return (

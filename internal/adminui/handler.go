@@ -48,6 +48,15 @@ func NewHandler(assets fs.FS, ui config.UIConfig, authCfg config.AuthConfig) (ht
 		return nil, fmt.Errorf("read UI index: %w", err)
 	}
 	files["/ui/"] = newCachedFile("index.html", index)
+	if info, statErr := fs.Stat(assets, "licenses.txt"); statErr == nil && info.Mode().IsRegular() {
+		licenses, readErr := fs.ReadFile(assets, "licenses.txt")
+		if readErr != nil {
+			return nil, fmt.Errorf("read UI licenses: %w", readErr)
+		}
+		files["/ui/licenses.txt"] = newCachedFile("licenses.txt", licenses)
+	} else if statErr != nil && !errors.Is(statErr, fs.ErrNotExist) {
+		return nil, fmt.Errorf("stat UI licenses: %w", statErr)
+	}
 	err = fs.WalkDir(assets, "assets", func(name string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -130,7 +139,7 @@ type cachedFile struct {
 func newCachedFile(name string, body []byte) cachedFile {
 	hash := sha256.Sum256(body)
 	cache := "public, max-age=31536000, immutable"
-	if name == "index.html" {
+	if name == "index.html" || name == "licenses.txt" {
 		cache = "no-cache"
 	}
 	return cachedFile{name: name, body: body, etag: `"` + hex.EncodeToString(hash[:]) + `"`, contentType: contentType(name), cache: cache}
@@ -144,6 +153,8 @@ func contentType(name string) string {
 	switch ext {
 	case ".html":
 		return "text/html; charset=utf-8"
+	case ".txt":
+		return "text/plain; charset=utf-8"
 	case ".js":
 		return "text/javascript; charset=utf-8"
 	case ".css":

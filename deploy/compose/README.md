@@ -59,7 +59,7 @@ To publish definitions, set `ENTITYBASE_TOKEN` to Anna's token and run `entityba
 
 ## Admin console
 
-Open `http://127.0.0.1:8081/ui/` and sign in as `anna` to browse entities; the console is read-only. `luca` can sign in at Authelia, but the console reports that access is denied. Trust the development certificate described above so the console can reach Authelia over HTTPS.
+Open `http://127.0.0.1:8081/ui/` and sign in as `anna` to browse entities; the console is read-only. `luca` can sign in at Authelia, but the console reports that access is denied. Trust the development certificate described above so the console can reach Authelia over HTTPS. For other identity providers, see the [admin console guide](../../docs/ui.md).
 
 ## SPA login
 

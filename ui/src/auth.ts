@@ -20,6 +20,41 @@ export interface AuthResult {
 
 let currentSession: AuthSession | null = null;
 let callbackPromise: Promise<AuthResult> | null = null;
+export const SIGNED_OUT_KEY = "entitybase-signed-out";
+let signedOutInThisTab = false;
+
+function readSignedOutMarker(): boolean {
+  try {
+    return (
+      signedOutInThisTab || window.localStorage.getItem(SIGNED_OUT_KEY) !== null
+    );
+  } catch {
+    return signedOutInThisTab;
+  }
+}
+
+function jwtExpiry(token: string): number | null {
+  try {
+    const payload = token.split(".")[1];
+    if (!payload) return null;
+    const base64 = payload.replace(/-/g, "+").replace(/_/g, "/");
+    const claims: unknown = JSON.parse(
+      atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "=")),
+    );
+    if (!claims || typeof claims !== "object") return null;
+    const exp = (claims as Record<string, unknown>).exp;
+    return typeof exp === "number" && Number.isFinite(exp) ? exp : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isSessionExpired(
+  session: AuthSession,
+  now = Date.now(),
+): boolean {
+  return session.expiresAt !== null && session.expiresAt * 1000 <= now;
+}
 
 export function getSession(): AuthSession | null {
   return currentSession;
@@ -31,9 +66,21 @@ export function clearSession(expected?: AuthSession): void {
 }
 
 export async function signOut(queryClient: QueryClient): Promise<void> {
+  signedOutInThisTab = true;
+  try {
+    window.localStorage.setItem(SIGNED_OUT_KEY, String(Date.now()));
+  } catch {
+    // The in-memory marker still requires credentials in this tab.
+  }
+  await forgetSession(queryClient);
+}
+
+/** Drops the token and the loaded data without asking for credentials again. */
+export async function forgetSession(queryClient: QueryClient): Promise<void> {
   clearSession();
-  await queryClient.cancelQueries();
+  const canceled = queryClient.cancelQueries();
   queryClient.clear();
+  await canceled;
 }
 
 export function createUserManager(config: AppConfig): UserManager {
@@ -105,6 +152,7 @@ export async function beginLogin(
 ): Promise<void> {
   await manager.signinRedirect({
     state: { route: route.startsWith("#/") ? route : "#/" },
+    ...(readSignedOutMarker() ? { prompt: "login" } : {}),
   });
 }
 
@@ -119,6 +167,14 @@ export function completeCallbackOnce(
     .then((user) => {
       if (!user?.access_token)
         throw new Error("Identity provider returned no access token");
+      const idTokenExpiry = user.profile.exp;
+      if (
+        typeof idTokenExpiry !== "number" ||
+        !Number.isFinite(idTokenExpiry) ||
+        idTokenExpiry <= Date.now() / 1000 - 30
+      ) {
+        throw new Error("Identity token is expired or has no expiration");
+      }
       if (config) {
         const issuer = user.profile.iss;
         const audience = user.profile.aud;
@@ -135,8 +191,17 @@ export function completeCallbackOnce(
       currentSession = {
         accessToken: user.access_token,
         displayName: displayName(user),
-        expiresAt: typeof user.expires_at === "number" ? user.expires_at : null,
+        expiresAt:
+          typeof user.expires_at === "number"
+            ? user.expires_at
+            : jwtExpiry(user.access_token),
       };
+      signedOutInThisTab = false;
+      try {
+        window.localStorage.removeItem(SIGNED_OUT_KEY);
+      } catch {
+        // The marker is optional when storage is unavailable.
+      }
       return { returnRoute, loginError: false };
     })
     .catch(() => {
@@ -156,4 +221,23 @@ export function completeCallbackOnce(
 export function resetCallbackForTests(): void {
   callbackPromise = null;
   currentSession = null;
+  signedOutInThisTab = false;
+}
+
+export function registerPageLifecycle(
+  queryClient: QueryClient,
+  authDisabled: boolean,
+  reload: () => void = () => window.location.reload(),
+): () => void {
+  if (authDisabled) return () => undefined;
+  const onPageHide = () => void forgetSession(queryClient);
+  const onPageShow = (event: PageTransitionEvent) => {
+    if (event.persisted) reload();
+  };
+  window.addEventListener("pagehide", onPageHide);
+  window.addEventListener("pageshow", onPageShow);
+  return () => {
+    window.removeEventListener("pagehide", onPageHide);
+    window.removeEventListener("pageshow", onPageShow);
+  };
 }

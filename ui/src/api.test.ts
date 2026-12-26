@@ -22,7 +22,7 @@ beforeEach(async () => {
       signinCallback: vi.fn().mockResolvedValue({
         access_token: "admin-token",
         state: {},
-        profile: { sub: "admin" },
+        profile: { sub: "admin", exp: Math.floor(Date.now() / 1000) + 3600 },
       }),
     } as unknown as UserManager,
     "",
@@ -192,7 +192,7 @@ describe("admin API client", () => {
         signinCallback: vi.fn().mockResolvedValue({
           access_token: "new-token",
           state: {},
-          profile: { sub: "new" },
+          profile: { sub: "new", exp: Math.floor(Date.now() / 1000) + 3600 },
         }),
       } as unknown as UserManager,
       "",
@@ -202,6 +202,83 @@ describe("admin API client", () => {
     expect(getSession()?.accessToken).toBe("new-token");
     expect(expired).not.toHaveBeenCalled();
     window.removeEventListener("admin-session-expired", expired);
+  });
+
+  it("clears the requesting session on a 403 from any endpoint", async () => {
+    const denied = vi.fn();
+    window.addEventListener("admin-access-denied", denied);
+    const fetcher = vi
+      .fn()
+      .mockResolvedValue(new Response(null, { status: 403 }));
+    await expect(
+      apiGet("/_admin/v1/deliveries?status=failed", { fetcher }),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(getSession()).toBeNull();
+    expect(denied).toHaveBeenCalledOnce();
+    window.removeEventListener("admin-access-denied", denied);
+  });
+
+  it("ignores a late 403 from an older session", async () => {
+    let resolveResponse!: (response: Response) => void;
+    const fetcher = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveResponse = resolve;
+        }),
+    );
+    const denied = vi.fn();
+    window.addEventListener("admin-access-denied", denied);
+    const request = apiGet("/_admin/v1/entities", { fetcher });
+    await Promise.resolve();
+    resetCallbackForTests();
+    await completeCallbackOnce(
+      {
+        signinCallback: vi.fn().mockResolvedValue({
+          access_token: "new-token",
+          state: {},
+          profile: { sub: "new", exp: Math.floor(Date.now() / 1000) + 3600 },
+        }),
+      } as never,
+      "",
+    );
+    resolveResponse(new Response(null, { status: 403 }));
+    await expect(request).rejects.toMatchObject({ status: 403 });
+    expect(getSession()?.accessToken).toBe("new-token");
+    expect(denied).not.toHaveBeenCalled();
+    window.removeEventListener("admin-access-denied", denied);
+  });
+
+  it("does not send an expired session token", async () => {
+    resetCallbackForTests();
+    await completeCallbackOnce(
+      {
+        signinCallback: vi.fn().mockResolvedValue({
+          access_token: "expired-token",
+          expires_at: Math.floor(Date.now() / 1000) - 1,
+          profile: { exp: Math.floor(Date.now() / 1000) + 60 },
+        }),
+      } as never,
+      "",
+    );
+    const fetcher = vi.fn();
+    await expect(apiGet("/_admin/v1/entities", { fetcher })).rejects.toThrow(
+      "Authentication required",
+    );
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("keeps a 403 as a normal error when authentication is disabled", async () => {
+    resetCallbackForTests();
+    const denied = vi.fn();
+    window.addEventListener("admin-access-denied", denied);
+    const fetcher = vi
+      .fn()
+      .mockResolvedValue(new Response(null, { status: 403 }));
+    await expect(
+      apiGet("/_admin/v1/entities", { fetcher, authDisabled: true }),
+    ).rejects.toMatchObject({ status: 403 });
+    expect(denied).not.toHaveBeenCalled();
+    window.removeEventListener("admin-access-denied", denied);
   });
 
   it("allows at most two attempts for 429 and honors Retry-After up to 30 seconds", () => {

@@ -2,10 +2,12 @@ import { QueryClient } from "@tanstack/react-query";
 import { OidcClient } from "oidc-client-ts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  beginLogin,
   completeCallbackOnce,
   createUserManager,
   getSession,
   hasOidcCallback,
+  registerPageLifecycle,
   resetCallbackForTests,
   safeReturnRoute,
   signOut,
@@ -215,7 +217,7 @@ describe("OIDC authentication", () => {
         signinCallback: vi.fn().mockResolvedValue({
           access_token: "real-test-token",
           state: {},
-          profile: { sub: "admin" },
+          profile: { sub: "admin", exp: Math.floor(Date.now() / 1000) + 3600 },
         }),
         removeUser: vi.fn(),
       } as unknown as import("oidc-client-ts").UserManager,
@@ -227,5 +229,140 @@ describe("OIDC authentication", () => {
     await signOut(queryClient);
     expect(getSession()).toBeNull();
     expect(queryClient.getQueryCache().getAll()).toHaveLength(0);
+    expect(localStorage.getItem("entitybase-signed-out")).toMatch(/^\d+$/);
+  });
+
+  it("requests credentials after sign out and removes the marker after login", async () => {
+    const manager = { signinRedirect: vi.fn().mockResolvedValue(undefined) };
+    localStorage.setItem("entitybase-signed-out", "123");
+    await beginLogin(manager as never, "#/");
+    const request = await new OidcClient(
+      createUserManager(config).settings,
+    ).createSigninRequest(manager.signinRedirect.mock.calls[0]?.[0]);
+    const params = new URL(request.url).searchParams;
+    expect(params.get("prompt")).toBe("login");
+    expect(params.get("resource")).toBe("admin-api");
+    await completeCallbackOnce(
+      {
+        signinCallback: vi.fn().mockResolvedValue({
+          access_token: "token",
+          state: {},
+          profile: { sub: "admin", exp: Math.floor(Date.now() / 1000) + 3600 },
+        }),
+        removeUser: vi.fn(),
+      } as never,
+      "",
+    );
+    expect(localStorage.getItem("entitybase-signed-out")).toBeNull();
+  });
+
+  it("does not add prompt=login after session expiry", async () => {
+    await completeCallbackOnce(
+      {
+        signinCallback: vi.fn().mockResolvedValue({
+          access_token: "expired-access-token",
+          expires_at: Math.floor(Date.now() / 1000) - 1,
+          profile: { exp: Math.floor(Date.now() / 1000) + 3600 },
+        }),
+      } as never,
+      "",
+    );
+    const manager = { signinRedirect: vi.fn().mockResolvedValue(undefined) };
+    await beginLogin(manager as never, "#/");
+    expect(manager.signinRedirect).toHaveBeenCalledWith({
+      state: { route: "#/" },
+    });
+    expect(localStorage.getItem("entitybase-signed-out")).toBeNull();
+  });
+
+  it("rejects callbacks with a missing or expired ID token expiration", async () => {
+    for (const profile of [
+      { sub: "admin" },
+      { sub: "admin", exp: Math.floor(Date.now() / 1000) - 60 },
+    ]) {
+      resetCallbackForTests();
+      const result = await completeCallbackOnce(
+        {
+          signinCallback: vi.fn().mockResolvedValue({
+            access_token: "token",
+            profile,
+          }),
+          removeUser: vi.fn(),
+        } as never,
+        "",
+      );
+      expect(result.loginError).toBe(true);
+      expect(getSession()).toBeNull();
+    }
+  });
+
+  it("accepts an ID token within the clock tolerance", async () => {
+    for (const offset of [10, -10]) {
+      resetCallbackForTests();
+      const result = await completeCallbackOnce(
+        {
+          signinCallback: vi.fn().mockResolvedValue({
+            access_token: "token",
+            profile: { exp: Math.floor(Date.now() / 1000) + offset },
+          }),
+          removeUser: vi.fn(),
+        } as never,
+        "",
+      );
+      expect(result.loginError).toBe(false);
+    }
+  });
+
+  it("uses access token exp when expires_in is omitted and tolerates opaque tokens", async () => {
+    const expiry = Math.floor(Date.now() / 1000) + 120;
+    const payload = btoa(JSON.stringify({ exp: expiry }))
+      .replace(/=/g, "")
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_");
+    for (const accessToken of [`header.${payload}.sig`, "opaque-token"]) {
+      resetCallbackForTests();
+      await completeCallbackOnce(
+        {
+          signinCallback: vi.fn().mockResolvedValue({
+            access_token: accessToken,
+            profile: { exp: expiry },
+          }),
+          removeUser: vi.fn(),
+        } as never,
+        "",
+      );
+      expect(getSession()?.expiresAt).toBe(
+        accessToken === "opaque-token" ? null : expiry,
+      );
+    }
+  });
+
+  it("clears session and query data on pagehide, and reloads persisted pageshow", async () => {
+    await completeCallbackOnce(
+      {
+        signinCallback: vi.fn().mockResolvedValue({
+          access_token: "token",
+          profile: { exp: Math.floor(Date.now() / 1000) + 3600 },
+        }),
+      } as never,
+      "",
+    );
+    const queryClient = new QueryClient();
+    queryClient.setQueryData(["sensitive"], "private");
+    const reload = vi.fn();
+    registerPageLifecycle(queryClient, false, reload);
+    window.dispatchEvent(new Event("pagehide"));
+    expect(getSession()).toBeNull();
+    expect(queryClient.getQueryCache().getAll()).toHaveLength(0);
+    window.dispatchEvent(
+      new PageTransitionEvent("pageshow", { persisted: true }),
+    );
+    expect(reload).toHaveBeenCalledOnce();
+    const disabledReload = vi.fn();
+    registerPageLifecycle(queryClient, true, disabledReload);
+    window.dispatchEvent(
+      new PageTransitionEvent("pageshow", { persisted: true }),
+    );
+    expect(disabledReload).not.toHaveBeenCalled();
   });
 });
