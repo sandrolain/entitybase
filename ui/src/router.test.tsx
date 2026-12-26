@@ -236,6 +236,230 @@ describe("invalid records page", () => {
     ).toBeNull();
   });
 });
+
+describe("deliveries page", () => {
+  const delivery = (id: string, status: "failed" | "pending", extra = {}) => ({
+    id,
+    entity: "customers",
+    webhook: "Billing endpoint",
+    event: "record.updated",
+    record_id: "record-1",
+    revision: 3,
+    occurred_at: "2026-01-02T03:04:05Z",
+    attempts: 0,
+    next_attempt: "2026-01-02T04:04:05Z",
+    status,
+    last_error: "",
+    ...extra,
+  });
+  const entityResponse = () => new Response("[]");
+
+  it("loads the failed list by default and switches lists through URL buttons", async () => {
+    fetcher.mockImplementation((path: string) =>
+      Promise.resolve(
+        path === "/_admin/v1/entities"
+          ? entityResponse()
+          : new Response(
+              JSON.stringify(
+                path.includes("status=pending")
+                  ? [delivery("pending-id", "pending")]
+                  : [delivery("failed-id", "failed")],
+              ),
+            ),
+      ),
+    );
+    renderAt("/deliveries", true);
+    await screen.findByRole("button", { name: "Refresh" });
+    expect(await screen.findByText("failed-id")).toBeTruthy();
+    expect(fetcher).toHaveBeenCalledWith(
+      "/_admin/v1/deliveries?status=failed&limit=200",
+      expect.anything(),
+    );
+    expect(
+      screen
+        .getByRole("button", { name: "Failed" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "Pending" }));
+    expect(await screen.findByText("pending-id")).toBeTruthy();
+    expect(screen.queryByText("failed-id")).toBeNull();
+    expect(
+      screen
+        .getByRole("button", { name: "Pending" })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+  });
+
+  it("loads a list again when it is reopened, but not on window focus", async () => {
+    const requests: string[] = [];
+    fetcher.mockImplementation((path: string) => {
+      if (path === "/_admin/v1/entities")
+        return Promise.resolve(entityResponse());
+      requests.push(path);
+      const status = path.includes("status=pending") ? "pending" : "failed";
+      return Promise.resolve(
+        new Response(
+          JSON.stringify([delivery(`${status}-${requests.length}`, status)]),
+        ),
+      );
+    });
+    renderAt("/deliveries", true);
+    expect(await screen.findByText("failed-1")).toBeTruthy();
+    fireEvent(document, new Event("visibilitychange"));
+    fireEvent.click(screen.getByRole("button", { name: "Pending" }));
+    expect(await screen.findByText("pending-2")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Failed" }));
+    expect(await screen.findByText("failed-3")).toBeTruthy();
+    expect(screen.queryByText("failed-1")).toBeNull();
+  });
+
+  it("honors the pending URL and shows next attempt only for pending deliveries", async () => {
+    fetcher.mockImplementation((path: string) =>
+      Promise.resolve(
+        path === "/_admin/v1/entities"
+          ? entityResponse()
+          : new Response(
+              JSON.stringify([
+                delivery(
+                  "selected",
+                  path.includes("pending") ? "pending" : "failed",
+                ),
+              ]),
+            ),
+      ),
+    );
+    renderAt("/deliveries?status=pending", true);
+    expect(await screen.findByText("selected")).toBeTruthy();
+    expect(screen.getByText("Next attempt")).toBeTruthy();
+    cleanup();
+    fetcher.mockImplementation((path: string) =>
+      Promise.resolve(
+        path === "/_admin/v1/entities"
+          ? entityResponse()
+          : new Response(JSON.stringify([delivery("failed-one", "failed")])),
+      ),
+    );
+    renderAt("/deliveries?status=unknown", true);
+    expect(await screen.findByText("failed-one")).toBeTruthy();
+    expect(screen.queryByText("Next attempt")).toBeNull();
+  });
+
+  it("refresh repeats the selected request and keeps prior deliveries after a failed refresh", async () => {
+    let calls = 0;
+    fetcher.mockImplementation((path: string) => {
+      if (path === "/_admin/v1/entities")
+        return Promise.resolve(entityResponse());
+      calls += 1;
+      return Promise.resolve(
+        calls === 1
+          ? new Response(JSON.stringify([delivery("still-here", "failed")]))
+          : new Response(null, { status: 400 }),
+      );
+    });
+    renderAt("/deliveries", true);
+    expect(await screen.findByText("still-here")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(screen.getByText("still-here")).toBeTruthy();
+    expect(calls).toBe(2);
+    expect(
+      fetcher.mock.calls.every(
+        ([path]) =>
+          path === "/_admin/v1/entities" ||
+          path === "/_admin/v1/deliveries?status=failed&limit=200",
+      ),
+    ).toBe(true);
+  });
+
+  it("shows the empty state and renders an HTML last error as text", async () => {
+    fetcher.mockImplementation((path: string) =>
+      Promise.resolve(
+        path === "/_admin/v1/entities" ? entityResponse() : new Response("[]"),
+      ),
+    );
+    renderAt("/deliveries", true);
+    expect(
+      await screen.findByRole("heading", { name: "No failed deliveries" }),
+    ).toBeTruthy();
+    cleanup();
+    fetcher.mockImplementation((path: string) =>
+      Promise.resolve(
+        path === "/_admin/v1/entities"
+          ? entityResponse()
+          : new Response(
+              JSON.stringify([
+                delivery("html-id", "failed", {
+                  last_error: "<img src=x onerror=alert(1)>",
+                }),
+              ]),
+            ),
+      ),
+    );
+    renderAt("/deliveries", true);
+    expect(
+      await screen.findByText("<img src=x onerror=alert(1)>"),
+    ).toBeTruthy();
+    expect(document.querySelector("img[src='x']")).toBeNull();
+  });
+
+  it("shows the 200 item notice only when the response reaches the limit", async () => {
+    fetcher.mockImplementation((path: string) =>
+      Promise.resolve(
+        path === "/_admin/v1/entities"
+          ? entityResponse()
+          : new Response(
+              JSON.stringify(
+                Array.from({ length: 200 }, (_, i) =>
+                  delivery(`item-${i}`, "failed"),
+                ),
+              ),
+            ),
+      ),
+    );
+    renderAt("/deliveries", true);
+    expect(
+      await screen.findByText(
+        "Showing the first 200 deliveries. There may be more.",
+      ),
+    ).toBeTruthy();
+    cleanup();
+    fetcher.mockImplementation((path: string) =>
+      Promise.resolve(
+        path === "/_admin/v1/entities"
+          ? entityResponse()
+          : new Response(
+              JSON.stringify(
+                Array.from({ length: 199 }, (_, i) =>
+                  delivery(`item-${i}`, "failed"),
+                ),
+              ),
+            ),
+      ),
+    );
+    renderAt("/deliveries", true);
+    expect(await screen.findByText("199 deliveries")).toBeTruthy();
+    expect(
+      screen.queryByText(
+        "Showing the first 200 deliveries. There may be more.",
+      ),
+    ).toBeNull();
+  });
+
+  it("rejects a response containing a delivery with the other status", async () => {
+    fetcher.mockImplementation((path: string) =>
+      Promise.resolve(
+        path === "/_admin/v1/entities"
+          ? entityResponse()
+          : new Response(JSON.stringify([delivery("wrong", "pending")])),
+      ),
+    );
+    renderAt("/deliveries", true);
+    expect(
+      await screen.findByRole("alert", {}, { timeout: 3000 }),
+    ).toBeTruthy();
+    expect(screen.getByText(/Could not load failed deliveries/)).toBeTruthy();
+  });
+});
 afterEach(() => {
   cleanup();
   vi.useRealTimers();

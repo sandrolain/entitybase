@@ -8,15 +8,11 @@ import {
 } from "@tanstack/react-router";
 import type { UserManager } from "oidc-client-ts";
 import type { AppConfig } from "./config";
+import { DeliveriesPage } from "./deliveries";
 import { EntitiesPage } from "./entities";
 import { EntityDetailPage } from "./entity-detail";
 import { InvalidRecordsPage } from "./invalid-records";
-import {
-  DeliveriesPage,
-  HomePage,
-  LoginErrorPage,
-  NotFoundPage,
-} from "./pages";
+import { HomePage, LoginErrorPage, NotFoundPage } from "./pages";
 import { AppShell } from "./shell";
 
 interface RouterOptions {
@@ -77,7 +73,12 @@ function createRouteTree(options: RouterOptions) {
   const deliveriesRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/deliveries",
-    component: DeliveriesPage,
+    validateSearch: (search: Record<string, unknown>) => ({
+      status: typeof search.status === "string" ? search.status : undefined,
+    }),
+    component: () => (
+      <DeliveriesPage authDisabled={options.config.auth_disabled} />
+    ),
   });
   const notFoundRoute = createRoute({
     getParentRoute: () => rootRoute,

@@ -2,7 +2,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import * as React from "react";
 import { getSession } from "./auth";
 import { EntityCount } from "./shell";
-import { CenteredCard, EmptyState } from "./states";
+import { CenteredCard } from "./states";
 
 export function HomePage({ authDisabled }: { authDisabled: boolean }) {
   return (
@@ -12,15 +12,6 @@ export function HomePage({ authDisabled }: { authDisabled: boolean }) {
       </h2>
       <EntityCount authDisabled={authDisabled} />
     </section>
-  );
-}
-
-export function DeliveriesPage() {
-  return (
-    <EmptyState
-      title="Coming next"
-      description="Webhook deliveries will appear here."
-    />
   );
 }
 
