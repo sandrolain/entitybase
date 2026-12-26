@@ -8,7 +8,14 @@ import {
 } from "@tanstack/react-router";
 import type { UserManager } from "oidc-client-ts";
 import type { AppConfig } from "./config";
-import { HomePage, LoginErrorPage, NotFoundPage } from "./pages";
+import {
+  DeliveriesPage,
+  EntitiesPage,
+  HomePage,
+  InvalidRecordsPage,
+  LoginErrorPage,
+  NotFoundPage,
+} from "./pages";
 import { AppShell } from "./shell";
 
 interface RouterOptions {
@@ -31,12 +38,34 @@ function createRouteTree(options: RouterOptions) {
     path: "/login-error",
     component: LoginErrorPage,
   });
+  const entitiesRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/entities",
+    component: EntitiesPage,
+  });
+  const invalidRecordsRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/invalid-records",
+    component: InvalidRecordsPage,
+  });
+  const deliveriesRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/deliveries",
+    component: DeliveriesPage,
+  });
   const notFoundRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "$",
     component: NotFoundPage,
   });
-  return rootRoute.addChildren([homeRoute, loginErrorRoute, notFoundRoute]);
+  return rootRoute.addChildren([
+    homeRoute,
+    entitiesRoute,
+    invalidRecordsRoute,
+    deliveriesRoute,
+    loginErrorRoute,
+    notFoundRoute,
+  ]);
 }
 
 export function createAppRouter(

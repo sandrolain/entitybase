@@ -16,5 +16,10 @@
         "noDangerouslySetInnerHtml": "error"
       }
     }
+  },
+  "css": {
+    "parser": {
+      "tailwindDirectives": true
+    }
   }
 }

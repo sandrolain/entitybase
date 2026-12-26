@@ -75,7 +75,7 @@ describe("application router", () => {
       new Response(JSON.stringify([{ id: "one" }, { id: "two" }])),
     );
     renderAt("/", true);
-    expect(await screen.findByText("Entities: 2")).toBeTruthy();
+    expect(await screen.findByText("2", { selector: "p" })).toBeTruthy();
     expect(screen.getByText("Authentication is disabled")).toBeTruthy();
   });
 
@@ -157,18 +157,79 @@ describe("application router", () => {
     await seedSession();
     fetcher.mockResolvedValue(new Response(JSON.stringify([{ id: "one" }])));
     renderAt("/");
-    expect(await screen.findByText("Entities: 1")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(await screen.findByText("1", { selector: "p" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Sign out/ }));
     expect(await screen.findByRole("button", { name: "Sign in" })).toBeTruthy();
-    expect(screen.queryByText("Entities: 1")).toBeNull();
+    expect(screen.queryByText("1", { selector: "p" })).toBeNull();
   });
 
   it("does not render a protected route without a session", async () => {
     renderAt("/unknown");
     expect(await screen.findByRole("button", { name: "Sign in" })).toBeTruthy();
     expect(
+      screen.queryByRole("complementary", { name: "Main navigation" }),
+    ).toBeNull();
+    expect(
       screen.queryByRole("heading", { name: "Page not found" }),
     ).toBeNull();
+  });
+
+  it("marks the active navigation item", async () => {
+    fetcher.mockResolvedValue(new Response(JSON.stringify([])));
+    renderAt("/entities", true);
+    const active = await screen.findByRole("link", { name: "Entities" });
+    expect(active.getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("heading", { name: "Entities" })).toBeTruthy();
+  });
+
+  it("moves focus with the skip button without leaving the page", async () => {
+    fetcher.mockResolvedValue(new Response(JSON.stringify([])));
+    renderAt("/entities", true);
+    expect(
+      await screen.findByRole("complementary", { name: "Main navigation" }),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Skip to content" }));
+    expect(document.activeElement?.id).toBe("main-content");
+    expect(screen.getByRole("heading", { name: "Entities" })).toBeTruthy();
+  });
+
+  it("shows the not found page inside the console", async () => {
+    fetcher.mockResolvedValue(new Response(JSON.stringify([])));
+    renderAt("/no-such-page", true);
+    expect(
+      await screen.findByRole("heading", { name: "Page not found" }),
+    ).toBeTruthy();
+  });
+
+  it("closes the mobile drawer after selecting a navigation item", async () => {
+    fetcher.mockResolvedValue(new Response(JSON.stringify([])));
+    const listeners = new Set<(event: MediaQueryListEvent) => void>();
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(max-width: 767px)",
+      media: query,
+      addEventListener: (
+        _: string,
+        callback: (event: MediaQueryListEvent) => void,
+      ) => listeners.add(callback),
+      removeEventListener: (
+        _: string,
+        callback: (event: MediaQueryListEvent) => void,
+      ) => listeners.delete(callback),
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      onchange: null,
+      dispatchEvent: () => true,
+    }));
+    renderAt("/", true);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Toggle navigation menu" }),
+    );
+    const drawer = await screen.findByRole("dialog", {
+      name: "Main navigation",
+    });
+    expect(drawer.getAttribute("data-state")).toBe("expanded");
+    fireEvent.click(screen.getByRole("link", { name: "Entities" }));
+    expect(drawer.getAttribute("data-state")).toBe("collapsed");
   });
 
   it("keeps the login error route reachable without a session", async () => {
@@ -182,7 +243,7 @@ describe("application router", () => {
     await seedSession();
     fetcher.mockResolvedValue(new Response(JSON.stringify([])));
     renderAt("/login-error");
-    expect(await screen.findByText("Entities: 0")).toBeTruthy();
+    expect(await screen.findByText("0", { selector: "p" })).toBeTruthy();
     expect(
       screen.queryByRole("heading", { name: "Sign in failed" }),
     ).toBeNull();
@@ -212,6 +273,6 @@ describe("application router", () => {
     renderAt("/");
     expect(await screen.findByText("Request ID: req-503")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByText("Entities: 0")).toBeTruthy();
+    expect(await screen.findByText("0", { selector: "p" })).toBeTruthy();
   });
 });

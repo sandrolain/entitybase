@@ -2,12 +2,43 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import * as React from "react";
 import { getSession } from "./auth";
 import { EntityCount } from "./shell";
+import { CenteredCard, EmptyState } from "./states";
 
 export function HomePage({ authDisabled }: { authDisabled: boolean }) {
   return (
-    <section>
+    <section className="max-w-xl space-y-4">
+      <h2 className="text-sm font-medium text-muted-foreground">
+        Workspace summary
+      </h2>
       <EntityCount authDisabled={authDisabled} />
     </section>
+  );
+}
+
+export function EntitiesPage() {
+  return (
+    <EmptyState
+      title="Coming next"
+      description="Entities and their versions will appear here."
+    />
+  );
+}
+
+export function InvalidRecordsPage() {
+  return (
+    <EmptyState
+      title="Coming next"
+      description="Records that do not match the current definition will appear here."
+    />
+  );
+}
+
+export function DeliveriesPage() {
+  return (
+    <EmptyState
+      title="Coming next"
+      description="Webhook deliveries will appear here."
+    />
   );
 }
 
@@ -18,19 +49,33 @@ export function LoginErrorPage() {
   }, [navigate]);
   if (getSession()) return null;
   return (
-    <main className="mx-auto max-w-xl space-y-4 p-8">
-      <h1 className="text-2xl font-semibold">Sign in failed</h1>
-      <p>The identity provider could not complete sign in.</p>
-      <Link to="/">Try again</Link>
-    </main>
+    <CenteredCard>
+      <h1 className="text-xl font-semibold">Sign in failed</h1>
+      <p className="text-sm text-muted-foreground">
+        The identity provider could not complete sign in.
+      </p>
+      <Link
+        className="inline-flex rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground"
+        to="/"
+      >
+        Try again
+      </Link>
+    </CenteredCard>
   );
 }
 
 export function NotFoundPage() {
   return (
-    <main className="p-8">
-      <h1>Page not found</h1>
-      <Link to="/">Go to home</Link>
-    </main>
+    <section className="max-w-xl space-y-3 rounded-lg border bg-card p-6">
+      <p className="text-sm text-muted-foreground">
+        The page you requested does not exist.
+      </p>
+      <Link
+        className="inline-flex text-sm font-medium text-primary underline-offset-4 hover:underline"
+        to="/"
+      >
+        Go to overview
+      </Link>
+    </section>
   );
 }

@@ -14,10 +14,13 @@
   "dependencies": {
     "@tanstack/react-query": "5.108.10",
     "@tanstack/react-router": "1.172.1",
+    "clsx": "2.1.1",
+    "lucide-react": "1.96.0",
     "motion": "12.43.0",
     "oidc-client-ts": "3.5.0",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "tailwind-merge": "3.7.3"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.12",

@@ -11,8 +11,10 @@ import {
 } from "./auth";
 import { loadConfig } from "./config";
 import { createAppRouter } from "./router";
+import { initializeTheme } from "./theme";
 import "./styles.css";
 
+initializeTheme();
 const rootElement = document.getElementById("root");
 if (!rootElement) throw new Error("Root element was not found");
 const root = createRoot(rootElement);
