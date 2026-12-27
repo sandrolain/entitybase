@@ -7,7 +7,7 @@ Projects shared with members, and tasks that belong to a project. A task stores 
 Publish both definitions as one change:
 
 ```bash
-go run ./cmd/entitybase apply -f examples/team-tasks/entities
+./entitybase apply -f examples/team-tasks/entities
 ```
 
 Create a project and a task in it:

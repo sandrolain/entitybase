@@ -19,7 +19,7 @@ func writeNotes(version, target string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(target, absoluteLinks([]byte(notes), version), 0o644) // #nosec G306 G703 -- public text, path chosen by the caller
+	return os.WriteFile(target, absoluteLinks([]byte(notes), ".", version, func(string) bool { return false }), 0o644) // #nosec G306 G703 -- public text, path chosen by the caller
 }
 
 // releaseNotes returns the changelog section of version. A pre-release such as

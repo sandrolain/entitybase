@@ -25,11 +25,7 @@ The built-in `GET /healthz` probe is available on both listeners and returns `20
 
 The image runs `/entitybase serve` as a non-root user and stores data under `/data`. Mount persistent storage at `/data`. The container exposes ports 8080 and 8081; map or route only the data port to clients, and keep the admin port private. The Compose example binds both host mappings to `127.0.0.1` for local use.
 
-No image is published yet. Build it from the repository root; the result is `entitybase:dev`:
-
-```sh
-task docker:build
-```
+The image is `ghcr.io/sandrolain/entitybase`, for amd64 and arm64. Name an exact version, so that an upgrade happens only when you decide: `latest` and `1.0` move to newer versions.
 
 Example with a config file and persistent volume:
 
@@ -40,10 +36,21 @@ docker run --rm \
   -e ENTITYBASE_ADMIN_ADDRESS=0.0.0.0:8081 \
   -v entitybase-data:/data \
   -v "$PWD/entitybase.yaml:/config/entitybase.yaml:ro" \
-  entitybase:dev serve --config /config/entitybase.yaml
+  ghcr.io/sandrolain/entitybase:1.0.0 serve --config /config/entitybase.yaml
 ```
 
 Inside a container, a listener on `127.0.0.1` cannot be reached from the host. The image already sets the data listener to `0.0.0.0:8080`; the example does the same for the admin listener, which you need to publish definitions, and exposes it only on the loopback address of the host. Other containers on the same Docker network can still reach it, where it requires an admin token. Configure a valid issuer, audience, JWKS source, and admin role before deployment.
+
+The licenses of the included libraries are in `/licenses`.
+
+## Verify a download
+
+`SHA256SUMS` tells whether a file is complete. To also confirm that GitHub built it from this repository, use the [GitHub CLI](https://cli.github.com/) with the archive or the image:
+
+```sh
+gh attestation verify entitybase_1.0.0_linux_amd64.tar.gz --repo sandrolain/entitybase
+gh attestation verify oci://ghcr.io/sandrolain/entitybase:1.0.0 --repo sandrolain/entitybase
+```
 
 ## Backup and restore
 

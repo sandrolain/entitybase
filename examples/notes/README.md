@@ -7,7 +7,7 @@ Personal notes: each user sees and edits only their own. The rules compare `owne
 Publish the definition:
 
 ```bash
-go run ./cmd/entitybase apply -f examples/notes/entities
+./entitybase apply -f examples/notes/entities
 ```
 
 Create a note. `status` is left out, so the server uses its default, `draft`:

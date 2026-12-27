@@ -69,11 +69,34 @@ func TestArchiveIsReproducible(t *testing.T) {
 }
 
 func TestAbsoluteLinks(t *testing.T) {
-	const input = `[a](docs/a.md#b) [c](https://example.com) [d](#e) <img src="ui/x.svg"> srcset="ui/y.svg"`
 	const base = "https://github.com/sandrolain/entitybase/blob/v1.0.0/"
-	const want = `[a](` + base + `docs/a.md#b) [c](https://example.com) [d](#e) <img src="` + base + `ui/x.svg"> srcset="` + base + `ui/y.svg"`
-	if got := string(absoluteLinks([]byte(input), "1.0.0")); got != want {
-		t.Errorf("got  %s\nwant %s", got, want)
+	for _, test := range []struct{ dir, input, want string }{
+		{".", `[a](docs/a.md#b) [c](https://example.com) [d](#e)`, `[a](` + base + `docs/a.md#b) [c](https://example.com) [d](#e)`},
+		{".", `<img src="ui/x.svg"> srcset="ui/y.svg"`, `<img src="` + base + `ui/x.svg"> srcset="` + base + `ui/y.svg"`},
+		{".", `[a](examples/README.md) [l](LICENSE)`, `[a](examples/README.md) [l](LICENSE)`},
+		{"examples/notes", `[a](../README.md#run) [b](entities/n.json) [c](../../docs/a.md#b)`, `[a](../README.md#run) [b](entities/n.json) [c](` + base + `docs/a.md#b)`},
+	} {
+		if got := string(absoluteLinks([]byte(test.input), test.dir, "1.0.0", inArchive)); got != test.want {
+			t.Errorf("got  %s\nwant %s", got, test.want)
+		}
+	}
+}
+
+func TestExampleFiles(t *testing.T) {
+	t.Chdir(filepath.Join("..", ".."))
+	files, err := exampleFiles(context.Background(), "1.0.0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, f := range files {
+		found = found || f.name == "examples/notes/entities/notes.json"
+		if strings.Contains(string(f.data), "](../../docs") {
+			t.Errorf("%s links to a page that is not in the archive", f.name)
+		}
+	}
+	if !found {
+		t.Error("the notes example is missing")
 	}
 }
 

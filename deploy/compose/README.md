@@ -34,7 +34,7 @@ security remove-trusted-cert deploy/compose/.secrets/tls.crt
 
 ## Users and tokens
 
-The configured users are `anna` (member of the `admin` group) and `luca`. Their development password is `Dev-Passw0rd!local`.
+The configured users are `anna` (member of the `admin` group) and `luca`. Their development password is `Dev-Passw0rd!local`. After three wrong passwords Authelia blocks the user for five minutes and refuses the right password too, with the same message.
 
 Get a user token by completing the browser login:
 

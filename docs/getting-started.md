@@ -4,18 +4,53 @@ Two ways to start: a quick trial without users, to see how entities and records 
 
 ## Try it in five minutes
 
-You need Go, in the version of [`.tool-versions`](../.tool-versions), and a clone of the repository. Run the commands from its root.
+No tools to install: the program is one file, for macOS and Linux.
 
-Start the server without authentication and keep it running:
+### Download
+
+Choose a version from the [releases page](https://github.com/sandrolain/entitybase/releases) and set its number. The second command finds the name of your system:
 
 ```bash
-ENTITYBASE_AUTH_DISABLED=true ENTITYBASE_DATA_DIR=./data/examples go run ./cmd/entitybase serve
+VERSION=1.0.0
+PLATFORM="$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')"
+curl -fLO "https://github.com/sandrolain/entitybase/releases/download/v$VERSION/entitybase_${VERSION}_$PLATFORM.tar.gz"
+curl -fLO "https://github.com/sandrolain/entitybase/releases/download/v$VERSION/SHA256SUMS"
+```
+
+Check that the file is complete. The answer must end with `OK`; on a Linux system without `shasum`, use `sha256sum` with the same options:
+
+```bash
+shasum -a 256 --check --ignore-missing SHA256SUMS
+```
+
+Extract it and enter its directory, which also holds the [examples](../examples/README.md):
+
+```bash
+tar -xzf "entitybase_${VERSION}_$PLATFORM.tar.gz"
+cd "entitybase_${VERSION}_$PLATFORM"
+./entitybase version
+```
+
+If you downloaded the archive with a browser on macOS, the system refuses to open the program, because it is not signed with an Apple certificate. After checking the file as above, remove the mark left by the browser:
+
+```bash
+xattr -d com.apple.quarantine entitybase
+```
+
+To confirm that GitHub built the file from this repository, see [Verify a download](operations.md#verify-a-download). To build the program yourself, see [Development](development.md).
+
+### Publish an entity and use it
+
+Run the commands from the extracted directory. Start the server without authentication and keep it running:
+
+```bash
+ENTITYBASE_AUTH_DISABLED=true ENTITYBASE_DATA_DIR=./data/examples ./entitybase serve
 ```
 
 In a second terminal, publish the `notes` entity from the [examples](../examples/notes/README.md):
 
 ```bash
-go run ./cmd/entitybase apply -f examples/notes/entities
+./entitybase apply -f examples/notes/entities
 ```
 
 Create a note and list what is stored:
@@ -51,11 +86,10 @@ The same server can offer the data to an AI agent through MCP. Follow [Try it lo
 
 ### Add the admin console
 
-The console is a web page included by `task build`, which also needs [Task](https://taskfile.dev/) and [Bun](https://bun.com/). With [mise](https://mise.jdx.dev), `mise install` installs every tool in the right version. Stop the server and run:
+The program includes a web page for administrators, turned off by default. Stop the server and start it again with the console:
 
 ```bash
-task build
-ENTITYBASE_AUTH_DISABLED=true ENTITYBASE_DATA_DIR=./data/examples ENTITYBASE_UI_ENABLED=true ENTITYBASE_UI_WRITES=true bin/entitybase serve
+ENTITYBASE_AUTH_DISABLED=true ENTITYBASE_DATA_DIR=./data/examples ENTITYBASE_UI_ENABLED=true ENTITYBASE_UI_WRITES=true ./entitybase serve
 ```
 
 Open `http://127.0.0.1:8081/ui/` to browse the entity and edit its definition.
@@ -64,7 +98,7 @@ Open `http://127.0.0.1:8081/ui/` to browse the entity and edit its definition.
 
 This part uses Docker Compose with Authelia as Identity Provider. Its credentials are public and for local development only.
 
-Install Docker with Compose, Go, and [Task](https://taskfile.dev/). Stop the trial server first, because both use ports 8080 and 8081. Run the commands below from the repository root. Set up Compose's local environment file:
+It runs from the source code: clone the [repository](https://github.com/sandrolain/entitybase), and install Docker with Compose, Go, and [Task](https://taskfile.dev/). Stop the trial server first, because both use ports 8080 and 8081. Run the commands below from the repository root. Set up Compose's local environment file:
 
 ```bash
 cp deploy/compose/.env.example deploy/compose/.env
@@ -92,7 +126,7 @@ security remove-trusted-cert deploy/compose/.secrets/tls.crt
 
 On other systems, open `https://auth.eb.localhost:8443` in your browser and accept the warning about this certificate. The `curl` commands below name the certificate explicitly, so they need no change.
 
-Local Authelia users are `anna` (in the `admin` group) and `luca`; both use password `Dev-Passw0rd!local`.
+Local Authelia users are `anna` (in the `admin` group) and `luca`; both use password `Dev-Passw0rd!local`. After three wrong passwords Authelia blocks the user for five minutes, and refuses the right password too with the same message: wait before you try again.
 
 ### Get a token and publish the example entities
 
@@ -159,10 +193,10 @@ auth:
   admin_role: entitybase-admin
 ```
 
-Then start the server built by `task build`:
+Then start the server:
 
 ```bash
-bin/entitybase serve --config entitybase.yaml
+./entitybase serve --config entitybase.yaml
 ```
 
 `claims.roles` is the claim that lists the roles in the access token, for example `groups` or `realm_access.roles`. If you use tenant claims, configure a global admin role as well. See [configuration.md](configuration.md) for the supported settings and [rules.md](rules.md) for using subjects, roles, and tenant claims in access rules.

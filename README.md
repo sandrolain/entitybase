@@ -39,7 +39,7 @@ Entitybase fits when:
 
 Look elsewhere when you need built-in user accounts, several servers writing to the same data, or free-form SQL and server-side business logic.
 
-**Status:** version 1.0.0 is being prepared. Until it is published, [build it from source](docs/getting-started.md). The [changelog](CHANGELOG.md) lists what it contains, and [Versions and compatibility](docs/operations.md#versions-and-compatibility) what will stay stable.
+**Status:** ready to [download](docs/getting-started.md#download) for macOS and Linux, or as a container image. Versions follow [compatibility rules](docs/operations.md#versions-and-compatibility), and the [changelog](CHANGELOG.md) lists what each one contains.
 
 ## Features
 

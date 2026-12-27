@@ -18,7 +18,7 @@ The integration tests and the [Compose environment](../deploy/compose/README.md)
 task build
 ```
 
-This compiles the admin console with [Bun](https://bun.com/) and includes it in `bin/entitybase`. `go build` and `go install` alone produce a server without the console. To build the container image `entitybase:dev`:
+This compiles the admin console with [Bun](https://bun.com/) and includes it in `bin/entitybase`. `go build` and `go install` alone produce a server without the console. The guides call the published program `./entitybase`; from the repository root, use `bin/entitybase` in its place. To build the container image `entitybase:dev`:
 
 ```bash
 task docker:build
@@ -56,6 +56,29 @@ This runs lint, tests, and the vulnerability scans of the server and the console
 
 `task check` includes all of them except the integration tests.
 
+## Release
+
+A tag starts the [release workflow](../.github/workflows/release.yml), which runs every check, tries the archives and the image on each platform, and publishes them only if all of it works.
+
+1. In [CHANGELOG.md](../CHANGELOG.md), write the section of the version, with the release date in its title: `## 1.2.0 - 2027-01-31`. A test version such as `1.2.0-rc.1` uses the section of `1.2.0`, which may still say `unreleased`.
+2. Merge into `main` and wait for its checks.
+3. Create the tag on that commit and push it:
+
+   ```bash
+   git tag -a v1.2.0 -m "entitybase v1.2.0"
+   git push origin v1.2.0
+   ```
+
+If a job fails for a temporary reason, run the failed jobs again. Never move the tag of a published version: fix the problem and publish a new one.
+
+To build the archives on your computer, in the ignored directory `dist/`:
+
+```bash
+task release:build VERSION=1.2.0
+```
+
+`dist/` must be empty. The same commit and tools always give identical files.
+
 ## Repository
 
 | Path | Content |
@@ -66,5 +89,6 @@ This runs lint, tests, and the vulnerability scans of the server and the console
 | `docs`, `examples` | User documentation and definitions to try |
 | `deploy/compose` | Local environment with an Identity Provider |
 | `test/integration` | Tests that need Docker |
+| `tools` | Release archives and development token |
 
 The definitions in `examples`, in `deploy/compose`, and the complete ones in the README and in the main guides are published by the Go tests: a change that breaks one of them fails `task test`.

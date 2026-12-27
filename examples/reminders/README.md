@@ -5,7 +5,7 @@ A scheduled webhook: when the time in `remind_at` arrives, Entitybase calls an a
 The server signs with a secret read from its own environment, and refuses to publish the definition when the variable is missing. Start the server with the variable set:
 
 ```bash
-ENTITYBASE_WEBHOOK_SECRET=local-example ENTITYBASE_AUTH_DISABLED=true ENTITYBASE_DATA_DIR=./data/examples go run ./cmd/entitybase serve
+ENTITYBASE_WEBHOOK_SECRET=local-example ENTITYBASE_AUTH_DISABLED=true ENTITYBASE_DATA_DIR=./data/examples ./entitybase serve
 ```
 
 In a second terminal, start the receiver with the same secret:
@@ -17,7 +17,7 @@ ENTITYBASE_WEBHOOK_SECRET=local-example python3 examples/reminders/receiver.py
 In a third terminal, set `API` as described in [Run the commands](../README.md#run-the-commands) and publish the definition:
 
 ```bash
-go run ./cmd/entitybase apply -f examples/reminders/entities
+./entitybase apply -f examples/reminders/entities
 ```
 
 Create a reminder that is already due. The receiver prints it within a few seconds:

@@ -103,6 +103,10 @@ func release(ctx context.Context, version, out string) error {
 	if err != nil {
 		return err
 	}
+	examples, err := exampleFiles(ctx, version)
+	if err != nil {
+		return err
+	}
 	var sums strings.Builder
 	for _, platform := range platforms {
 		binary, err := build(ctx, platform, version)
@@ -110,12 +114,12 @@ func release(ctx context.Context, version, out string) error {
 			return err
 		}
 		base := "entitybase_" + version + "_" + strings.ReplaceAll(platform, "/", "_")
-		data, err := archive(base, modified, []file{
+		data, err := archive(base, modified, append([]file{
 			{"LICENSE", license, 0o644},
-			{"README.md", absoluteLinks(readme, version), 0o644},
+			{"README.md", absoluteLinks(readme, ".", version, inArchive), 0o644},
 			{"THIRD_PARTY_LICENSES.txt", licenses, 0o644},
 			{"entitybase", binary, 0o755},
-		})
+		}, examples...))
 		if err != nil {
 			return err
 		}
@@ -171,14 +175,51 @@ func archive(base string, modified time.Time, files []file) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// absoluteLinks points the links of the README to the repository, because the
-// archive does not contain the pages they lead to.
-func absoluteLinks(readme []byte, version string) []byte {
-	return relativeLink.ReplaceAllFunc(readme, func(match []byte) []byte {
+// exampleFiles returns the examples in the repository, ignoring other files
+// that may be in the directory.
+func exampleFiles(ctx context.Context, version string) ([]file, error) {
+	list, err := output(ctx, nil, "git", "ls-files", "examples")
+	if err != nil {
+		return nil, err
+	}
+	var files []file
+	for name := range strings.Lines(list) {
+		name = strings.TrimSpace(name)
+		data, err := os.ReadFile(name) // #nosec G304 -- file of the repository
+		if err != nil {
+			return nil, err
+		}
+		if path.Ext(name) == ".md" {
+			data = absoluteLinks(data, path.Dir(name), version, inArchive)
+		}
+		files = append(files, file{name, data, 0o644})
+	}
+	if len(files) == 0 {
+		return nil, errors.New("no examples found")
+	}
+	return files, nil
+}
+
+func inArchive(name string) bool {
+	return name == "LICENSE" || name == "README.md" || strings.HasPrefix(name, "examples/")
+}
+
+// absoluteLinks points the relative links of a page in directory dir to the
+// repository, except those to files that keep reports as available.
+func absoluteLinks(page []byte, dir, version string, keep func(string) bool) []byte {
+	return relativeLink.ReplaceAllFunc(page, func(match []byte) []byte {
 		parts := relativeLink.FindSubmatch(match)
 		target := string(parts[2])
 		if strings.Contains(target, "://") || strings.HasPrefix(target, "#") {
 			return match
+		}
+		target, anchor, anchored := strings.Cut(target, "#")
+		target = path.Join(dir, target)
+		if keep(target) {
+			return match
+		}
+		if anchored {
+			target += "#" + anchor
 		}
 		return []byte(string(parts[1]) + repository + "/blob/v" + version + "/" + target)
 	})

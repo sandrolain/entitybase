@@ -7,7 +7,7 @@ Documents with attachments, text search, and a trash that keeps deleted records 
 Publish the definition:
 
 ```bash
-go run ./cmd/entitybase apply -f examples/documents/entities
+./entitybase apply -f examples/documents/entities
 ```
 
 Create a document and attach a file. The type is detected from the content, not from the name:

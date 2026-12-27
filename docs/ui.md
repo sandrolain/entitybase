@@ -6,7 +6,7 @@ The console is served under `/ui/` on the **admin listener**. It is off by defau
 
 ## Requirements
 
-- A binary that includes the console: one built with `task build`, or the container image. `go build` and `go install` alone produce a binary without it, and that binary refuses to start when `ui.enabled` is true.
+- A binary that includes the console: a published one, one built with `task build`, or the container image. `go build` and `go install` alone produce a binary without it, and that binary refuses to start when `ui.enabled` is true.
 - An OpenID Connect identity provider, unless authentication is disabled for local use.
 - A page address that is HTTPS or loopback. Browsers do not offer the functions needed to sign in on other plain HTTP addresses.
 

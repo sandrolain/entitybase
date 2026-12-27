@@ -4,18 +4,18 @@ Entitybase includes a [Model Context Protocol](https://modelcontextprotocol.io/)
 
 ## Try it locally
 
-This uses a server without authentication, so the agent sees every record. Run the commands from the repository root; if the server of [Getting started](getting-started.md) is running, stop it first.
+This uses a server without authentication, so the agent sees every record. [Download Entitybase](getting-started.md#download) and run the commands from its directory; if the server of that guide is running, stop it first.
 
 Start the server with MCP and its write tools enabled:
 
 ```bash
-ENTITYBASE_AUTH_DISABLED=true ENTITYBASE_DATA_DIR=./data/examples ENTITYBASE_MCP_ENABLED=true ENTITYBASE_MCP_WRITES=true go run ./cmd/entitybase serve
+ENTITYBASE_AUTH_DISABLED=true ENTITYBASE_DATA_DIR=./data/examples ENTITYBASE_MCP_ENABLED=true ENTITYBASE_MCP_WRITES=true ./entitybase serve
 ```
 
 In a second terminal, publish an entity to work on:
 
 ```bash
-go run ./cmd/entitybase apply -f examples/notes/entities
+./entitybase apply -f examples/notes/entities
 ```
 
 Connect your client to `http://127.0.0.1:8080/mcp`. For example, with Claude Code:
