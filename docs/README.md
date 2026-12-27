@@ -4,6 +4,7 @@
 
 - [Getting started](getting-started.md): a quick trial, then users and access rules.
 - [Examples](../examples/README.md): notes, shared tasks, documents, reminders, and multi-tenant data.
+- [Connect an agent](mcp.md): give an AI agent access to your data through MCP.
 
 ## Model your data
 
@@ -16,7 +17,6 @@
 - [Incremental sync](sync.md): keeping a local copy up to date.
 - [Files](files.md): attachments.
 - [Webhooks](webhooks.md): events and scheduled notifications.
-- [MCP server](mcp.md): access for agents.
 
 ## Run it
 
@@ -24,3 +24,7 @@
 - [Admin console](ui.md): a web page for administrators, with an optional editor for definitions.
 - [Operations](operations.md): deployment, backup, metrics and limits.
 - [Compose environment](../deploy/compose/README.md): the local development setup.
+
+## Contribute
+
+- [Development](development.md): building from source, checks, and the layout of the repository.

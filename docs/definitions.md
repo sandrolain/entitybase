@@ -116,5 +116,3 @@ Entitybase checks the proposed definition against existing records and dependent
 ## Client-chosen IDs
 
 Use `PUT /api/v1/entities/{entity}/{id}` to create a record with a client-chosen canonical lowercase UUIDv7. The request uses the entity's normal create rules, defaults, read-only fields, and unique constraints. Repeating the same canonical JSON input as the same identity returns the existing result; using the ID for different input or an ID already used by another creation returns a conflict. Deleted IDs cannot be reused. See [api.md](api.md) and [sync.md](sync.md).
-
-For broader use, see [api.md](api.md), [sync.md](sync.md), [files.md](files.md), [webhooks.md](webhooks.md), [mcp.md](mcp.md), [configuration.md](configuration.md), and [operations.md](operations.md).

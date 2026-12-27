@@ -32,4 +32,6 @@ export API=http://127.0.0.1:8080/api/v1/entities
 
 They send `ENTITYBASE_TOKEN`; a server without authentication ignores it. Records are created with `PUT` and a fixed ID, so repeating a command is safe.
 
+To let an AI agent use the same data, see [Connect an agent](../docs/mcp.md).
+
 The examples are independent, but `team-tasks` uses entity names that also exist in the Compose definitions. Publishing it there creates a new version of those entities.

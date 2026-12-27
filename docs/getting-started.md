@@ -45,6 +45,10 @@ Edit `examples/notes/entities/notes.json`, for example by adding a property to t
 
 Use this mode only for local tests.
 
+### Connect an agent
+
+The same server can offer the data to an AI agent through MCP. Follow [Try it locally](mcp.md#try-it-locally): it takes one more setting and one command.
+
 ### Add the admin console
 
 The console is a web page included by `task build`, which also needs [Task](https://taskfile.dev/) and [Bun](https://bun.com/). With [mise](https://mise.jdx.dev), `mise install` installs every tool in the right version. Stop the server and run:
@@ -80,13 +84,13 @@ Compose serves the browser endpoints over HTTPS using a self-signed certificate.
 security add-trusted-cert -r trustRoot -p ssl -k ~/Library/Keychains/login.keychain-db deploy/compose/.secrets/tls.crt
 ```
 
-Remove that trust entry with:
+If the certificate is regenerated, trust the new certificate again. When you no longer need it, remove the trust entry with:
 
 ```bash
 security remove-trusted-cert deploy/compose/.secrets/tls.crt
 ```
 
-On Linux and Windows, import `deploy/compose/.secrets/tls.crt` as a trusted authority in your browser, or in the system certificate store, and remove it when you finish. If the certificate is regenerated, trust the new certificate again.
+On other systems, open `https://auth.eb.localhost:8443` in your browser and accept the warning about this certificate. The `curl` commands below name the certificate explicitly, so they need no change.
 
 Local Authelia users are `anna` (in the `admin` group) and `luca`; both use password `Dev-Passw0rd!local`.
 
@@ -143,4 +147,22 @@ task compose:down
 
 ## Use your own identity provider
 
-Configure Entitybase with your provider's issuer, audience, and JWKS endpoint, and map the provider's role claim if needed. Configure an admin role for definition publishing and, if you use tenant claims, a global admin role as well. See [configuration.md](configuration.md) for the supported settings and [rules.md](rules.md) for using subjects, roles, and tenant claims in access rules.
+The smallest configuration names the issuer, the audience, the keys, and the role of the administrators. Save it as `entitybase.yaml`, with the values of your provider:
+
+```yaml
+auth:
+  issuer: https://identity.example.com
+  audience: entitybase
+  jwks_url: https://identity.example.com/.well-known/jwks.json
+  claims:
+    roles: roles
+  admin_role: entitybase-admin
+```
+
+Then start the server built by `task build`:
+
+```bash
+bin/entitybase serve --config entitybase.yaml
+```
+
+`claims.roles` is the claim that lists the roles in the access token, for example `groups` or `realm_access.roles`. If you use tenant claims, configure a global admin role as well. See [configuration.md](configuration.md) for the supported settings and [rules.md](rules.md) for using subjects, roles, and tenant claims in access rules.

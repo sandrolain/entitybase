@@ -5,16 +5,36 @@
 
 # Entitybase
 
-A single-binary REST backend on SQLite for people who already have an Identity Provider. You describe your entities in JSON, Entitybase serves them with validation and per-record access rules.
+A single-binary backend on SQLite for applications **and AI agents**, for people who already have an Identity Provider. You describe your entities in JSON; Entitybase serves them through a REST API and a built-in [MCP](https://modelcontextprotocol.io/) server, with validation and per-record access rules.
+
+**[Get started](docs/getting-started.md)** · **[Connect an agent](docs/mcp.md)** · **[Examples](examples/README.md)** · **[Documentation](docs/README.md)**
 
 ![The admin console editing the fields of an entity](docs/assets/console.jpg)
+
+## Built for agents, with your rules
+
+Turn MCP on, publish an entity, and any MCP client can use it: there is no server to write and no tool to describe. The agent discovers the entities, reads their schema, and works on the records through the same checks as every other client.
+
+- **The agent is a user, not an administrator.** Each call carries a token of your Identity Provider, and sees only the records the access rules allow to that user and tenant.
+- **Read-only until you decide.** Reading and searching come first; creating, updating and deleting need a separate setting.
+- **Separate tokens.** MCP has its own audience: a token issued only for MCP does not open the REST API, and the reverse.
+- **Validated writes.** What an agent sends must match the JSON Schema, the unique values and the rules, or it is refused with the reason.
+- **Definitions stay out of reach.** No tool changes schemas, rules or settings.
+
+| Tool | What the agent can do |
+|---|---|
+| `list_entities`, `describe_entity` | Discover the data and its schema |
+| `query`, `get` | Filter, sort, search, and follow relations |
+| `create`, `update`, `delete` | Change records, only when writes are enabled |
+
+It works over HTTP for remote agents, and over standard input and output for a local one. [Connect an agent](docs/mcp.md) in a few minutes.
 
 ## Is it for you?
 
 Entitybase fits when:
 
 - you already have an Identity Provider that issues JWTs, such as Authelia, Keycloak, Auth0, or Entra ID;
-- you want a REST API over structured records without writing a backend for each entity;
+- you want an API, for people and agents, over structured records without writing a backend for each entity;
 - one server with a local disk is enough.
 
 Look elsewhere when you need built-in user accounts, several servers writing to the same data, or free-form SQL and server-side business logic.
@@ -27,7 +47,8 @@ Look elsewhere when you need built-in user accounts, several servers writing to 
 - **Access rules per record:** deny by default, evaluated against the JWT claims, with optional tenant isolation.
 - **REST API:** CRUD, filtering, sorting, cursor pagination, relations and expansion, substring and full-text search.
 - **Client support:** incremental sync, trash and restore, idempotent creation with client-chosen IDs.
-- **Attachments, webhooks and MCP:** files stored on disk, signed webhooks through an outbox, a Model Context Protocol server for agents.
+- **MCP server:** the same data and rules for agents, read-only by default.
+- **Attachments and webhooks:** files stored on disk, signed webhooks through an outbox.
 - **Admin console:** an optional web page to inspect definitions, invalid records and webhook deliveries, and to edit and publish definitions when you allow it.
 - **Operations:** one static binary with no CGO, backup and restore, OpenTelemetry traces and metrics.
 
@@ -59,39 +80,16 @@ A definition:
 }
 ```
 
-Once published, each user sees and edits only their own notes:
+Once published, each user sees and edits only their own notes, from an application:
 
 ```bash
-curl -X POST http://127.0.0.1:8080/api/v1/entities/notes -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{"title":"Hello"}'
+curl -X POST http://127.0.0.1:8080/api/v1/entities/notes \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"title":"Hello"}'
 ```
 
-## Get started
-
-- [Try it in five minutes](docs/getting-started.md#try-it-in-five-minutes), with only Go installed.
-- [Run it with users and access rules](docs/getting-started.md#run-it-with-users-and-access-rules), with Docker Compose and a local Identity Provider.
-- [Browse the examples](examples/README.md): definitions to publish and commands to copy.
-
-To build the binary (tool versions are pinned in `.tool-versions`, managed by [mise](https://mise.jdx.dev)):
-
-```bash
-mise install
-task build
-```
-
-## Documentation
-
-See the [documentation index](docs/README.md).
-
-## Development
-
-```bash
-task check
-task test:integration
-```
-
-`task check` runs lint, tests and the vulnerability scans of the server and the admin console; the integration tests need Docker.
-
-`task build` compiles the admin console with [Bun](https://bun.com/) and includes it in `bin/entitybase`. `go build` and `go install` alone produce a server without the console. The tool versions are in [`.tool-versions`](.tool-versions).
+and an agent acting for that user finds the same notes with the `query` tool.
 
 ## License
 
