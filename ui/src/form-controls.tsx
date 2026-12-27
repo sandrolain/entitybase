@@ -2,7 +2,7 @@ import { type ReactNode, type Ref, useId, useState } from "react";
 
 export const buttonStyle =
   "min-h-9 rounded-md border bg-card px-3 text-sm font-medium hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50";
-const controlStyle =
+export const controlStyle =
   "w-full rounded-md border bg-background px-3 py-1.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring aria-invalid:border-destructive";
 
 interface TextFieldProps {
@@ -108,11 +108,13 @@ export function SelectField({
   label,
   value,
   options,
+  labels,
   onChange,
 }: {
   label: string;
   value: string;
   options: readonly string[];
+  labels?: Record<string, string>;
   onChange: (value: string) => void;
 }) {
   const id = useId();
@@ -128,7 +130,9 @@ export function SelectField({
         className={controlStyle}
       >
         {options.map((option) => (
-          <option key={option}>{option}</option>
+          <option key={option} value={option}>
+            {labels?.[option] ?? option}
+          </option>
         ))}
       </select>
     </div>

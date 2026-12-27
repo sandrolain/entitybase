@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useBlocker } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ApiError, apiGetEntity, isEntityName } from "./api";
+import { ApiError, apiGetEntities, apiGetEntity, isEntityName } from "./api";
 import type { AppConfig } from "./config";
 import { CopyButton } from "./copy-button";
 import { type Draft, readDraft, removeDraft, writeDraft } from "./drafts";
@@ -72,6 +72,7 @@ export function EntityEditorPage({
     return (
       <Workspace
         key="new"
+        config={config}
         subject={subject}
         entity={null}
         current={{ text: NEW_DEFINITION, version: 0 }}
@@ -117,6 +118,7 @@ function PublishedEntity({
     return <LoadingState label="Loading entity…" />;
   return (
     <Workspace
+      config={config}
       subject={subject}
       entity={name}
       current={{
@@ -128,6 +130,7 @@ function PublishedEntity({
 }
 
 interface WorkspaceProps {
+  config: AppConfig;
   subject: string;
   entity: string | null;
   current: { text: string; version: number };
@@ -155,6 +158,7 @@ function Workspace(props: WorkspaceProps) {
     );
   return (
     <DefinitionEditor
+      config={props.config}
       subject={subject}
       entity={entity}
       current={current}
@@ -204,6 +208,7 @@ function DraftChoice({
 }
 
 function DefinitionEditor({
+  config,
   subject,
   entity,
   current,
@@ -215,6 +220,20 @@ function DefinitionEditor({
     caret: 0,
   });
   const { text, base } = history;
+  // Relations point to these entities, and their rules can use our fields.
+  const { data: published } = useQuery({
+    queryKey: ["entities"],
+    queryFn: ({ signal }) =>
+      apiGetEntities({
+        fetcher: fetch,
+        signal,
+        authDisabled: config.auth_disabled,
+      }),
+  });
+  const entities = useMemo(
+    () => published?.filter((item) => item.status === "active") ?? null,
+    [published],
+  );
   const editor = useRef<JsonEditorHandle>(null);
   const [stored, setStored] = useState(true);
   const problem = useMemo(() => definitionProblem(text), [text]);
@@ -355,6 +374,7 @@ function DefinitionEditor({
         definition ? (
           <FieldsEditor
             definition={definition}
+            entities={entities}
             isNew={entity === null}
             onChange={(next, typing) =>
               history.change({ text: formatJson(next), base, caret: 0 }, typing)

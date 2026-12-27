@@ -1,5 +1,6 @@
 import { ArrowDown, ArrowUp, ChevronRight } from "lucide-react";
-import { createContext, use, useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { EditingContext, JsonOnly, useEditing } from "./editing";
 import {
   addField,
   canBeReadOnly,
@@ -29,6 +30,16 @@ import {
   setRequired,
 } from "./field-model";
 import {
+  brokenReferences,
+  collectFields,
+  fieldPathOf,
+  type OtherEntity,
+  type Reference,
+  removeReferences,
+  renameReferences,
+  usesOf,
+} from "./field-references";
+import {
   buttonStyle,
   CheckField,
   Note,
@@ -41,6 +52,7 @@ import {
   type JsonPath,
   setIn,
 } from "./json-document";
+import { PartsEditor } from "./parts-editor";
 
 const FORMATS = [
   "date-time",
@@ -55,36 +67,42 @@ const FORMATS = [
   "uuid",
 ];
 
-interface Editing {
-  /** Replaces one part of the definition. */
-  edit: (path: JsonPath, next: unknown, typing?: boolean) => void;
-  openJson: (path: JsonPath) => void;
-}
-const EditingContext = createContext<Editing | null>(null);
-function useEditing(): Editing {
-  const editing = use(EditingContext);
-  if (!editing) throw new Error("Editing context is missing");
-  return editing;
-}
+const VISUAL = [
+  "name",
+  "schema",
+  "relations",
+  "defaults",
+  "indexes",
+  "unique",
+  "search",
+];
 
 export function FieldsEditor({
   definition,
+  entities,
   isNew,
   onChange,
   openJson,
 }: {
   definition: JsonObject;
+  entities: OtherEntity[] | null;
   isNew: boolean;
   onChange: (next: unknown, typing: boolean) => void;
   openJson: (path: JsonPath) => void;
 }) {
   const schema = definition.schema;
-  const others = Object.keys(definition).filter(
-    (key) => key !== "name" && key !== "schema",
+  const others = Object.keys(definition).filter((key) => !VISUAL.includes(key));
+  const fields = useMemo(() => collectFields(schema), [schema]);
+  const broken = useMemo(
+    () => brokenReferences(definition, entities ?? []),
+    [definition, entities],
   );
   return (
     <EditingContext
       value={{
+        definition,
+        entities,
+        replace: (next) => onChange(next, false),
         edit: (path, next, typing = false) =>
           onChange(setIn(definition, path, next), typing),
         openJson,
@@ -105,6 +123,7 @@ export function FieldsEditor({
             />
           </div>
         )}
+        <BrokenReferences references={broken} />
         <section aria-labelledby="fields-heading" className="space-y-3">
           <h2 id="fields-heading" className="text-sm font-semibold">
             Fields
@@ -120,10 +139,12 @@ export function FieldsEditor({
             </JsonOnly>
           )}
         </section>
+        {isJsonObject(schema) && schema.type === "object" && (
+          <PartsEditor fields={fields} />
+        )}
         {others.length > 0 && (
           <p className="text-sm text-muted-foreground">
-            Only in the JSON view: {others.join(", ")}. If they use a field that
-            you rename or delete, update them there.
+            Only in the JSON view: {others.join(", ")}.
           </p>
         )}
       </div>
@@ -131,20 +152,61 @@ export function FieldsEditor({
   );
 }
 
-function JsonOnly({ path, children }: { path: JsonPath; children: string }) {
-  const { openJson } = useEditing();
+function BrokenReferences({ references }: { references: Reference[] }) {
+  const places = new Map<string, { path: JsonPath; names: string[] }>();
+  for (const { where, entity, field, path } of references) {
+    const place = places.get(where) ?? { path, names: [] };
+    place.names.push(entity === null ? field : `${entity}.${field}`);
+    places.set(where, place);
+  }
   return (
-    <Note>
-      <span>{children}</span>
-      <button
-        type="button"
-        className={buttonStyle}
-        onClick={() => openJson(path)}
-      >
-        Edit in JSON
-      </button>
-    </Note>
+    <div role="status">
+      {references.length > 0 && (
+        <div className="space-y-3 rounded-lg border border-destructive/40 bg-card p-4">
+          <p className="text-sm font-medium">
+            These parts use fields that do not exist. Correct them before you
+            publish.
+          </p>
+          <ul className="space-y-2">
+            {[...places].map(([where, { path, names }]) => {
+              const text = `${where}: ${names.join(", ")}`;
+              return (
+                <li key={where}>
+                  {path.length > 0 ? (
+                    <JsonOnly path={path}>{text}</JsonOnly>
+                  ) : (
+                    <Note>{text} (change it in that entity)</Note>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+    </div>
   );
+}
+
+/** Tells what else changes with the field, when something uses it. */
+function deletionQuestion(name: string, uses: Reference[]): string | null {
+  if (uses.length === 0) return null;
+  const places = (linked: boolean) =>
+    [
+      ...new Set(
+        uses.filter((use) => use.linked === linked).map((use) => use.where),
+      ),
+    ]
+      .map((where) => `\n- ${where}`)
+      .join("");
+  const removed = places(true);
+  const manual = places(false);
+  return [
+    `Delete ${name}? It is still in use.`,
+    removed && `These parts will be removed with it:${removed}`,
+    manual && `You will have to correct these parts yourself:${manual}`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 function HiddenSettings({
@@ -172,7 +234,7 @@ function FieldList({
   path: JsonPath;
   level: number;
 }) {
-  const { edit } = useEditing();
+  const { definition, entities, edit, replace } = useEditing();
   const [open, setOpen] = useState<string | null>(null);
   const [focus, setFocus] = useState<string | null>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -220,7 +282,14 @@ function FieldList({
               open={open === field.name}
               toggle={() => setOpen(open === field.name ? null : field.name)}
               rename={(name) => {
-                edit(path, renameField(schema, field.name, name));
+                const next = setIn(
+                  definition,
+                  path,
+                  renameField(schema, field.name, name),
+                ) as JsonObject;
+                const from = fieldPathOf([...path, "properties", field.name]);
+                const to = from?.replace(/[^.]+$/, name);
+                replace(from && to ? renameReferences(next, from, to) : next);
                 setOpen(name);
               }}
               move={(step) => {
@@ -237,7 +306,20 @@ function FieldList({
               }}
               duplicate={() => show(duplicateField(schema, field.name))}
               remove={() => {
-                edit(path, removeField(schema, field.name));
+                const used = fieldPathOf([...path, "properties", field.name]);
+                const question =
+                  used &&
+                  deletionQuestion(
+                    used,
+                    usesOf(definition, entities ?? [], used),
+                  );
+                if (question && !window.confirm(question)) return;
+                const next = setIn(
+                  definition,
+                  path,
+                  removeField(schema, field.name),
+                ) as JsonObject;
+                replace(used ? removeReferences(next, used) : next);
                 setOpen(null);
                 setFocus("button");
               }}

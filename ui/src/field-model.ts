@@ -22,7 +22,7 @@ export type FieldType = (typeof FIELD_TYPES)[number];
 export const MAX_LEVEL = 4;
 
 const NAME = /^[a-z][a-z0-9_]{0,62}$/;
-const RESERVED_FIELDS = new Set([
+export const RESERVED_FIELDS = new Set([
   "id",
   "tenant_id",
   "invalid_since",

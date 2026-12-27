@@ -21,11 +21,13 @@ const published =
   '{"name":"tasks","schema":{"type":"object","properties":{"n":{"type":"integer","maximum":9007199254740993}}}}';
 let subject: string;
 let version: number;
+let listed: string | null;
 const confirm = vi.fn();
 
 beforeEach(() => {
   subject = "anna";
   version = 3;
+  listed = null;
   sessionStorage.clear();
   confirm.mockReset().mockReturnValue(true);
   vi.stubGlobal("confirm", confirm);
@@ -38,7 +40,7 @@ beforeEach(() => {
           ? JSON.stringify({ subject, can_publish: true })
           : path === "/_admin/v1/entities/tasks"
             ? `${entity},"versions":[${entity}}]}`
-            : `[${entity}}]`;
+            : (listed ?? `[${entity}}]`);
       return Promise.resolve(new Response(body));
     }),
   );
@@ -474,5 +476,160 @@ describe("visual editor", () => {
     expect(Object.keys(result.properties)).toEqual(
       Object.keys(target.properties),
     );
+  });
+});
+
+describe("other parts of the definition", () => {
+  const project = JSON.stringify({
+    name: "tasks",
+    schema: {
+      type: "object",
+      required: ["owner"],
+      properties: {
+        owner: { type: "string" },
+        parent: { type: "string" },
+        tags: { type: "array", items: { type: "string" } },
+        size: { type: "integer" },
+        state: { type: "string", enum: ["open", "closed"] },
+        place: {
+          type: "object",
+          properties: { city: { type: "string" } },
+        },
+      },
+    },
+  });
+  const load = async (text = project) => {
+    const item = (name: string, definition: string) =>
+      `{"name":"${name}","version":1,"status":"active","definition":${definition},"hash":"h","created_at":"2026-01-01T00:00:00Z"}`;
+    listed = `[${item("tasks", published)},${item(
+      "notes",
+      '{"name":"notes","schema":{"type":"object","properties":{"task":{"type":"string"}}},"relations":{"task":{"entity":"tasks","kind":"one"}},"rules":{"read":"task.owner = $auth.sub"}}',
+    )}]`;
+    open();
+    type(await editor(), text);
+    fireEvent.click(button("Fields"));
+    await screen.findByRole("heading", { name: "Indexes" });
+  };
+  const select = (name: string | RegExp) =>
+    screen.getByRole<HTMLSelectElement>("combobox", { name });
+  const add = (list: string, field: string, action = "Add") => {
+    type(select(list), field);
+    fireEvent.click(button(`${action}: ${list}`));
+  };
+  const options = (name: string) =>
+    [...select(name).options].slice(1).map((option) => option.value);
+  const result = async () => JSON.parse((await editor()).value);
+
+  it("builds every part and offers only the fields that fit", async () => {
+    await load();
+    expect(options("Field for a new index")).toEqual([
+      "owner",
+      "parent",
+      "tags",
+      "size",
+      "state",
+      "place.city",
+    ]);
+    add("Field for a new index", "owner", "Add index");
+    expect(options("Another field for index 1")).not.toContain("tags");
+    add("Another field for index 1", "size");
+    add("Field for a new index", "place.city", "Add index");
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Ignore upper and lower case" }),
+    );
+    expect(options("Field for a new constraint")).not.toContain("tags");
+    add("Field for a new constraint", "size", "Add constraint");
+    expect(options("Field for the text search")).toEqual([
+      "owner",
+      "parent",
+      "state",
+      "place.city",
+    ]);
+    add("Field for the text search", "owner");
+    add("Field for a new default value", "owner", "Add default");
+    type(select("Source of owner"), "$auth.sub");
+    add("Field for a new default value", "state", "Add default");
+    add("Field for a new default value", "size", "Add default");
+    type(screen.getByRole("textbox", { name: "Value of size" }), "7");
+    expect(options("Field for a new relation")).toEqual([
+      "owner",
+      "parent",
+      "tags",
+      "state",
+    ]);
+    add("Field for a new relation", "parent", "Add relation");
+    expect(screen.getByText("Choose an entity.")).toBeTruthy();
+    type(select("Entity of parent"), "tasks");
+    type(select(/record of parent is deleted/), "cascade");
+    add("Field for a new relation", "tags", "Add relation");
+    type(select("Entity of tags"), "notes");
+    const { schema: _, name: __, ...parts } = await result();
+    expect(parts).toEqual({
+      indexes: [["owner", "size"], { fields: ["place.city"], fold: true }],
+      unique: [["size"]],
+      search: ["owner"],
+      defaults: { owner: "$auth.sub", state: "open", size: 7 },
+      relations: {
+        parent: { entity: "tasks", kind: "one", onDelete: "cascade" },
+        tags: { entity: "notes", kind: "many" },
+      },
+    });
+  });
+
+  it("removes entries, empty parts, and keeps the focus", async () => {
+    await load(
+      project.replace(
+        /}$/,
+        ',"indexes":[["owner","size"]],"search":["owner"]}',
+      ),
+    );
+    fireEvent.click(button("Remove owner from index 1"));
+    fireEvent.click(button("Remove owner from text search"));
+    expect(document.activeElement?.tagName).toBe("SECTION");
+    const next = await result();
+    expect(next.indexes).toEqual(["size"]);
+    expect(next.search).toBeUndefined();
+  });
+
+  it("follows a renamed field and lists what is left to correct", async () => {
+    await load(
+      project.replace(
+        /}$/,
+        ',"indexes":["owner"],"rules":{"read":"owner = $auth.sub"}}',
+      ),
+    );
+    expect(screen.queryByText(/do not exist/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^owner string/ }));
+    const name = screen.getByRole("textbox", { name: "Name" });
+    type(name, "author");
+    fireEvent.blur(name);
+    expect(screen.getByText("read rule: owner")).toBeTruthy();
+    expect(screen.getByText(/entity notes, read rule: owner/)).toBeTruthy();
+    fireEvent.click(button("Undo"));
+    expect(screen.queryByText(/do not exist/)).toBeNull();
+    fireEvent.click(button("Redo"));
+    const next = await result();
+    expect(next.indexes).toEqual(["author"]);
+    expect(next.schema.required).toEqual(["author"]);
+  });
+
+  it("asks before deleting a field that is in use", async () => {
+    await load(
+      project.replace(
+        /}$/,
+        ',"indexes":[["size","owner"],"size"],"rules":{"read":"owner = $auth.sub"}}',
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^owner string/ }));
+    confirm.mockReturnValue(false);
+    fireEvent.click(button("Delete field"));
+    const question = confirm.mock.calls[0]?.[0];
+    expect(question).toMatch(
+      /removed with it:\n- index on size \+ owner\n\nYou will.*:\n- read rule\n- entity notes, read rule$/,
+    );
+    expect(button("Delete field")).toBeTruthy();
+    confirm.mockReturnValue(true);
+    fireEvent.click(button("Delete field"));
+    expect((await result()).indexes).toEqual(["size"]);
   });
 });
