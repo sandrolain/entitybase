@@ -292,7 +292,7 @@ func TestBackupRetryClearsFilesStateWhenLaterSnapshotHasNoBlobs(t *testing.T) {
 	live := openMaintenanceTestDB(t, livePath)
 	defer func() { _ = live.Close() }()
 	const id = "018f47a1-7b2c-7abc-8def-0123456789ab"
-	data := bytes.Repeat([]byte{0x5a}, 16<<20)
+	data := []byte("live file")
 	hash := fmt.Sprintf("%x", sha256.Sum256(data))
 	if _, err := live.writer.Exec("INSERT INTO record_files(id,entity,record_id,field,name,content_type,size,sha256,created_at) VALUES(?,?,?,?,?,?,?,?,?)", id, "notes", "r1", "f", "a", "text/plain", len(data), hash, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 		t.Fatal(err)
@@ -308,29 +308,24 @@ func TestBackupRetryClearsFilesStateWhenLaterSnapshotHasNoBlobs(t *testing.T) {
 	}
 
 	backup := filepath.Join(dir, "backup.db")
-	watchDone := make(chan error, 1)
-	go func() {
-		deadline := time.Now().Add(10 * time.Second)
-		for time.Now().Before(deadline) {
-			matches, _ := filepath.Glob(filepath.Join(dir, ".entitybase-backup-*", "snapshot.files", "*", ".*.tmp-*"))
-			if len(matches) > 0 {
-				if err := os.Truncate(blobPath, 0); err != nil {
-					watchDone <- err
-					return
-				}
-				_, err := live.writer.Exec("DELETE FROM record_files WHERE id=?", id)
-				watchDone <- err
-				return
-			}
-			time.Sleep(time.Millisecond)
+	copies := 0
+	err := backupWithFiles(t.Context(), livePath, backup, filesDir, 0, func(ctx context.Context, source, destination string, blobs []backupBlob, preserve bool) error {
+		copies++
+		// The record and its file disappear while the first copy runs, after
+		// it has already staged something.
+		if err := copyBlobs(ctx, source, destination, blobs, preserve); err != nil {
+			return err
 		}
-		watchDone <- fmt.Errorf("did not observe first blob copy")
-	}()
-	if err := BackupWithFiles(t.Context(), livePath, backup, filesDir, 0); err != nil {
+		if _, err := live.writer.ExecContext(ctx, "DELETE FROM record_files WHERE id=?", id); err != nil {
+			return err
+		}
+		return errors.New("the live file changed")
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := <-watchDone; err != nil {
-		t.Fatal(err)
+	if copies != 1 {
+		t.Errorf("files copied %d times, want 1", copies)
 	}
 	if _, err := os.Stat(backup + ".files"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("backup published stale files directory: %v", err)

@@ -26,6 +26,14 @@ func Backup(ctx context.Context, source, destination string, timeout time.Durati
 // BackupWithFiles includes blobs referenced by each database snapshot. A missing
 // live blob can mean the server's collector raced the snapshot; retry it.
 func BackupWithFiles(ctx context.Context, source, destination, liveFiles string, timeout time.Duration) error {
+	return backupWithFiles(ctx, source, destination, liveFiles, timeout, copyBlobs)
+}
+
+type copyBlobsFunc func(ctx context.Context, source, destination string, blobs []backupBlob, preserveExisting bool) error
+
+// backupWithFiles takes the copy function so that tests can change the live
+// data between a snapshot and its copy.
+func backupWithFiles(ctx context.Context, source, destination, liveFiles string, timeout time.Duration, copyFiles copyBlobsFunc) error {
 	if _, err := os.Lstat(destination); err == nil {
 		return fmt.Errorf("backup destination %q already exists: %w", destination, os.ErrExist)
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -60,7 +68,7 @@ func BackupWithFiles(ctx context.Context, source, destination, liveFiles string,
 			break
 		}
 		hasFiles = true
-		if err := copyBlobs(ctx, liveFiles, stagedFiles, blobs, false); err == nil {
+		if err := copyFiles(ctx, liveFiles, stagedFiles, blobs, false); err == nil {
 			break
 		} else if attempt == 4 {
 			return fmt.Errorf("copy backup files after 5 snapshots: %w", err)
