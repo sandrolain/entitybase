@@ -94,7 +94,7 @@ Entitybase does not start a sign-in for the client: obtain the token from your p
 entitybase mcp --config ./entitybase.yaml
 ```
 
-The command opens the data directory directly, so it cannot run while a server uses the same directory. When a server is running, connect over HTTP instead. It also needs a valid token: with authentication disabled its tools answer "authentication failed", so use HTTP for a trial without users.
+The command opens the data directory directly, so it cannot run while a server uses the same directory. When a server is running, connect over HTTP instead. With `auth.disabled: true` no token is needed, and the client sees every record.
 
 ## Give an agent the right access
 

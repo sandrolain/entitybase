@@ -70,7 +70,11 @@ func requireToken(next http.Handler) http.Handler {
 
 // MCPStdio serves MCP on standard input and output, for local development. It
 // opens the data directory itself, so no server may be running on it.
-func MCPStdio(ctx context.Context, c config.Config, version string) (err error) {
+func MCPStdio(ctx context.Context, c config.Config, version string) error {
+	return serveLocalMCP(ctx, c, version, &sdk.StdioTransport{})
+}
+
+func serveLocalMCP(ctx context.Context, c config.Config, version string, transport sdk.Transport) (err error) {
 	if !c.MCP.Enabled {
 		return errors.New("mcp.enabled is false")
 	}
@@ -88,9 +92,9 @@ func MCPStdio(ctx context.Context, c config.Config, version string) (err error) 
 	if _, err := identity(ctx); err != nil {
 		return fmt.Errorf("%s is not a valid token for the MCP audience: %w", mcpTokenEnv, err)
 	}
-	var limiter *auth.Limiter
-	if !c.RateLimit.Disabled {
-		limiter = auth.NewLimiter(c.RateLimit.RequestsPerSecond, c.RateLimit.Burst)
+	// As over HTTP, there is no subject to limit when authentication is disabled.
+	if !c.RateLimit.Disabled && !c.Auth.Disabled {
+		limiter := auth.NewLimiter(c.RateLimit.RequestsPerSecond, c.RateLimit.Burst)
 		original := identity
 		identity = func(ctx context.Context) (context.Context, error) {
 			verified, err := original(ctx)
@@ -122,7 +126,7 @@ func MCPStdio(ctx context.Context, c config.Config, version string) (err error) 
 		defer cancel()
 		err = errors.Join(err, sink.Close(stop))
 	}()
-	err = mcp.New(mcpOptions(c, cat, sink, version)).Run(ctx, &sdk.StdioTransport{}, identity)
+	err = mcp.New(mcpOptions(c, cat, sink, version)).Run(ctx, transport, identity)
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}

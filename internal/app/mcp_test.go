@@ -260,3 +260,83 @@ func TestMCPToolsFollowRules(t *testing.T) {
 	call(t, alice, "delete", key, false)
 	call(t, alice, "get", key, true)
 }
+
+func TestLocalMCPWithoutAuthentication(t *testing.T) {
+	c := testConfig(t)
+	c.MCP.Enabled, c.MCP.Writes = true, true
+	c.RateLimit.RequestsPerSecond, c.RateLimit.Burst = 0.01, 1
+	publishNotes(t, c)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	local, remote := sdk.NewInMemoryTransports()
+	done := make(chan error, 1)
+	go func() { done <- serveLocalMCP(ctx, c, "test", local) }()
+	session, err := sdk.NewClient(&sdk.Implementation{Name: "test", Version: "1"}, nil).Connect(ctx, remote, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := call(t, session, "list_entities", nil, false); !strings.Contains(out, "notes") {
+		t.Errorf("list_entities = %s", out)
+	}
+	call(t, session, "create", map[string]any{"entity": "notes", "data": map[string]any{"title": "Hello"}}, false)
+	if out := call(t, session, "query", map[string]any{"entity": "notes"}, false); !strings.Contains(out, "Hello") {
+		t.Errorf("query = %s", out)
+	}
+	if err := session.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("local server did not stop")
+	}
+}
+
+func TestLocalMCPRequiresATokenWithAuthentication(t *testing.T) {
+	c := testConfig(t)
+	c.MCP.Enabled, c.MCP.Audience = true, "mcp"
+	c.Auth.Disabled = false
+	c.Auth.Issuer, c.Auth.Audience, c.Auth.AdminRole = "https://issuer.example", "entitybase", "admin"
+	c.Auth.JWKSFile = filepath.Join(t.TempDir(), "jwks.json")
+	if err := os.WriteFile(c.Auth.JWKSFile, []byte(`{"keys":[{"kty":"OKP","crv":"Ed25519","kid":"a","alg":"EdDSA","use":"sig","x":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(mcpTokenEnv, "")
+	local, _ := sdk.NewInMemoryTransports()
+	if err := serveLocalMCP(context.Background(), c, "test", local); err == nil || !strings.Contains(err.Error(), mcpTokenEnv) {
+		t.Fatalf("error = %v, want a refused token", err)
+	}
+}
+
+// publishNotes stores the notes example in the data directory of c.
+func publishNotes(t *testing.T, c config.Config) {
+	t.Helper()
+	db, err := sqlite.Open(context.Background(), databasePath(c.DataDir), sqlite.Options{ReadPoolSize: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	cat, err := catalog.New(context.Background(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(readDefinitions(t, "examples/notes/entities/*.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := auth.New(context.Background(), c.Auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/_admin/v1/apply", strings.NewReader(string(body)))
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	admin.HandlerWithReload(db, c.MaxBodySize, verifier, nil, nil, nil, cat).ServeHTTP(w, r)
+	if w.Code >= 300 {
+		t.Fatalf("apply = %d: %s", w.Code, w.Body)
+	}
+}
