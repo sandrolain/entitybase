@@ -46,10 +46,13 @@ func main() {
 	version := flag.String("version", "", "version to build, such as 1.0.0 or 1.0.0-rc.1")
 	out := flag.String("out", "dist", "output directory; it must be empty or missing")
 	licenses := flag.String("licenses", "", "only write the third-party licenses to this file")
+	notes := flag.String("notes", "", "only write the changelog section of the version to this file")
 	flag.Parse()
 	ctx := context.Background()
 	var err error
-	if *licenses != "" {
+	if *notes != "" {
+		err = writeNotes(*version, *notes)
+	} else if *licenses != "" {
 		var text []byte
 		if text, err = thirdPartyLicenses(ctx); err == nil {
 			err = os.WriteFile(*licenses, text, 0o644) // #nosec G306 -- public license texts
@@ -63,9 +66,16 @@ func main() {
 	}
 }
 
-func release(ctx context.Context, version, out string) error {
+func checkVersion(version string) error {
 	if !versionPattern.MatchString(version) {
 		return fmt.Errorf("invalid version %q: use a number such as 1.0.0, without v", version)
+	}
+	return nil
+}
+
+func release(ctx context.Context, version, out string) error {
+	if err := checkVersion(version); err != nil {
+		return err
 	}
 	entries, err := os.ReadDir(out)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {

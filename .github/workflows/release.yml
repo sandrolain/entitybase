@@ -1,0 +1,250 @@
+name: Release
+
+# A tag such as v1.0.0 or v1.0.0-rc.1 publishes the archives and the image.
+# Nothing is published until every check has passed. If a job fails, run the
+# failed jobs again: a published version is never replaced.
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/sandrolain/entitybase
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  prepare:
+    if: github.repository == 'sandrolain/entitybase'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+      latest: ${{ steps.version.outputs.latest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
+      - name: Check the tag and read the notes
+        id: version
+        run: |
+          go run ./tools/release -version "${GITHUB_REF_NAME#v}" -notes notes.md
+          tools/release/version.sh "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+      - name: Refuse a version that is already published
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          published="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft | not) | .tag_name')"
+          if grep -Fqx -- "$GITHUB_REF_NAME" <<< "$published"; then
+            echo "::error::$GITHUB_REF_NAME is already published. Use a new version number."
+            exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notes
+          path: notes.md
+          if-no-files-found: error
+
+  check:
+    needs: prepare
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  archives:
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
+      - run: task release:build VERSION="$VERSION"
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archives
+          path: dist/
+          compression-level: 0
+          if-no-files-found: error
+
+  image:
+    needs: prepare
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the image for both architectures
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          docker buildx build --platform linux/amd64,linux/arm64 --provenance=false \
+            --build-arg VERSION="$VERSION" --build-arg REVISION="$GITHUB_SHA" \
+            --output type=oci,dest=image.tar .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image
+          path: image.tar
+          compression-level: 0
+          if-no-files-found: error
+
+  try-archive:
+    needs: [prepare, archives]
+    strategy:
+      matrix:
+        include:
+          - { platform: linux_amd64, runner: ubuntu-24.04 }
+          - { platform: linux_arm64, runner: ubuntu-24.04-arm }
+          - { platform: darwin_amd64, runner: macos-26-intel }
+          - { platform: darwin_arm64, runner: macos-26 }
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: archives
+          path: dist
+      - name: Check, extract and start the program
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          (cd dist && shasum -a 256 -c SHA256SUMS)
+          tar -xzf "dist/entitybase_${VERSION}_${PLATFORM}.tar.gz"
+          tools/release/smoke.sh binary "./entitybase_${VERSION}_${PLATFORM}/entitybase" "$VERSION"
+
+  try-image:
+    needs: [prepare, image]
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+      - name: Load and start the image of this architecture
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          skopeo copy oci-archive:image.tar "docker-daemon:entitybase:$VERSION"
+          tools/release/smoke.sh image "entitybase:$VERSION" "$VERSION"
+
+  draft:
+    needs: [prepare, check, try-archive, try-image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: archives
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notes
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
+      - name: Prepare the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+        run: |
+          # A draft left by a failed run is replaced; a published release is not.
+          drafts="$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.draft) | "\(.id) \(.tag_name)"')"
+          while read -r id tag; do
+            if [ "$tag" = "$GITHUB_REF_NAME" ]; then gh api --method DELETE "repos/$GH_REPO/releases/$id"; fi
+          done <<< "$drafts"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --prerelease="$PRERELEASE" \
+            --title "Entitybase ${GITHUB_REF_NAME#v}" --notes-file notes.md dist/*
+
+  push-image:
+    needs: [prepare, draft]
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Push the image that was tried
+        id: push
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          skopeo copy --all --preserve-digests --digestfile digest oci-archive:image.tar "docker://$IMAGE:$VERSION"
+          echo "digest=$(cat digest)" >> "$GITHUB_OUTPUT"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+
+  publish:
+    needs: [prepare, push-image]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          LATEST: ${{ needs.prepare.outputs.latest }}
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false --latest="$LATEST"
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: needs.prepare.outputs.prerelease == 'false'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Move the general tags of the image
+        if: needs.prepare.outputs.prerelease == 'false'
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          LATEST: ${{ needs.prepare.outputs.latest }}
+        run: |
+          skopeo copy --all --preserve-digests "docker://$IMAGE:$VERSION" "docker://$IMAGE:${VERSION%.*}"
+          if [ "$LATEST" = true ]; then
+            skopeo copy --all --preserve-digests "docker://$IMAGE:$VERSION" "docker://$IMAGE:latest"
+          fi

@@ -134,3 +134,19 @@ func write(t *testing.T, name, text string) {
 		t.Fatal(err)
 	}
 }
+
+func TestReleaseNotes(t *testing.T) {
+	const changelog = "# Changelog\n\n## 1.1.0 - unreleased\n\nNew.\n\n### Part\n\n- a\n\n## 1.0.0 - 2027-01-31\n\nFirst.\n\n## 0.9.0 - 2027-01-01\n"
+	for _, test := range []struct{ version, want, err string }{
+		{"1.0.0", "First.\n", ""},
+		{"1.1.0-rc.1", "This is a test version of 1.1.0. Do not use it for data you care about.\n\nNew.\n\n### Part\n\n- a\n", ""},
+		{"1.1.0", "", "needs its release date"},
+		{"1.0.1", "", "no section for 1.0.1"},
+		{"0.9.0", "", "no section for 0.9.0"},
+	} {
+		got, err := releaseNotes(changelog, test.version)
+		if got != test.want || (err == nil) != (test.err == "") || (err != nil && !strings.Contains(err.Error(), test.err)) {
+			t.Errorf("releaseNotes(%s) = %q, %v; want %q, %q", test.version, got, err, test.want, test.err)
+		}
+	}
+}
