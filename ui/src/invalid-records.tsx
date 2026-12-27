@@ -14,6 +14,7 @@ import {
   type InvalidRecord,
 } from "./invalid-records-api";
 import { JsonCode } from "./json-code";
+import { Select } from "./select";
 import { EmptyState, ErrorState, LoadingState } from "./states";
 
 function isNotFound(error: unknown) {
@@ -243,10 +244,10 @@ function EntityPicker({
   const navigate = useNavigate({ from: "/invalid-records" });
   return (
     <div className="flex flex-wrap items-end justify-between gap-3">
-      <label className="grid min-w-0 flex-1 gap-1.5 text-sm font-medium sm:max-w-sm">
-        Entity
-        <select
-          aria-label="Entity"
+      <div className="grid min-w-0 flex-1 gap-1.5 text-sm font-medium sm:max-w-sm">
+        <label htmlFor="invalid-entity">Entity</label>
+        <Select
+          id="invalid-entity"
           value={value}
           disabled={loading}
           onChange={(event) =>
@@ -265,8 +266,8 @@ function EntityPicker({
               {name}
             </option>
           ))}
-        </select>
-      </label>
+        </Select>
+      </div>
       {value && isEntityName(value) && (
         <Link
           to="/entities/$name"

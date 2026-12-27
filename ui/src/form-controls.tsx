@@ -1,4 +1,5 @@
 import { type ReactNode, type Ref, useId, useState } from "react";
+import { Select } from "./select";
 
 export const buttonStyle =
   "min-h-9 rounded-md border bg-card px-3 text-sm font-medium hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50";
@@ -123,7 +124,7 @@ export function SelectField({
       <label htmlFor={id} className="text-xs font-medium text-muted-foreground">
         {label}
       </label>
-      <select
+      <Select
         id={id}
         value={value}
         onChange={(event) => onChange(event.target.value)}
@@ -134,7 +135,7 @@ export function SelectField({
             {labels && Object.hasOwn(labels, option) ? labels[option] : option}
           </option>
         ))}
-      </select>
+      </Select>
     </div>
   );
 }

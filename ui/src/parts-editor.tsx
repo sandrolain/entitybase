@@ -35,6 +35,7 @@ import {
 } from "./form-controls";
 import { parseJson } from "./json";
 import { isJsonObject, setIn } from "./json-document";
+import { Select } from "./select";
 
 export function PartsEditor({ fields }: { fields: Fields }) {
   return (
@@ -124,17 +125,18 @@ function AddField({
   if (options.length === 0) return null;
   return (
     <div className="flex min-w-0 items-center gap-2">
-      <select
+      <Select
         aria-label={label}
         value={value}
         onChange={(event) => setChosen(event.target.value)}
-        className={`${controlStyle} min-w-0 sm:w-60`}
+        wrapperClassName="flex-1 sm:w-60 sm:flex-none"
+        className={controlStyle}
       >
         <option value="">Choose a field…</option>
         {options.map((option) => (
           <option key={option}>{option}</option>
         ))}
-      </select>
+      </Select>
       <button
         type="button"
         aria-label={`${action}: ${label}`}
