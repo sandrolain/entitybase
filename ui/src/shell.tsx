@@ -40,6 +40,7 @@ import {
 } from "./components/beui/animated-sidebar";
 import type { AppConfig } from "./config";
 import { clearDrafts, hasDrafts } from "./drafts";
+import { Logo } from "./logo";
 import { CenteredCard, ErrorState, LoadingState } from "./states";
 import { ThemeToggle } from "./theme-toggle";
 
@@ -157,9 +158,7 @@ function SignedInConsole({
       >
         <AnimatedSidebarHeader>
           <div className="flex h-10 items-center gap-3 px-2 text-sm font-semibold text-card-foreground">
-            <span className="grid size-7 shrink-0 place-items-center rounded-md bg-primary text-xs font-bold text-primary-foreground">
-              E
-            </span>
+            <Logo className="size-7 shrink-0" />
             <span className="truncate">Entitybase</span>
           </div>
         </AnimatedSidebarHeader>
@@ -409,6 +408,7 @@ export function AppShell({ config, manager, queryClient }: ShellProps) {
   if (!config.auth_disabled && !session)
     return (
       <CenteredCard>
+        <Logo className="size-12" />
         <h1 className="text-xl font-semibold">Entitybase console</h1>
         <p className="text-sm text-muted-foreground">
           Sign in to inspect your entities.

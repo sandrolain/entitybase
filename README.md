@@ -1,6 +1,11 @@
-# entitybase
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="ui/src/assets/logo-dark.svg">
+  <img src="ui/src/assets/logo-light.svg" alt="" width="96">
+</picture>
 
-A single-binary REST backend on SQLite for people who already have an Identity Provider. You describe your entities in JSON, entitybase serves them with validation and per-record access rules.
+# Entitybase
+
+A single-binary REST backend on SQLite for people who already have an Identity Provider. You describe your entities in JSON, Entitybase serves them with validation and per-record access rules.
 
 ## Features
 
@@ -12,7 +17,7 @@ A single-binary REST backend on SQLite for people who already have an Identity P
 - **Admin console:** an optional web page to inspect definitions, invalid records and webhook deliveries, and to edit and publish definitions when you allow it.
 - **Operations:** one static binary with no CGO, backup and restore, OpenTelemetry traces and metrics.
 
-entitybase does not manage users, passwords or logins: it verifies the tokens issued by your Identity Provider.
+Entitybase does not manage users, passwords or logins: it verifies the tokens issued by your Identity Provider.
 
 ## Example
 
