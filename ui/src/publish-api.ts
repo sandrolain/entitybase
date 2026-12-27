@@ -97,7 +97,7 @@ export async function apiCheck(
 ): Promise<Findings> {
   const answer = await apiWrite<unknown>(
     `${entityPath(name)}/validate`,
-    { method: "POST", json: text, ifMatch: base || undefined },
+    { method: "POST", json: compact(text), ifMatch: base || undefined },
     options,
   );
   const findings =
@@ -122,11 +122,12 @@ export async function apiPublish(
   options: ApiOptions = {},
 ): Promise<number> {
   const path = entityPath(name);
+  const json = compact(text);
   const answer = await apiWrite<{ version?: unknown } | null>(
     base === 0 ? "/_admin/v1/entities" : path + (force ? "?force=true" : ""),
     base === 0
-      ? { method: "POST", json: text }
-      : { method: "PUT", json: text, ifMatch: base },
+      ? { method: "POST", json }
+      : { method: "PUT", json, ifMatch: base },
     options,
   );
   const version = answer?.version;
@@ -156,6 +157,9 @@ export async function apiGetPublished(
 
 /** Two texts are the same definition when only their layout differs. */
 export const layout = (text: string) => formatJson(parseJson(text));
+
+/** The text to send: spaces would count towards the size limit of the server. */
+export const compact = (text: string) => JSON.stringify(parseJson(text));
 
 /** True when the answer proves that the server changed nothing. */
 export function isRefusal(error: unknown): error is ApiError {

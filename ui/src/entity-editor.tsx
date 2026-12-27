@@ -24,7 +24,7 @@ import {
   linePosition,
 } from "./json-problem";
 import { usePublishPermission } from "./permissions";
-import type { Published } from "./publish-api";
+import { compact, type Published } from "./publish-api";
 import { Review } from "./review";
 import { EmptyState, ErrorState, LoadingState } from "./states";
 import { useTextHistory } from "./text-history";
@@ -43,7 +43,8 @@ export function definitionProblem(text: string): JsonProblem | null {
   if (problem) return problem;
   if (!isJsonObject(parseJson(text)))
     return { message: "The definition must be an object", offset: 0 };
-  if (new TextEncoder().encode(text).length > MAX_BYTES)
+  const size = (value: string) => new TextEncoder().encode(value).length;
+  if (size(text) > MAX_BYTES && size(compact(text)) > MAX_BYTES)
     return { message: "The definition is larger than 256 KiB", offset: 0 };
   return null;
 }

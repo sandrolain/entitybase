@@ -405,6 +405,24 @@ describe("review and publication", () => {
     expect(hasDrafts()).toBe(false);
   });
 
+  it("sends no spaces and keeps large numbers", async () => {
+    const text = definition(
+      '"n":{"type":"integer","maximum":9007199254740995}',
+    );
+    onPublish = accept(text);
+    await open(text.replaceAll(",", ",\n    "));
+    fireEvent.click(button("Check"));
+    fireEvent.click(await screen.findByRole("button", { name: /^Publish/ }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls.map((call) => call.body)).toEqual([text, text]);
+  });
+
+  it("warns that publishing stops the data requests", async () => {
+    await open(SECOND);
+    fireEvent.click(button("Check"));
+    expect(await screen.findByText(/stops reads and writes/)).toBeTruthy();
+  });
+
   it("asks again for the permission after a refusal", async () => {
     await open(SECOND);
     onCheck = () => problem(403, "Forbidden");

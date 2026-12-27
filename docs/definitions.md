@@ -59,6 +59,8 @@ The admin API requires an authorized admin token; set `ENTITYBASE_TOKEN` for the
 
 You can also edit, check, and publish definitions in the [admin console](ui.md#edit-definitions).
 
+While a definition is published, record requests for every entity wait. This matters for entities with many records: see [api.md](api.md#effect-on-running-requests).
+
 ## Change a definition
 
 Entitybase checks the proposed definition against existing records and dependent definitions before publishing. A change that makes existing records invalid is rejected unless it can be published with `force`. The CLI `--force` flag sends `force=true`; nonconforming existing records are marked with the version that invalidated them. Force does not bypass unique-constraint violations or failing rule tests. Compatibility requirements for relations and fields referenced by rules still apply. The admin validate endpoint can check a proposed definition without publishing it. See [operations.md](operations.md) for administration details.

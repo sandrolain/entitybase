@@ -94,6 +94,8 @@ Renaming or deleting changes the definition, not the records. Existing records k
 
 **Check** asks the server to try the definition on the existing records, without publishing. It reads every record of the entity and can block writes for a moment, so be careful with large entities. **Publish** appears only after a check of exactly the text on the page.
 
+Publishing a new version stops reads and writes of **all** entities until it ends. With few records this is not noticeable; with many it can take several seconds. See [Effect on running requests](api.md#effect-on-running-requests).
+
 | Result of the check | What you can do |
 |---|---|
 | No problems | Publish. |

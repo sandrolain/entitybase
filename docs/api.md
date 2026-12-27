@@ -132,6 +132,14 @@ Send `If-Match` with the version that the definition replaces to get `412` when 
 
 A successful check is not a reservation: records and definitions can change before the publication, which repeats every check. `validate` reads all records of the entity and, like a publication, blocks writes while it checks relations and builds any new indexes, so avoid calling it on every keystroke.
 
+### Effect on running requests
+
+Publishing a definition with `POST`, `PUT` or `apply` reads the records of the entity again and builds new indexes. Until it ends, record requests for **every** entity wait, reads included. The time grows with the number of records: with 100,000 small records on a laptop it took between 4 and 14 seconds. Publish changes to large entities when traffic is low.
+
+Neither listener can answer a request that takes more than 30 seconds. The publication, or a write that was waiting for it, may still have succeeded: read the entity or the record before you try again.
+
+`validate` does not stop reads. It stops writes only while it checks relations and builds new indexes, which takes longest when text search changes.
+
 ### Compatibility checks and tenants
 
 Definitions are shared by all tenants, so `validate` and publishing check the records of every tenant. When tenant scoping is active, the response describes only the caller's tenant:

@@ -119,6 +119,10 @@ describe("definition editor", () => {
     const large = `{"a":"${"è".repeat(131_072)}"}`;
     expect(definitionProblem(large)?.message).toContain("256 KiB");
     expect(definitionProblem('{"a":1}')).toBeNull();
+    // The server receives the text without the spaces.
+    const spaced = `{"a":[${"1,\n        ".repeat(40_000)}1]}`;
+    expect(spaced.length).toBeGreaterThan(256 * 1024);
+    expect(definitionProblem(spaced)).toBeNull();
   });
 
   it("undoes and redoes from buttons, keys and the browser menu", async () => {

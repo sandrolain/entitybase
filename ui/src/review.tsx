@@ -96,6 +96,7 @@ export function Review(props: Props) {
             name={name}
             version={current.version + 1}
             findings={checked}
+            blocksData={!isNew}
             publish={publishing.publish}
           />
         )}
@@ -405,11 +406,14 @@ function Publish({
   name,
   version,
   findings,
+  blocksData,
   publish,
 }: {
   name: string;
   version: number;
   findings: Findings;
+  /** A new entity has no records to read again. */
+  blocksData: boolean;
   publish: () => void;
 }) {
   const [typed, setTyped] = useState("");
@@ -438,6 +442,12 @@ function Publish({
             />
           </div>
         </>
+      )}
+      {blocksData && (
+        <p className="text-sm">
+          Publishing stops reads and writes of all entities until it ends. With
+          many records this can take several seconds.
+        </p>
       )}
       <button
         type="submit"
