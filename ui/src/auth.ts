@@ -21,6 +21,8 @@ export interface AuthResult {
 let currentSession: AuthSession | null = null;
 let callbackPromise: Promise<AuthResult> | null = null;
 export const SIGNED_OUT_KEY = "entitybase-signed-out";
+/** Unlike the marker above, it stays after the next sign-in. */
+export const LAST_SIGN_OUT_KEY = "entitybase-last-sign-out";
 let signedOutInThisTab = false;
 
 function readSignedOutMarker(): boolean {
@@ -68,7 +70,9 @@ export function clearSession(expected?: AuthSession): void {
 export async function signOut(queryClient: QueryClient): Promise<void> {
   signedOutInThisTab = true;
   try {
-    window.localStorage.setItem(SIGNED_OUT_KEY, String(Date.now()));
+    const now = String(Date.now());
+    window.localStorage.setItem(LAST_SIGN_OUT_KEY, now);
+    window.localStorage.setItem(SIGNED_OUT_KEY, now);
   } catch {
     // The in-memory marker still requires credentials in this tab.
   }

@@ -23,6 +23,10 @@ import (
 
 const maxDefinitionSize = 256 << 10
 
+// schemaURL names the schema in error messages. It is absolute, because a
+// relative name would be completed with the working directory of the server.
+const schemaURL = "entitybase:///schema"
+
 var validName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
 
 type Definition struct {
@@ -240,10 +244,10 @@ func Parse(data []byte) (*Entity, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := c.AddResource("entity.json", resource); err != nil {
+	if err := c.AddResource(schemaURL, resource); err != nil {
 		return nil, err
 	}
-	compiled, err := c.Compile("entity.json")
+	compiled, err := c.Compile(schemaURL)
 	if err != nil {
 		return nil, fmt.Errorf("invalid schema: %w", err)
 	}

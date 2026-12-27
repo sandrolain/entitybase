@@ -128,6 +128,8 @@ function Box({
   );
 }
 
+/** More lines than this would make the page slow. */
+const MAX_LINES = 3000;
 const SIGNS = { same: " ", added: "+", removed: "-" };
 const COLORS = {
   same: "",
@@ -140,6 +142,7 @@ function Changes({ before, after }: { before: string; after: string }) {
     () => withContext(diffLines(before, after)),
     [before, after],
   );
+  const hidden = parts.length - MAX_LINES;
   return (
     <section
       aria-label="Changes"
@@ -148,7 +151,7 @@ function Changes({ before, after }: { before: string; after: string }) {
       className="max-h-[50vh] overflow-auto rounded-lg border bg-card py-3 text-xs leading-5 focus-visible:ring-2 focus-visible:ring-ring"
     >
       <pre className="min-w-max">
-        {parts.map((part, index) =>
+        {parts.slice(0, MAX_LINES).map((part, index) =>
           part.kind === "gap" ? (
             <span
               // biome-ignore lint/suspicious/noArrayIndexKey: lines have no state.
@@ -166,6 +169,11 @@ function Changes({ before, after }: { before: string; after: string }) {
               {`${SIGNS[part.kind]} ${part.text}\n`}
             </span>
           ),
+        )}
+        {hidden > 0 && (
+          <span className="block bg-muted px-4 font-medium">
+            {`… ${hidden} more lines are not shown. Copy the definition to compare all of it.`}
+          </span>
         )}
       </pre>
     </section>
@@ -217,6 +225,16 @@ function Answer({ outcome, read }: { outcome: Outcome; read: () => void }) {
             The answer was lost, and your definition is not published.
           </p>
           <p>Your draft is intact. Check it again before you publish.</p>
+        </Box>
+      );
+    case "superseded":
+      return (
+        <Box>
+          <p className="font-medium">
+            The text you sent before is published as version {outcome.version}{" "}
+            of {outcome.name}.
+          </p>
+          <p>The changes you made after it are not published.</p>
         </Box>
       );
     case "unknown":

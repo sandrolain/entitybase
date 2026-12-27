@@ -478,13 +478,16 @@ func (s service) validate(w http.ResponseWriter, r *http.Request) error {
 	}
 	if err == nil {
 		err = s.c.Check(r.Context(), []string{e.Name}, func(tx store.Tx) error {
-			_, err := tx.GetEntity(r.Context(), e.Name)
+			current, err := tx.GetEntity(r.Context(), e.Name)
 			if errors.Is(err, store.ErrNotFound) {
 				// A new entity has no table yet, hence no records to check.
 				_, err = tx.PublishEntity(r.Context(), s.c.Schema(e), raw, e.Hash(), "")
 				return err
 			}
 			if err != nil {
+				return err
+			}
+			if err := matchEntity(r, current.Version); err != nil {
 				return err
 			}
 			out.Duplicates, err = tx.FindUniqueDuplicates(r.Context(), s.c.Schema(e), 20, tenant)

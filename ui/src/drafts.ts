@@ -1,3 +1,5 @@
+import { LAST_SIGN_OUT_KEY } from "./auth";
+
 const PREFIX = "entitybase.draft.";
 
 export interface Draft {
@@ -27,6 +29,12 @@ export function readDraft(
       Number.isNaN(Date.parse(value.savedAt))
     )
       return null;
+    // A tab that showed another site did not hear about the sign-out.
+    const signedOut = Number(localStorage.getItem(LAST_SIGN_OUT_KEY));
+    if (Date.parse(value.savedAt) <= signedOut) {
+      removeDraft(subject, entity);
+      return null;
+    }
     return value as Draft;
   } catch {
     return null;

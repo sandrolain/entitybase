@@ -10,7 +10,7 @@ import { entityNameError, offsetInText } from "./field-model";
 import { brokenReferences } from "./field-references";
 import { FieldsEditor } from "./fields-editor";
 import { buttonStyle } from "./form-controls";
-import { parseJson } from "./json";
+import { keepsNumbers, parseJson } from "./json";
 import {
   formatJson,
   isJsonObject,
@@ -56,6 +56,13 @@ export function EntityEditorPage({
   name?: string | null;
 }) {
   const permission = usePublishPermission(config);
+  if (!keepsNumbers)
+    return (
+      <EmptyState
+        title="This browser cannot edit definitions"
+        description="It would round large numbers without telling you. Update the browser, or use the CLI or the admin API."
+      />
+    );
   if (permission.status === "pending")
     return <LoadingState label="Checking permissions…" />;
   if (permission.status === "error")
@@ -274,8 +281,12 @@ function DefinitionEditor({
     base,
     request: { fetcher: fetch, authDisabled: config.auth_disabled },
     onCurrent,
-    onPublished: (version, invalid) => {
-      removeDraft(subject, entity);
+    onForbidden: () =>
+      void queryClient.invalidateQueries({ queryKey: ["caller"] }),
+    onPublished: (version, { name, text, invalid }) => {
+      // A newer draft can exist, if this page was left during the publication.
+      if (readDraft(subject, entity)?.text === text)
+        removeDraft(subject, entity);
       // Removed rather than refreshed, so that no page shows the old version.
       queryClient.removeQueries({ queryKey: ["entity", name] });
       queryClient.removeQueries({ queryKey: ["invalid-records", name] });

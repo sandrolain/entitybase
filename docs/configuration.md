@@ -135,7 +135,7 @@ When `auth.claims.tenant` is set, its claim value scopes tenant-owned records an
 
 `auth.admin_role` is required while authentication is enabled. It grants access to the admin API and, without tenant scoping, includes publishing entity definitions.
 
-Definitions are shared by all tenants. When tenant scoping is active, validating and publishing them (including `entitybase apply`), and enabling or disabling any entity, require both the ordinary admin role and `auth.global_admin_role`. If the global role is not configured, nobody can perform these operations and the server logs a warning at startup. A global admin's token still needs a tenant claim, and record details stay limited to that tenant. Without tenant scoping, the global role does not change the behavior.
+Definitions are shared by all tenants. When tenant scoping is active, validating and publishing them (including `entitybase apply`), and enabling or disabling any entity, require both the ordinary admin role and `auth.global_admin_role`. If the global role is not configured, nobody can perform these operations and the server logs a warning at startup. A global admin's token still needs a tenant claim, and record details stay limited to that tenant. The number of problems in a check covers all tenants, so somebody who may try any definition can learn from it whether other tenants have records with certain values: give the global role only to people you trust with that. Without tenant scoping, the global role does not change the behavior.
 
 ## CORS and rate limits
 

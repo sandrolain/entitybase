@@ -67,7 +67,7 @@ export function EntityDetailPage({ config }: { config: AppConfig }) {
           {published.invalid > 0 && (
             <>
               {" "}
-              Some records do not match it.{" "}
+              The check found records that do not match it.{" "}
               <Link
                 to="/invalid-records"
                 search={{ entity: name }}

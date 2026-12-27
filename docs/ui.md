@@ -1,6 +1,6 @@
 # Admin console
 
-The admin console is a read-only web page for administrators. It shows entity definitions and their versions, records that do not match the current definition, and webhook deliveries that failed or are waiting. To change anything, use the [admin API](api.md) or the CLI.
+The admin console is a web page for administrators. It shows entity definitions and their versions, records that do not match the current definition, and webhook deliveries that failed or are waiting. When you allow it, it can also [edit and publish definitions](#edit-definitions). To change anything else, use the [admin API](api.md) or the CLI.
 
 The console is served under `/ui/` on the **admin listener**. It is off by default, and it uses the same tokens, roles and tenant limits as the admin API.
 
@@ -66,6 +66,49 @@ Keep the admin listener private. There are two ways to reach the console remotel
 
 An admin listener bound to loopback accepts only loopback names in the `Host` header and answers `421` to any other. A proxy on the same machine must therefore send a loopback `Host`, such as `127.0.0.1:8081`.
 
+## Edit definitions
+
+Editing is off by default. Turn it on with:
+
+```yaml
+ui:
+  enabled: true
+  writes: true
+```
+
+The commands appear only to those who may publish: every administrator, or only the global admin role when tenant scoping is on (see [configuration.md](configuration.md#admin-roles)). `ui.writes` only shows or hides the commands. It does not change what a token can do through the admin API.
+
+Open an entity and choose **Edit**, or choose **New entity** in the list. The editor has three views of the same definition:
+
+- **Fields** manages fields, relations, default values, indexes, unique values and text search with forms. Settings that the forms do not cover stay as they are and are listed with a link to the JSON.
+- **JSON** edits the whole definition, including rules, tests, webhooks, files and trash. The other two views open only when the JSON is valid.
+- **Review** shows the changes from the published version, checks them and publishes.
+
+### Rename or delete a field
+
+Renaming a field in the **Fields** view also renames it in relations, default values, indexes, unique values and text search. Deleting it removes the entries that use it, after asking. Rules, tests and webhooks are never changed for you: the editor lists the places that name a missing field, including the rules of other entities.
+
+Renaming or deleting changes the definition, not the records. Existing records keep their value under the old name, and the new field is missing from them until somebody updates them. The check reports this only when the new field is required or the schema has `"additionalProperties": false`.
+
+### Check and publish
+
+**Check** asks the server to try the definition on the existing records, without publishing. It reads every record of the entity and can block writes for a moment, so be careful with large entities. **Publish** appears only after a check of exactly the text on the page.
+
+| Result of the check | What you can do |
+|---|---|
+| No problems | Publish. |
+| Invalid definition, or failed rule tests | Correct the definition. |
+| Records with the same value where it must be unique | Correct the records first. |
+| Records that do not match the definition | Correct the records, or type the entity name to publish anyway. The records stay as they are and are marked as invalid. |
+
+With tenant scoping, the check covers every tenant but shows only the records of yours; problems of other tenants appear as a number.
+
+If somebody else publishes the same entity while you work, your publication is refused and your draft stays intact. The console shows the differences from their version, and you decide whether to replace it. If the answer to a publication is lost, the console reads what is published before it lets you try again.
+
+### Drafts
+
+Unpublished changes are saved as you type in the session storage of the browser tab, and are offered again after a reload or a new sign-in, only to the same user. Closing the tab or signing out deletes them. A draft can contain the same information as a definition, such as rules and webhook addresses, and it is not encrypted.
+
 ## Sign-in and security
 
 - The access token stays in the memory of the page. Reloading the page or opening another tab signs in again, usually without asking for the password while the provider session is active.
@@ -80,7 +123,7 @@ With `auth.disabled: true` the console opens without sign-in and shows a notice.
 
 ## Limits
 
-- The console cannot change data. Use the API to retry a delivery or publish a definition.
+- The console can change only definitions. Use the API to correct a record, retry a delivery, or disable an entity.
 - With tenant scoping, invalid records and deliveries are limited to the tenant in the token. Definitions are shared by all tenants.
 - The deliveries page shows at most 200 items for each status, starting from the oldest.
 - Lists do not update on their own.
@@ -93,5 +136,6 @@ With `auth.disabled: true` the console opens without sign-in and shows a notice.
 | The provider rejects the redirect URI | The registered address differs from the one in the browser, often in the final slash or in `localhost` instead of `127.0.0.1`. |
 | Sign-in fails after returning from the provider | The token endpoint does not allow the console origin, or the ID token has a different issuer or client ID. |
 | "Access denied" appears after signing in | The access token has no admin role, or no tenant claim when tenants are on. |
+| The **Edit** command does not appear | `ui.writes` is off, or tenant scoping is on and the account has no global admin role. |
 | "Session expired" appears right after signing in | Entitybase rejects the access token: check that it is a JWT, and check its issuer, audience and signing key. |
 | `421 Misdirected Request` | The proxy sends its public name to a listener bound to loopback. |

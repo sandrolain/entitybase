@@ -20,6 +20,6 @@
 ## Run it
 
 - [Configuration](configuration.md): settings and environment variables.
-- [Admin console](ui.md): a read-only web page for administrators.
+- [Admin console](ui.md): a web page for administrators, with an optional editor for definitions.
 - [Operations](operations.md): deployment, backup, metrics and limits.
 - [Compose environment](../deploy/compose/README.md): the local development setup.

@@ -178,6 +178,8 @@ func TestValidateExistingDoesNotChangeSnapshotAndListsDuplicates(t *testing.T) {
 	if !strings.Contains(validated.Body.String(), `"duplicates":[`) {
 		t.Fatalf("duplicate response=%s", validated.Body)
 	}
+	expect(t, request(h, "POST", publishBase+"/checked_existing/validate", changed, js, `"1"`), 200)
+	expect(t, request(h, "POST", publishBase+"/checked_existing/validate", changed, js, `"2"`), 412)
 	after := request(h, "GET", publishBase+"/checked_existing", "", js, "")
 	if before.Body.String() != after.Body.String() || before.Header().Get("ETag") != after.Header().Get("ETag") {
 		t.Fatalf("validate changed detail: before=%s after=%s", before.Body, after.Body)

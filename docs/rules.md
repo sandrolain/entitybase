@@ -36,12 +36,12 @@ Strings use JSON double-quoted string escapes. There are no functions or unary n
 
 ## Identity defaults
 
-Use `defaults` to fill server-controlled fields from the authenticated identity. The client cannot provide these fields:
+Use `defaults` to fill server-controlled fields from the authenticated identity. The client cannot provide these fields. They must be declared in the schema, so reserved names such as `tenant_id` are not available:
 
 ```json
 "defaults": {
   "owner": "$auth.sub",
-  "tenant_id": "$auth.tenant"
+  "organization": "$auth.tenant"
 }
 ```
 

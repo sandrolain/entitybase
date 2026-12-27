@@ -92,13 +92,12 @@ function entityPath(name: string): string {
 
 /** Runs the checks of a publication without publishing. */
 export async function apiCheck(
-  name: string,
-  text: string,
+  { name, text, base }: Pick<Publication, "name" | "text" | "base">,
   options: ApiOptions = {},
 ): Promise<Findings> {
   const answer = await apiWrite<unknown>(
     `${entityPath(name)}/validate`,
-    { method: "POST", json: text },
+    { method: "POST", json: text, ifMatch: base || undefined },
     options,
   );
   const findings =

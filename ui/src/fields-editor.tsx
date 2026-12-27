@@ -101,6 +101,7 @@ export function FieldsEditor({
     <EditingContext
       value={{
         definition,
+        isNew,
         entities,
         replace: (next) => onChange(next, false),
         edit: (path, next, typing = false) =>
@@ -253,6 +254,7 @@ function FieldList({
     return (
       <JsonOnly path={path}>This list of fields cannot be shown here.</JsonOnly>
     );
+  const names = fields.map((field) => field.name);
   const row = (name: string, order: string[]) =>
     `ol > li:nth-child(${order.indexOf(name) + 1})`;
   const orderOf = (next: JsonObject) =>
@@ -325,9 +327,7 @@ function FieldList({
               }}
               first={index === 0}
               last={index === fields.length - 1}
-              others={fields
-                .filter((item) => item !== field)
-                .map((item) => item.name)}
+              names={names}
             />
           ))}
         </ol>
@@ -361,7 +361,8 @@ interface FieldRowProps {
   open: boolean;
   first: boolean;
   last: boolean;
-  others: string[];
+  /** Every name of the list, the one of this field included. */
+  names: string[];
   toggle: () => void;
   rename: (name: string) => void;
   move: (step: -1 | 1) => void;
@@ -371,7 +372,7 @@ interface FieldRowProps {
 
 function FieldRow(props: FieldRowProps) {
   const { field, schema, path, level, open } = props;
-  const { edit } = useEditing();
+  const { edit, isNew } = useEditing();
   const fieldPath = [...path, "properties", field.name];
   const definition = isJsonObject(field.schema) ? field.schema : null;
   const readOnly = definition?.readOnly === true;
@@ -429,8 +430,19 @@ function FieldRow(props: FieldRowProps) {
             <TextField
               label="Name"
               value={field.name}
-              error={(name) => fieldNameError(name, props.others, level)}
+              error={(name) =>
+                fieldNameError(
+                  name,
+                  props.names.filter((item) => item !== field.name),
+                  level,
+                )
+              }
               onCommit={props.rename}
+              hint={
+                isNew
+                  ? undefined
+                  : "Renaming does not change the existing records."
+              }
               lazy
               mono
             />

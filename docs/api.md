@@ -128,6 +128,8 @@ Admin requests use the same bearer header and require the configured admin role.
 - `count` and `examples` describe records that would become invalid. Publishing them requires `force`.
 - `duplicates` lists values that violate a unique constraint. `force` does not bypass them. While they are present, checks involving other entities and webhook secrets are skipped: resolve the duplicates and validate again.
 
+Send `If-Match` with the version that the definition replaces to get `412` when another version of the entity is already published.
+
 A successful check is not a reservation: records and definitions can change before the publication, which repeats every check. `validate` reads all records of the entity and, like a publication, blocks writes while it checks relations and builds any new indexes, so avoid calling it on every keystroke.
 
 ### Compatibility checks and tenants

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { ApiOptions } from "./api";
+import { ApiError, type ApiOptions } from "./api";
 import {
   apiCheck,
   apiGetPublished,
@@ -24,7 +24,17 @@ export type Outcome =
   /** No answer, and the server says that nothing was published. */
   | { kind: "not-published" }
   /** No answer, and no way to know yet what the server did. */
-  | { kind: "unknown"; text: string };
+  | ({ kind: "unknown" } & Attempt)
+  /** The text of a lost answer is published, but the draft went on. */
+  | { kind: "superseded"; name: string; version: number };
+
+/** What was sent, because the page can change before the answer is known. */
+interface Attempt {
+  name: string;
+  text: string;
+  base: number;
+  invalid: number;
+}
 
 interface Options {
   /** The published entity, or null for a new one. */
@@ -35,7 +45,8 @@ interface Options {
   request: ApiOptions;
   /** Receives what is published now, when it is not our text. */
   onCurrent: (current: Published) => void;
-  onPublished: (version: number, invalid: number) => void;
+  onForbidden: () => void;
+  onPublished: (version: number, sent: Attempt) => void;
 }
 
 export function usePublishing(options: Options) {
@@ -49,49 +60,68 @@ export function usePublishing(options: Options) {
       ? outcome.findings
       : null;
 
+  /** The role can be lost during the session. */
+  function noticeRefusal(error: unknown) {
+    if (error instanceof ApiError && error.status === 403)
+      options.onForbidden();
+  }
+
   async function check() {
     setBusy("check");
     try {
-      const findings = await apiCheck(name, text, request);
+      const findings = await apiCheck({ name, text, base }, request);
       setOutcome({ kind: "checked", text, base, findings });
     } catch (error) {
+      if (error instanceof ApiError && error.status === 412) {
+        await reconcile({ name, text, base, invalid: 0 }, true);
+        return;
+      }
+      noticeRefusal(error);
       setOutcome({ kind: "refused", action: "check", text, base, error });
     }
     setBusy(null);
   }
 
   /** Compares the published version with the text that was sent. */
-  async function reconcile(sent: string, overtaken: boolean, invalid: number) {
+  async function reconcile(sent: Attempt, overtaken: boolean) {
     setBusy("read");
     try {
-      const current = await apiGetPublished(name, request);
-      if (current && current.version > base && current.text === layout(sent)) {
-        options.onPublished(current.version, invalid);
+      const current = await apiGetPublished(sent.name, request);
+      const newer = current !== null && current.version > sent.base;
+      const ours = newer && current.text === layout(sent.text);
+      if (ours && text === sent.text) {
+        options.onPublished(current.version, sent);
         return;
       }
       if (current && entity !== null) options.onCurrent(current);
-      const newer = current !== null && current.version > base;
+      if (ours) {
+        const { version } = current;
+        setOutcome({ kind: "superseded", name: sent.name, version });
+        setBusy(null);
+        return;
+      }
       setOutcome({ kind: overtaken || newer ? "overtaken" : "not-published" });
     } catch {
-      setOutcome({ kind: "unknown", text: sent });
+      setOutcome({ kind: "unknown", ...sent });
     }
     setBusy(null);
   }
 
   async function publish() {
     if (!checked) return;
-    const { count } = checked;
+    const sent = { name, text, base, invalid: checked.count };
     setBusy("publish");
     try {
       const version = await apiPublish(
-        { name, text, base, force: count > 0 },
+        { name, text, base, force: checked.count > 0 },
         request,
       );
-      options.onPublished(version, count);
+      options.onPublished(version, sent);
     } catch (error) {
-      if (!isRefusal(error)) await reconcile(text, false, count);
-      else if (error.status === 412) await reconcile(text, true, count);
+      if (!isRefusal(error)) await reconcile(sent, false);
+      else if (error.status === 412) await reconcile(sent, true);
       else {
+        noticeRefusal(error);
         setOutcome({ kind: "refused", action: "publish", text, base, error });
         setBusy(null);
       }
@@ -106,7 +136,10 @@ export function usePublishing(options: Options) {
     publish: () => void publish(),
     /** Asks again what is published, after an answer was lost. */
     read: () => {
-      if (outcome?.kind === "unknown") void reconcile(outcome.text, false, 0);
+      if (outcome?.kind === "unknown") {
+        const { name, text, base, invalid } = outcome;
+        void reconcile({ name, text, base, invalid }, false);
+      }
     },
   };
 }

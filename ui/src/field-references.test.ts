@@ -17,6 +17,7 @@ import {
   renameReferences,
   usesOf,
 } from "./field-references";
+import { parseJson } from "./json";
 import type { JsonObject } from "./json-document";
 import { renameIn, setIn } from "./json-document";
 
@@ -237,4 +238,11 @@ describe("checks of the other parts", () => {
     expect(value("b", 2)).toBeNull();
     expect(value("mixed", "y")).toBeTruthy();
   });
+});
+
+it("accepts a field type of any shape", () => {
+  const definition = parseJson(
+    '{"schema":{"properties":{"a":{"type":{"toString":null}}}},"indexes":[["a"]]}',
+  ) as JsonObject;
+  expect(() => brokenReferences(definition, [])).not.toThrow();
 });

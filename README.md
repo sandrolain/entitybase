@@ -9,7 +9,7 @@ A single-binary REST backend on SQLite for people who already have an Identity P
 - **REST API:** CRUD, filtering, sorting, cursor pagination, relations and expansion, substring and full-text search.
 - **Client support:** incremental sync, trash and restore, idempotent creation with client-chosen IDs.
 - **Attachments, webhooks and MCP:** files stored on disk, signed webhooks through an outbox, a Model Context Protocol server for agents.
-- **Admin console:** an optional read-only web page to inspect definitions, invalid records and webhook deliveries.
+- **Admin console:** an optional web page to inspect definitions, invalid records and webhook deliveries, and to edit and publish definitions when you allow it.
 - **Operations:** one static binary with no CGO, backup and restore, OpenTelemetry traces and metrics.
 
 entitybase does not manage users, passwords or logins: it verifies the tokens issued by your Identity Provider.

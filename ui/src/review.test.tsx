@@ -9,7 +9,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { hasDrafts, readDraft } from "./drafts";
+import { hasDrafts, readDraft, writeDraft } from "./drafts";
 import { createAppRouter } from "./router";
 
 const definition = (fields: string) =>
@@ -143,7 +143,7 @@ describe("review and publication", () => {
         method: "POST",
         path: "/_admin/v1/entities/tasks/validate",
         body: SECOND,
-        ifMatch: null,
+        ifMatch: '"3"',
       },
       {
         method: "PUT",
@@ -363,6 +363,57 @@ describe("review and publication", () => {
     await open(SECOND.replace("tasks", "jobs"));
     expect(screen.getByText(/The name must stay tasks/)).toBeTruthy();
     expect(button("Check").disabled).toBe(true);
+  });
+
+  it("checks against the version that the draft replaces", async () => {
+    await open(SECOND);
+    onCheck = () => problem(412, "Precondition Failed");
+    server = { version: 4, text: OTHER };
+    fireEvent.click(button("Check"));
+    expect(
+      await screen.findByText(/another version was published first/),
+    ).toBeTruthy();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.ifMatch).toBe('"3"');
+    expect(readDraft("anna", "tasks")?.text).toBe(SECOND);
+  });
+
+  it("keeps a draft written after the page was left", async () => {
+    const router = await open(SECOND);
+    fireEvent.click(button("Check"));
+    const publish = await screen.findByRole("button", { name: /^Publish/ });
+    let answer: (response: Response) => void = () => {};
+    onPublish = () => new Promise((resolve) => (answer = resolve));
+    fireEvent.click(publish);
+    await waitFor(() => expect(calls).toHaveLength(2));
+    await act(() => router.navigate({ to: "/entities", ignoreBlocker: true }));
+    const draft = { text: OTHER, base: 3, savedAt: new Date().toISOString() };
+    writeDraft("anna", "tasks", draft);
+    await act(async () => answer(accept(SECOND)() as Response));
+    expect(readDraft("anna", "tasks")?.text).toBe(OTHER);
+  });
+
+  it("drops drafts older than the last sign-out", () => {
+    const at = Date.now();
+    const draft = { text: OTHER, base: 3, savedAt: new Date(at).toISOString() };
+    writeDraft("anna", "tasks", draft);
+    localStorage.setItem("entitybase-last-sign-out", String(at - 1));
+    expect(readDraft("anna", "tasks")).not.toBeNull();
+    localStorage.setItem("entitybase-last-sign-out", String(at));
+    expect(readDraft("anna", "tasks")).toBeNull();
+    localStorage.clear();
+    expect(hasDrafts()).toBe(false);
+  });
+
+  it("asks again for the permission after a refusal", async () => {
+    await open(SECOND);
+    onCheck = () => problem(403, "Forbidden");
+    const asked = () =>
+      vi.mocked(fetch).mock.calls.filter(([path]) => path === "/_admin/v1/me")
+        .length;
+    const before = asked();
+    fireEvent.click(button("Check"));
+    await waitFor(() => expect(asked()).toBe(before + 1));
   });
 
   it("locks the text while publishing and never pulls the user back", async () => {

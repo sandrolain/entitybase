@@ -64,9 +64,11 @@ func register(m *http.ServeMux, st store.Store, c *catalog.Catalog, verifier *au
 		if route.id == "applyEntities" || route.id == "publishEntity" {
 			op.Parameters = append(op.Parameters, &huma.Param{Name: "force", In: "query", Schema: &huma.Schema{Type: "boolean"}})
 		}
-		if route.id == "publishEntity" {
+		if route.id == "publishEntity" || route.id == "validateEntity" {
 			op.Parameters = append(op.Parameters, &huma.Param{Name: "If-Match", In: "header", Schema: &huma.Schema{Type: "string"}})
 			op.Responses["412"] = &huma.Response{Description: "If-Match precondition failed"}
+		}
+		if route.id == "publishEntity" {
 			op.Responses[code].Headers = map[string]*huma.Param{"ETag": {Schema: &huma.Schema{Type: "string"}}}
 		}
 		if route.id == "getCaller" {

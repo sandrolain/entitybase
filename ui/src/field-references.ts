@@ -40,7 +40,9 @@ function kindOf(schema: unknown): FieldInfo {
     types[0] === undefined
       ? fromEnum
       : types.length === 1
-        ? String(types[0])
+        ? typeof types[0] === "string"
+          ? types[0]
+          : ""
         : "";
   const agrees =
     values.length === 0 ||
@@ -134,13 +136,13 @@ export function collectReferences(
 
   list(definition.indexes).forEach((entry, index) => {
     const fields = readIndex(entry)?.fields ?? [];
-    for (const field of fields)
-      own(field, `index on ${fields.join(" + ")}`, ["indexes", index], true);
+    const where = `index on ${fields.join(" + ")}`;
+    for (const field of fields) own(field, where, ["indexes", index], true);
   });
   list(definition.unique).forEach((entry, index) => {
     if (!isStrings(entry)) return;
-    for (const field of entry)
-      own(field, `unique ${entry.join(" + ")}`, ["unique", index], true);
+    const where = `unique ${entry.join(" + ")}`;
+    for (const field of entry) own(field, where, ["unique", index], true);
   });
   list(definition.search).forEach((field, index) => {
     if (typeof field === "string")

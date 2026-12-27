@@ -27,7 +27,7 @@ An entity definition describes the JSON records Entitybase stores and the rules 
 }
 ```
 
-`name` is a lowercase identifier beginning with a letter; it may contain lowercase letters, digits, and underscores, up to 63 characters. `schema` must be a JSON Schema object with at least one property. Fields not declared by the schema are rejected. The default for an omitted optional field is absent unless `defaults` supplies it.
+`name` is a lowercase identifier beginning with a letter; it may contain lowercase letters, digits, and underscores, up to 63 characters. `schema` must be a JSON Schema object with at least one property. As in JSON Schema, records may contain fields that the schema does not declare; add `"additionalProperties": false` to the schema to reject them. The default for an omitted optional field is absent unless `defaults` supplies it.
 
 ## Top-level keys
 
@@ -35,7 +35,7 @@ Only the keys below are accepted. Unknown keys make the definition invalid.
 
 - **`name`** (required): entity name. `schema`, `system`, and `admin` are reserved.
 - **`schema`** (required): JSON Schema Draft 2020-12 object schema. It defines field types, required fields, validation constraints, and `readOnly` fields. External schema references are not accepted.
-- **`defaults`**: object of values assigned when creating a record. A default may be an identity expression such as `"$auth.sub"` or `"$auth.tenant"`. Defaulted fields are server-controlled and clients cannot supply them.
+- **`defaults`**: object of values assigned when creating a record. A default may be an identity expression such as `"$auth.sub"` or `"$auth.tenant"`. Fields with an identity expression are controlled by the server and clients cannot supply them; other defaults apply only when the client omits the field.
 - **`indexes`**: query indexes. An entry can be a field name, a compound ordered list of 2–5 distinct fields, or an object `{ "fields": ["title"], "fold": true }`. Indexed fields must be declared scalar fields, except that arrays of scalars can have a single-field index for `contains`. Compound indexes support filters and sorting beginning with their first field. Nested object properties can be indexed up to four levels, such as `address.city`. A `fold` index is for one string field and enables case-insensitive `ieq` and `iprefix`; it does not remove accents. Relations of kind `many` receive an index automatically.
 - **`search`**: up to 10 declared string fields, including nested fields, searched by the text search API. Search behavior and options are documented in [api.md](api.md).
 - **`relations`**: map relation field names to `{ "entity": "projects", "kind": "one" }` or `kind: "many"`. A `one` field is a string (nullable is allowed); a `many` field is an array of strings. `onDelete` is `restrict` by default or `cascade`; cascade is allowed only for `one`. The target entities must be published and active. Relationship expansion is covered in [api.md](api.md).
@@ -56,6 +56,8 @@ entitybase apply -f definitions --server http://127.0.0.1:8081
 ```
 
 The admin API requires an authorized admin token; set `ENTITYBASE_TOKEN` for the CLI. In the Compose setup, `task compose:entities` applies the bundled definitions to the local admin API. See [getting-started.md](getting-started.md).
+
+You can also edit, check, and publish definitions in the [admin console](ui.md#edit-definitions).
 
 ## Change a definition
 

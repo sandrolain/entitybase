@@ -2,6 +2,7 @@ package registry
 
 import (
 	"encoding/json"
+	"os"
 
 	"fmt"
 	"strings"
@@ -507,5 +508,35 @@ func TestReadOnlyRejectedWhereNotEnforced(t *testing.T) {
 		if _, err := Parse([]byte(`{"name":"notes","schema":` + schema + `}`)); err == nil {
 			t.Errorf("%s: readOnly accepted", name)
 		}
+	}
+}
+
+func TestInvalidSchemaErrorHidesWorkingDirectory(t *testing.T) {
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Parse([]byte(`{"name":"notes","schema":{"type":"object","properties":{"title":{"type":"string","maxLength":0.5}}}}`))
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if strings.Contains(err.Error(), dir) || strings.Contains(err.Error(), "file:") {
+		t.Fatalf("error shows a server path: %v", err)
+	}
+	if !strings.Contains(err.Error(), "maxLength") {
+		t.Fatalf("error does not name the problem: %v", err)
+	}
+}
+
+func TestLocalSchemaReference(t *testing.T) {
+	e, err := Parse([]byte(`{"name":"notes","schema":{"type":"object","$defs":{"code":{"type":"string","maxLength":2}},"properties":{"title":{"type":"string"},"code":{"$ref":"#/$defs/code"}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := e.Validate(map[string]any{"code": "abc"}); len(v) != 1 {
+		t.Fatalf("violations = %v", v)
+	}
+	if v := e.Validate(map[string]any{"code": "ab"}); len(v) != 0 {
+		t.Fatalf("violations = %v", v)
 	}
 }

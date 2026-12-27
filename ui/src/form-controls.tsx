@@ -131,7 +131,7 @@ export function SelectField({
       >
         {options.map((option) => (
           <option key={option} value={option}>
-            {labels?.[option] ?? option}
+            {labels && Object.hasOwn(labels, option) ? labels[option] : option}
           </option>
         ))}
       </select>

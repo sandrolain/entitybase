@@ -5,6 +5,7 @@ import type { JsonObject, JsonPath } from "./json-document";
 
 export interface Editing {
   definition: JsonObject;
+  isNew: boolean;
   /** Published entities, or null while they are not known. */
   entities: OtherEntity[] | null;
   replace: (next: JsonObject) => void;
