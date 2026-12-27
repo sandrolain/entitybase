@@ -2,7 +2,8 @@
 
 ## Start here
 
-- [Getting started](getting-started.md): from zero to a protected entity.
+- [Getting started](getting-started.md): a quick trial, then users and access rules.
+- [Examples](../examples/README.md): notes, shared tasks, documents, reminders, and multi-tenant data.
 
 ## Model your data
 

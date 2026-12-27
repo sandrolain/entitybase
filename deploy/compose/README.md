@@ -45,7 +45,7 @@ task compose:token
 The `reminders` service uses the OAuth client credentials flow:
 
 ```sh
-curl --cacert .secrets/tls.crt \
+curl --cacert deploy/compose/.secrets/tls.crt \
   -u reminders:dev-reminders-secret-not-for-production \
   --data grant_type=client_credentials \
   --data audience=entitybase \
@@ -55,7 +55,7 @@ curl --cacert .secrets/tls.crt \
 
 Service tokens do not contain groups. In entity rules, identify this service with `$auth.sub = "reminders"`.
 
-To publish definitions, set `ENTITYBASE_TOKEN` to Anna's token and run `entitybase apply`. Stop the services with `task compose:down`.
+Run these commands from the repository root. To publish definitions, set `ENTITYBASE_TOKEN` to Anna's token and run `entitybase apply`. Stop the services with `task compose:down`.
 
 ## Admin console
 

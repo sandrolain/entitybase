@@ -47,6 +47,54 @@ Only the keys below are accepted. Unknown keys make the definition invalid.
 - **`files`**: maps file field names to options: `multiple` (default false), `maxSize` (a positive integer followed by `B`, `KB`, `MB`, or `GB`), and `types` (up to 20 MIME types or type wildcards). If `maxSize` is omitted, the global file size limit applies. A file field cannot also be a schema property or relation. See [files.md](files.md).
 - **`webhooks`**: up to 10 named subscriptions. An event webhook has `name`, `url`, `secretEnv`, and one or more `events` (`create`, `update`, or `delete`). A scheduled webhook uses `schedule` with an indexed date-time `field` and optional rule `filter` instead of `events`. `url` must be an absolute HTTP or HTTPS URL without user information or a fragment. `secretEnv` names the environment variable holding the signing secret. See [webhooks.md](webhooks.md).
 
+## Common additions
+
+Each fragment is a top-level key to add to a definition. The fields it names must be in the `schema`, except file fields. The [examples](../examples/README.md) show them in complete definitions.
+
+Fast filters and sorting: one field, two fields together, and a text field compared without regard to case:
+
+```json
+"indexes": ["status", ["project_id", "status"], { "fields": ["name"], "fold": true }]
+```
+
+A reference to a record of another entity, deleted together with it:
+
+```json
+"relations": { "project_id": { "entity": "projects", "kind": "one", "onDelete": "cascade" } }
+```
+
+No two records with the same email, and no repeated number within the same year:
+
+```json
+"unique": [["email"], ["year", "number"]]
+```
+
+Text search on two fields, and deleted records kept for 30 days:
+
+```json
+"search": ["title", "summary"],
+"trash": { "retention": "30d" }
+```
+
+Attachments, limited by size and type:
+
+```json
+"files": { "attachments": { "multiple": true, "maxSize": "5MB", "types": ["application/pdf", "image/*"] } }
+```
+
+A signed call to another service when a record is created:
+
+```json
+"webhooks": [
+  {
+    "name": "new_order",
+    "events": ["create"],
+    "url": "https://hooks.example/orders",
+    "secretEnv": "ENTITYBASE_WEBHOOK_SECRET"
+  }
+]
+```
+
 ## Publish a definition
 
 The `entitybase apply` command publishes one JSON definition or all `*.json` files in a directory. For example:

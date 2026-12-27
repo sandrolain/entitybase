@@ -128,3 +128,15 @@ func TestRunRestoreUsesDeletedRootRules(t *testing.T) {
 		})
 	}
 }
+
+func TestRunAllowsRepeatedUniqueValues(t *testing.T) {
+	definition := `{"name":"customers","schema":{"type":"object","properties":{"email":{"type":"string"}}},"unique":[["email"]],"rules":{"read":"$auth.roles contains \"staff\"","create":"$auth.roles contains \"staff\"","update":"$auth.roles contains \"staff\"","delete":"$auth.roles contains \"staff\""},"tests":[{"name":"staff","as":{"sub":"anna","roles":["staff"]},"record":{"email":"a@example.com"},"expect":{"read":true,"create":true,"update":true,"delete":true}},{"name":"others","as":{"sub":"luca"},"record":{"email":"a@example.com"},"expect":{"read":false,"create":false}}]}`
+	entity, err := registry.Parse([]byte(definition))
+	if err != nil {
+		t.Fatal(err)
+	}
+	failures, err := Run(context.Background(), entity, false)
+	if err != nil || len(failures) != 0 {
+		t.Fatalf("failures: %+v, error: %v", failures, err)
+	}
+}

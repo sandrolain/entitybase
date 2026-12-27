@@ -21,7 +21,7 @@
     "delete": "owner_id = $auth.sub"
   },
   "tests": [
-    { "name": "il membro legge il progetto", "as": { "sub": "bob" }, "record": { "name": "Example", "owner_id": "alice", "members": ["bob"], "status": "active" }, "expect": { "read": true, "update": false, "delete": false } },
-    { "name": "solo il proprietario modifica", "as": { "sub": "alice" }, "record": { "name": "Example", "owner_id": "alice", "members": ["bob"], "status": "active" }, "expect": { "read": true, "update": true, "delete": true } }
+    { "name": "a member reads the project", "as": { "sub": "bob" }, "record": { "name": "Example", "owner_id": "alice", "members": ["bob"], "status": "active" }, "expect": { "read": true, "update": false, "delete": false } },
+    { "name": "the owner changes the project", "as": { "sub": "alice" }, "record": { "name": "Example", "owner_id": "alice", "members": ["bob"], "status": "active" }, "expect": { "read": true, "update": true, "delete": true } }
   ]
 }

@@ -68,11 +68,13 @@ Example:
 ```bash
 curl -G 'http://127.0.0.1:8080/api/v1/entities/tasks' \
   -H "Authorization: Bearer $TOKEN" \
-  --data-urlencode 'filter={"field":"status","op":"eq","value":"open"}' \
+  --data-urlencode 'filter={"field":"status","op":"eq","value":"todo"}' \
   --data-urlencode 'sort=-created_at' --data-urlencode 'limit=20'
 ```
 
-A `POST .../query` body uses the same names, for example `{"filter":{"field":"status","op":"eq","value":"open"},"sort":"-created_at","limit":20}`.
+This works with the `tasks` entity of the [team tasks example](../examples/team-tasks/README.md), which has an index on `status`. A compound index such as `["project_id", "status"]` is not enough to filter by `status` alone: the filter must include its first field.
+
+A `POST .../query` body uses the same names, for example `{"filter":{"field":"status","op":"eq","value":"todo"},"sort":"-created_at","limit":20}`.
 
 ### Common status codes
 

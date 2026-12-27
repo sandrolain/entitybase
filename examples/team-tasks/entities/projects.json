@@ -1,0 +1,34 @@
+{
+  "name": "projects",
+  "schema": {
+    "type": "object",
+    "required": ["name", "members"],
+    "properties": {
+      "name": { "type": "string", "minLength": 1 },
+      "members": { "type": "array", "items": { "type": "string" } },
+      "owner_id": { "type": "string", "readOnly": true }
+    }
+  },
+  "defaults": { "owner_id": "$auth.sub", "members": [] },
+  "indexes": ["owner_id", "members"],
+  "rules": {
+    "read": "owner_id = $auth.sub || members contains $auth.sub",
+    "create": "owner_id = $auth.sub",
+    "update": "owner_id = $auth.sub",
+    "delete": "owner_id = $auth.sub"
+  },
+  "tests": [
+    {
+      "name": "a member reads the project but cannot change it",
+      "as": { "sub": "luca" },
+      "record": { "name": "Website", "owner_id": "anna", "members": ["luca"] },
+      "expect": { "read": true, "update": false, "delete": false }
+    },
+    {
+      "name": "a stranger does not see the project",
+      "as": { "sub": "marta" },
+      "record": { "name": "Website", "owner_id": "anna", "members": ["luca"] },
+      "expect": { "read": false }
+    }
+  ]
+}

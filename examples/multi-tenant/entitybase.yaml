@@ -1,0 +1,11 @@
+# Replace the addresses and the claim names with those of your identity provider.
+auth:
+  issuer: https://identity.example.com
+  audience: entitybase
+  jwks_url: https://identity.example.com/.well-known/jwks.json
+  claims:
+    subject: sub
+    roles: roles
+    tenant: organization_id
+  admin_role: entitybase-admin
+  global_admin_role: entitybase-global-admin

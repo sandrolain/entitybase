@@ -7,6 +7,20 @@
 
 A single-binary REST backend on SQLite for people who already have an Identity Provider. You describe your entities in JSON, Entitybase serves them with validation and per-record access rules.
 
+![The admin console editing the fields of an entity](docs/assets/console.jpg)
+
+## Is it for you?
+
+Entitybase fits when:
+
+- you already have an Identity Provider that issues JWTs, such as Authelia, Keycloak, Auth0, or Entra ID;
+- you want a REST API over structured records without writing a backend for each entity;
+- one server with a local disk is enough.
+
+Look elsewhere when you need built-in user accounts, several servers writing to the same data, or free-form SQL and server-side business logic.
+
+**Status:** under development, with no released version yet. Build it from source; definitions, API and storage may still change.
+
 ## Features
 
 - **Entities defined at runtime:** JSON Schema validation, versioned definitions, compatibility checks against existing data.
@@ -53,7 +67,9 @@ curl -X POST http://127.0.0.1:8080/api/v1/entities/notes -H "Authorization: Bear
 
 ## Get started
 
-[Getting started](docs/getting-started.md) takes you from a clone to a protected entity with Docker Compose and a local Identity Provider.
+- [Try it in five minutes](docs/getting-started.md#try-it-in-five-minutes), with only Go installed.
+- [Run it with users and access rules](docs/getting-started.md#run-it-with-users-and-access-rules), with Docker Compose and a local Identity Provider.
+- [Browse the examples](examples/README.md): definitions to publish and commands to copy.
 
 To build the binary (tool versions are pinned in `.tool-versions`, managed by [mise](https://mise.jdx.dev)):
 

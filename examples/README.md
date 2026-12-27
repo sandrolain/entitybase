@@ -1,0 +1,35 @@
+# Examples
+
+Each directory holds entity definitions ready to publish and a short guide with commands to copy. Start with `notes`.
+
+| Example | Shows |
+|---|---|
+| [notes](notes/README.md) | A private entity: schema, rules, identity defaults, filters, conditional updates. |
+| [team-tasks](team-tasks/README.md) | Relations, rules that read a related record, expansion, cascading delete. |
+| [documents](documents/README.md) | File attachments, text search, trash and restore. |
+| [reminders](reminders/README.md) | A scheduled webhook and a receiver that verifies its signature. |
+| [multi-tenant](multi-tenant/README.md) | Data separated by organization, roles, unique values per tenant. |
+
+## Start a server
+
+**Without authentication**, to try an example quickly. This needs only Go; run it from the repository root and keep it running:
+
+```bash
+ENTITYBASE_AUTH_DISABLED=true ENTITYBASE_DATA_DIR=./data/examples go run ./cmd/entitybase serve
+```
+
+In this mode access rules are not applied to requests and there is no user, so fields filled from the identity, such as `owner`, stay empty. The rule tests inside the definitions still run when you publish.
+
+**With users and rules**, start the [Compose environment](../docs/getting-started.md) and set `ENTITYBASE_TOKEN` to a token.
+
+## Run the commands
+
+Open a second terminal in the repository root. The commands in the guides work in both setups:
+
+```bash
+export API=http://127.0.0.1:8080/api/v1/entities
+```
+
+They send `ENTITYBASE_TOKEN`; a server without authentication ignores it. Records are created with `PUT` and a fixed ID, so repeating a command is safe.
+
+The examples are independent, but `team-tasks` uses entity names that also exist in the Compose definitions. Publishing it there creates a new version of those entities.

@@ -1,0 +1,42 @@
+{
+  "name": "notes",
+  "schema": {
+    "type": "object",
+    "required": ["title"],
+    "additionalProperties": false,
+    "properties": {
+      "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+      "body": { "type": "string" },
+      "status": { "type": "string", "enum": ["draft", "final"] },
+      "owner": { "type": "string", "readOnly": true }
+    }
+  },
+  "defaults": { "owner": "$auth.sub", "status": "draft" },
+  "indexes": ["owner", "status"],
+  "rules": {
+    "read": "owner = $auth.sub",
+    "create": "owner = $auth.sub",
+    "update": "owner = $auth.sub",
+    "delete": "owner = $auth.sub"
+  },
+  "tests": [
+    {
+      "name": "the owner can do everything",
+      "as": { "sub": "anna" },
+      "record": { "title": "Groceries", "status": "draft", "owner": "anna" },
+      "expect": { "read": true, "update": true, "delete": true }
+    },
+    {
+      "name": "another user sees nothing",
+      "as": { "sub": "luca" },
+      "record": { "title": "Groceries", "status": "draft", "owner": "anna" },
+      "expect": { "read": false, "update": false, "delete": false }
+    },
+    {
+      "name": "an anonymous caller cannot create a note",
+      "as": null,
+      "record": { "title": "Groceries" },
+      "expect": { "create": false }
+    }
+  ]
+}

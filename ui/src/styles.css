@@ -18,8 +18,8 @@
   --input: oklch(0.87 0.01 280);
   --ring: oklch(0.42 0.16 277);
   --destructive: oklch(0.48 0.19 25);
-  --logo-brace: #3c3ca1;
-  --logo-record: #9b3fd6;
+  --logo-brace: #3f3d9e;
+  --logo-record: #0f8a72;
   --code-key: oklch(0.42 0.16 277);
   --code-string: oklch(0.44 0.1 150);
   --code-number: oklch(0.47 0.13 50);
@@ -40,8 +40,8 @@
   --input: oklch(0.36 0.014 280);
   --ring: oklch(0.74 0.115 280);
   --destructive: oklch(0.72 0.17 25);
-  --logo-brace: #8f8cf0;
-  --logo-record: #d9a1ff;
+  --logo-brace: #a5a3f0;
+  --logo-record: #5fd3b5;
   --code-key: oklch(0.79 0.1 280);
   --code-string: oklch(0.8 0.11 150);
   --code-number: oklch(0.8 0.11 65);

@@ -1,0 +1,41 @@
+{
+  "name": "customers",
+  "schema": {
+    "type": "object",
+    "required": ["name", "email"],
+    "properties": {
+      "name": { "type": "string", "minLength": 1 },
+      "email": { "type": "string", "format": "email" },
+      "created_by": { "type": "string", "readOnly": true }
+    }
+  },
+  "defaults": { "created_by": "$auth.sub" },
+  "indexes": [{ "fields": ["name"], "fold": true }],
+  "unique": [["email"]],
+  "rules": {
+    "read": "$auth.roles contains \"staff\" || $auth.roles contains \"manager\"",
+    "create": "$auth.roles contains \"staff\" || $auth.roles contains \"manager\"",
+    "update": "$auth.roles contains \"staff\" || $auth.roles contains \"manager\"",
+    "delete": "$auth.roles contains \"manager\""
+  },
+  "tests": [
+    {
+      "name": "staff manage customers but cannot delete them",
+      "as": { "sub": "luca", "roles": ["staff"], "tenant": "acme" },
+      "record": { "name": "Rossi Ltd", "email": "info@rossi.example" },
+      "expect": { "read": true, "create": true, "update": true, "delete": false }
+    },
+    {
+      "name": "a manager deletes customers",
+      "as": { "sub": "anna", "roles": ["manager"], "tenant": "acme" },
+      "record": { "name": "Rossi Ltd", "email": "info@rossi.example" },
+      "expect": { "delete": true }
+    },
+    {
+      "name": "a user without a role sees nothing",
+      "as": { "sub": "marta", "tenant": "acme" },
+      "record": { "name": "Rossi Ltd", "email": "info@rossi.example" },
+      "expect": { "read": false, "create": false }
+    }
+  ]
+}

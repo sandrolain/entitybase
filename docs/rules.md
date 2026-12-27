@@ -61,6 +61,8 @@ The related record must exist, match the reference ID, and belong to the same te
 
 ## Rule tests
 
+The [examples](../examples/README.md) contain complete definitions with tests.
+
 Each test specifies an identity (`as`), a record, and expected operation results. Use `as: null` for an anonymous caller; otherwise provide `sub` and optional `roles` and `tenant`. For `create`, `record` is the input the client would send; for other operations it is the existing record. For update tests, `changes` is the proposed change. `record_tenant` can set a different tenant for the record. `related` supplies related records for one-hop checks; keys must be declared `one` relations. Related fixtures are temporary and do not create database records.
 
 ```json

@@ -2,6 +2,8 @@
 
 Declare up to 10 webhooks in an entity definition. Each webhook has a unique lowercase `name`, an absolute HTTP or HTTPS `url`, and `secretEnv`, the environment variable containing its signing secret. The URL cannot contain user information or a fragment and is limited to 2048 bytes.
 
+Set the secret in the environment of the server before you publish: a definition whose variable is missing or empty is rejected with `422`. To try webhooks on your computer, follow the [reminders example](../examples/reminders/README.md).
+
 ## Event and scheduled hooks
 
 An event hook has one or more `events`: `create`, `update`, or `delete`.
@@ -63,7 +65,7 @@ Read the body as raw bytes before JSON decoding. The timestamp window in the exa
 
 ## Retries and delivery administration
 
-A 2xx response completes a delivery. Network errors and non-2xx responses are retried with exponential backoff starting at 10 seconds, capped at one hour. After 10 attempts the delivery is marked failed. Missing or invalid hook definitions are terminal failures; a missing or empty signing secret is recorded as a failure. Redirects are not followed.
+A 2xx response completes a delivery. Network errors and non-2xx responses are retried with exponential backoff starting at 10 seconds, capped at one hour. After 10 attempts the delivery is marked failed. Missing or invalid hook definitions are terminal failures; if the signing secret is no longer set when a delivery is sent, it is recorded as a failure. Redirects are not followed.
 
 Admins can inspect and retry deliveries:
 

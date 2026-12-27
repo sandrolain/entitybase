@@ -1,0 +1,45 @@
+{
+  "name": "documents",
+  "schema": {
+    "type": "object",
+    "required": ["title"],
+    "properties": {
+      "title": { "type": "string", "minLength": 1 },
+      "summary": { "type": "string" },
+      "readers": { "type": "array", "items": { "type": "string" } },
+      "owner": { "type": "string", "readOnly": true }
+    }
+  },
+  "defaults": { "owner": "$auth.sub", "readers": [] },
+  "indexes": ["owner", "readers"],
+  "search": ["title", "summary"],
+  "files": {
+    "attachments": {
+      "multiple": true,
+      "maxSize": "5MB",
+      "types": ["application/pdf", "image/*", "text/plain"]
+    }
+  },
+  "trash": { "retention": "30d" },
+  "rules": {
+    "read": "owner = $auth.sub || readers contains $auth.sub",
+    "create": "owner = $auth.sub",
+    "update": "owner = $auth.sub",
+    "delete": "owner = $auth.sub",
+    "restore": "owner = $auth.sub"
+  },
+  "tests": [
+    {
+      "name": "a reader reads but cannot change or restore",
+      "as": { "sub": "luca" },
+      "record": { "title": "Annual report", "owner": "anna", "readers": ["luca"] },
+      "expect": { "read": true, "update": false, "delete": false, "restore": false }
+    },
+    {
+      "name": "the owner restores from the trash",
+      "as": { "sub": "anna" },
+      "record": { "title": "Annual report", "owner": "anna", "readers": [] },
+      "expect": { "delete": true, "restore": true }
+    }
+  ]
+}

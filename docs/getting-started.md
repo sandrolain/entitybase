@@ -1,16 +1,72 @@
 # Getting started
 
-This guide starts Entitybase with Docker Compose, Authelia, and a protected example entity. The Compose credentials are for local development only.
+Two ways to start: a quick trial without users, to see how entities and records work, and a complete local environment with sign-in and access rules.
 
-## Prerequisites
+## Try it in five minutes
 
-Install Docker with Compose, Go, and [Task](https://taskfile.dev/). Run the commands below from the repository root. Set up Compose's local environment file:
+You need Go, in the version of [`.tool-versions`](../.tool-versions), and a clone of the repository. Run the commands from its root.
+
+Start the server without authentication and keep it running:
+
+```bash
+ENTITYBASE_AUTH_DISABLED=true ENTITYBASE_DATA_DIR=./data/examples go run ./cmd/entitybase serve
+```
+
+In a second terminal, publish the `notes` entity from the [examples](../examples/notes/README.md):
+
+```bash
+go run ./cmd/entitybase apply -f examples/notes/entities
+```
+
+Create a note and list what is stored:
+
+```bash
+curl -X POST http://127.0.0.1:8080/api/v1/entities/notes \
+  -H 'Content-Type: application/json' \
+  -d '{"title":"Hello"}'
+curl http://127.0.0.1:8080/api/v1/entities/notes
+```
+
+A note without a title is refused, and the answer says why:
+
+```bash
+curl -X POST http://127.0.0.1:8080/api/v1/entities/notes \
+  -H 'Content-Type: application/json' \
+  -d '{"body":"No title"}'
+```
+
+Edit `examples/notes/entities/notes.json`, for example by adding a property to the schema, and publish again: the server checks the existing records and creates a new version.
+
+### What is different without authentication
+
+- Access rules are not applied to requests: every caller sees and changes every record.
+- There is no user. Fields filled from the identity, such as `owner`, stay empty, so a definition that lists them in `required` accepts no records. The Compose definitions do; the [examples](../examples/README.md) do not.
+- Both listeners must use loopback addresses.
+
+Use this mode only for local tests.
+
+### Add the admin console
+
+The console is a web page included by `task build`, which also needs [Task](https://taskfile.dev/) and [Bun](https://bun.com/). With [mise](https://mise.jdx.dev), `mise install` installs every tool in the right version. Stop the server and run:
+
+```bash
+task build
+ENTITYBASE_AUTH_DISABLED=true ENTITYBASE_DATA_DIR=./data/examples ENTITYBASE_UI_ENABLED=true ENTITYBASE_UI_WRITES=true bin/entitybase serve
+```
+
+Open `http://127.0.0.1:8081/ui/` to browse the entity and edit its definition.
+
+## Run it with users and access rules
+
+This part uses Docker Compose with Authelia as Identity Provider. Its credentials are public and for local development only.
+
+Install Docker with Compose, Go, and [Task](https://taskfile.dev/). Stop the trial server first, because both use ports 8080 and 8081. Run the commands below from the repository root. Set up Compose's local environment file:
 
 ```bash
 cp deploy/compose/.env.example deploy/compose/.env
 ```
 
-## Start and trust the development certificate
+### Start and trust the development certificate
 
 Start the services:
 
@@ -30,9 +86,11 @@ Remove that trust entry with:
 security remove-trusted-cert deploy/compose/.secrets/tls.crt
 ```
 
-If the certificate is regenerated, trust the new certificate again. Local Authelia users are `anna` (in the `admin` group) and `luca`; both use password `Dev-Passw0rd!local`.
+On Linux and Windows, import `deploy/compose/.secrets/tls.crt` as a trusted authority in your browser, or in the system certificate store, and remove it when you finish. If the certificate is regenerated, trust the new certificate again.
 
-## Get a token and publish the example entities
+Local Authelia users are `anna` (in the `admin` group) and `luca`; both use password `Dev-Passw0rd!local`.
+
+### Get a token and publish the example entities
 
 Run the token task and follow its browser login flow as `anna`:
 
@@ -49,7 +107,7 @@ task compose:entities
 
 The data API is at `https://api.eb.localhost:8443`. The admin API used by `task compose:entities` is at `http://127.0.0.1:8081`.
 
-## Create and list a project
+### Create and list a project
 
 The published `projects` entity sets `owner_id` from the authenticated subject. Create a project with the data API:
 
@@ -69,9 +127,15 @@ curl --cacert deploy/compose/.secrets/tls.crt \
   https://api.eb.localhost:8443/api/v1/entities/projects
 ```
 
-The `projects` definition restricts reads and writes to the owner or members. See [api.md](api.md) for request options and responses.
+The `projects` definition restricts reads and writes to the owner or members. Get another token as `luca` and list again: the project is not there. See [api.md](api.md) for request options and responses.
 
-Stop the Compose services when finished:
+### Open the admin console
+
+Open `http://127.0.0.1:8081/ui/` and sign in as `anna`. Here you can browse the entities, and edit and publish their definitions; see the [admin console guide](ui.md).
+
+### Stop the services
+
+Stop the Compose services when finished. The data stays in a Docker volume:
 
 ```bash
 task compose:down
@@ -80,13 +144,3 @@ task compose:down
 ## Use your own identity provider
 
 Configure Entitybase with your provider's issuer, audience, and JWKS endpoint, and map the provider's role claim if needed. Configure an admin role for definition publishing and, if you use tenant claims, a global admin role as well. See [configuration.md](configuration.md) for the supported settings and [rules.md](rules.md) for using subjects, roles, and tenant claims in access rules.
-
-## Run a local trial without authentication
-
-For a local, loopback-only trial, set `ENTITYBASE_AUTH_DISABLED=true` when running the server:
-
-```bash
-ENTITYBASE_AUTH_DISABLED=true task run
-```
-
-Authentication-disabled mode requires both data and admin listeners to use loopback addresses. Use it only for local testing. See [configuration.md](configuration.md) for listener settings and constraints.

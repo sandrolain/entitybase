@@ -1,0 +1,37 @@
+{
+  "name": "personal_reminders",
+  "schema": {
+    "type": "object",
+    "required": ["text", "remind_at"],
+    "properties": {
+      "text": { "type": "string", "minLength": 1 },
+      "remind_at": { "type": "string", "format": "date-time" },
+      "status": { "type": "string", "enum": ["open", "done"] },
+      "owner": { "type": "string", "readOnly": true }
+    }
+  },
+  "defaults": { "owner": "$auth.sub", "status": "open" },
+  "indexes": ["owner", "remind_at"],
+  "rules": {
+    "read": "owner = $auth.sub",
+    "create": "owner = $auth.sub",
+    "update": "owner = $auth.sub",
+    "delete": "owner = $auth.sub"
+  },
+  "webhooks": [
+    {
+      "name": "reminder_due",
+      "schedule": { "field": "remind_at", "filter": "status = \"open\"" },
+      "url": "http://127.0.0.1:9000/reminders",
+      "secretEnv": "ENTITYBASE_WEBHOOK_SECRET"
+    }
+  ],
+  "tests": [
+    {
+      "name": "reminders are private",
+      "as": { "sub": "luca" },
+      "record": { "text": "Call the bank", "remind_at": "2030-01-31T09:00:00Z", "status": "open", "owner": "anna" },
+      "expect": { "read": false, "update": false }
+    }
+  ]
+}

@@ -214,7 +214,9 @@ func validateRelated(target, source *registry.Entity, relation string, data map[
 	return nil
 }
 
-var errRestoreFixture = errors.New("discard restore fixture")
+// errDiscardFixture rolls back the records of a check, so that unique values
+// can repeat among the operations and tests of a definition.
+var errDiscardFixture = errors.New("discard fixture")
 
 func check(ctx context.Context, db *sqlite.DB, entity *registry.Entity, schema store.EntitySchema, op string, rec store.Record, identity policy.Identity, tenantRequired bool, input, changes map[string]any, related map[string]map[string]any, targetSchemas map[string]store.EntitySchema, definitions map[string]*registry.Entity) (bool, error) {
 	ruleOp := op
@@ -250,7 +252,7 @@ func check(ctx context.Context, db *sqlite.DB, entity *registry.Entity, schema s
 		}
 	}
 	var matched bool
-	err := db.WithTx(ctx, func(tx store.Tx) error {
+	evaluate := func(tx store.Tx) error {
 		for field, data := range related {
 			relation := entity.Relations[field]
 			target := definitions[relation.Entity]
@@ -296,10 +298,7 @@ func check(ctx context.Context, db *sqlite.DB, entity *registry.Entity, schema s
 			for _, root := range page.Roots {
 				matched = matched || root.ID == rec.ID
 			}
-			if err != nil {
-				return err
-			}
-			return errRestoreFixture
+			return err
 		}
 		id := rec.ID
 		if read != nil {
@@ -341,8 +340,14 @@ func check(ctx context.Context, db *sqlite.DB, entity *registry.Entity, schema s
 		}
 		matched, err = tx.Match(ctx, schema, id, access, old)
 		return err
+	}
+	err := db.WithTx(ctx, func(tx store.Tx) error {
+		if err := evaluate(tx); err != nil {
+			return err
+		}
+		return errDiscardFixture
 	})
-	if err == errRestoreFixture {
+	if err == errDiscardFixture {
 		err = nil
 	}
 	return matched, err

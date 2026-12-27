@@ -19,25 +19,31 @@ Entitybase starts two HTTP listeners:
 
 Both default to loopback: data on `127.0.0.1:8080`, admin on `127.0.0.1:8081`. The admin listener has its own authentication and rate limiting, but should remain private. Expose only the data listener through a trusted reverse proxy or private network, and use TLS at the proxy. Do not expose the admin listener publicly, even to reach the admin console: use a tunnel or a private TLS proxy, as described in [ui.md](ui.md#open-it-from-another-computer). If authentication is disabled, both listener addresses must be loopback; the server also checks the actual bound addresses.
 
-The built-in `GET /healthz` probe is available on both listeners and returns `204` when the HTTP server is responding. `GET /readyz` is available on the admin listener; it returns `204` when SQLite responds to a ping, or `503` when it does not. Probe the admin listener from inside the host or container network, without publishing that listener externally.
+The built-in `GET /healthz` probe is available on both listeners and returns `204` when the HTTP server is responding. `GET /readyz`, also on both, returns `204` when SQLite responds to a ping, or `503` when it does not. Neither needs a token.
 
 ## Run the container
 
 The image runs `/entitybase serve` as a non-root user and stores data under `/data`. Mount persistent storage at `/data`. The container exposes ports 8080 and 8081; map or route only the data port to clients, and keep the admin port private. The Compose example binds both host mappings to `127.0.0.1` for local use.
+
+No image is published yet. Build it from the repository root; the result is `entitybase:dev`:
+
+```sh
+task docker:build
+```
 
 Example with a config file and persistent volume:
 
 ```sh
 docker run --rm \
   -p 127.0.0.1:8080:8080 \
-  -e ENTITYBASE_DATA_ADDRESS=0.0.0.0:8080 \
+  -p 127.0.0.1:8081:8081 \
+  -e ENTITYBASE_ADMIN_ADDRESS=0.0.0.0:8081 \
   -v entitybase-data:/data \
   -v "$PWD/entitybase.yaml:/config/entitybase.yaml:ro" \
-  -e ENTITYBASE_ADMIN_ADDRESS=127.0.0.1:8081 \
-  entitybase serve --config /config/entitybase.yaml
+  entitybase:dev serve --config /config/entitybase.yaml
 ```
 
-Inside a container, set listener addresses to interfaces reachable from the container network when those ports need to be published. Keep the host-side admin mapping restricted. Configure a valid issuer, audience, JWKS source, and admin role before deployment.
+Inside a container, a listener on `127.0.0.1` cannot be reached from the host. The image already sets the data listener to `0.0.0.0:8080`; the example does the same for the admin listener, which you need to publish definitions, and exposes it only on the loopback address of the host. Other containers on the same Docker network can still reach it, where it requires an admin token. Configure a valid issuer, audience, JWKS source, and admin role before deployment.
 
 ## Backup and restore
 

@@ -1,0 +1,48 @@
+{
+  "name": "tasks",
+  "schema": {
+    "type": "object",
+    "required": ["project_id", "title"],
+    "properties": {
+      "project_id": { "type": "string" },
+      "title": { "type": "string", "minLength": 1 },
+      "status": { "type": "string", "enum": ["todo", "doing", "done"] },
+      "due_at": { "type": "string", "format": "date-time" }
+    }
+  },
+  "defaults": { "status": "todo" },
+  "relations": {
+    "project_id": { "entity": "projects", "kind": "one", "onDelete": "cascade" }
+  },
+  "indexes": [["project_id", "status"], "status", "due_at"],
+  "rules": {
+    "read": "project_id.owner_id = $auth.sub || project_id.members contains $auth.sub",
+    "create": "project_id.owner_id = $auth.sub || project_id.members contains $auth.sub",
+    "update": "(project_id.owner_id = $auth.sub || project_id.members contains $auth.sub) && project_id = $old.project_id",
+    "delete": "project_id.owner_id = $auth.sub"
+  },
+  "tests": [
+    {
+      "name": "a member works on tasks but cannot delete them",
+      "as": { "sub": "luca" },
+      "record": { "project_id": "p1", "title": "Write copy", "status": "todo" },
+      "related": { "project_id": { "owner_id": "anna", "members": ["luca"] } },
+      "expect": { "read": true, "create": true, "update": true, "delete": false }
+    },
+    {
+      "name": "a task cannot move to another project",
+      "as": { "sub": "luca" },
+      "record": { "project_id": "p1", "title": "Write copy", "status": "todo" },
+      "changes": { "project_id": "p2" },
+      "related": { "project_id": { "owner_id": "anna", "members": ["luca"] } },
+      "expect": { "update": false }
+    },
+    {
+      "name": "a stranger does not see the task",
+      "as": { "sub": "marta" },
+      "record": { "project_id": "p1", "title": "Write copy", "status": "todo" },
+      "related": { "project_id": { "owner_id": "anna", "members": ["luca"] } },
+      "expect": { "read": false, "create": false }
+    }
+  ]
+}
