@@ -92,7 +92,30 @@ If backup is interrupted after the file directory is published but before the da
 
 ## Upgrades
 
-Entitybase applies database migrations when it opens the data directory. Restore accepts supported Entitybase schema versions and migrates the restored database forward to the schema version in the running binary. The code does not provide a downgrade path. Keep a backup before replacing the binary, and do not start an older binary against a database already migrated by a newer version unless that older version explicitly supports the resulting schema.
+1. Read the [changelog](../CHANGELOG.md) for the versions between yours and the new one.
+2. Create a [backup](#backup-and-restore) and verify it.
+3. Stop the server, replace the binary, and start it again.
+
+Entitybase migrates the database when it opens the data directory. A backup taken by an older version is migrated when you restore it.
+
+**Migrations only go forward.** An older version refuses to open a database that a newer one has migrated. To go back, restore the backup taken before the upgrade with the older binary; records written after that backup are lost.
+
+## Versions and compatibility
+
+Versions are numbered `MAJOR.MINOR.PATCH`. From 1.0.0, upgrading to a later version with the same major number keeps these working:
+
+| Area | What stays compatible |
+|---|---|
+| REST and admin API | Existing paths, parameters, response fields and status codes. New optional ones may appear, so clients must ignore fields they do not know. |
+| Definitions | A published definition keeps its meaning. |
+| MCP | Tool names and their existing arguments. Descriptions may change. |
+| Webhooks | Existing payload fields, headers and the signature. |
+| Configuration | Existing keys, environment variables and commands. Defaults may change only in a minor version, and the changelog says so. |
+| Data | A later version opens the data and the backups of an earlier one. |
+
+These are not covered: the layout of the database and of the data directory, log messages, the text of errors, the look of the console, and the Go packages, which are all internal.
+
+A security fix may break one of these promises when there is no other way. The changelog then says what to do.
 
 ## Metrics
 

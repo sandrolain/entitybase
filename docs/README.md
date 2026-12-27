@@ -22,7 +22,8 @@
 
 - [Configuration](configuration.md): settings and environment variables.
 - [Admin console](ui.md): a web page for administrators, with an optional editor for definitions.
-- [Operations](operations.md): deployment, backup, metrics and limits.
+- [Operations](operations.md): deployment, backup, upgrades, compatibility, metrics and limits.
+- [Changelog](../CHANGELOG.md): what each version contains.
 - [Compose environment](../deploy/compose/README.md): the local development setup.
 
 ## Contribute

@@ -39,7 +39,7 @@ Entitybase fits when:
 
 Look elsewhere when you need built-in user accounts, several servers writing to the same data, or free-form SQL and server-side business logic.
 
-**Status:** under development, with no released version yet. Build it from source; definitions, API and storage may still change.
+**Status:** version 1.0.0 is being prepared. Until it is published, [build it from source](docs/getting-started.md). The [changelog](CHANGELOG.md) lists what it contains, and [Versions and compatibility](docs/operations.md#versions-and-compatibility) what will stay stable.
 
 ## Features
 

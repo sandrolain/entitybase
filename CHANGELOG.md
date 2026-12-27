@@ -1,0 +1,36 @@
+# Changelog
+
+Changes that matter to people who run Entitybase or build on it. Version numbers follow [Semantic Versioning](https://semver.org/); [Versions and compatibility](docs/operations.md#versions-and-compatibility) explains what they cover.
+
+## 1.0.0 - unreleased
+
+The first published version.
+
+### Data and rules
+
+- Entities defined at runtime with JSON Schema, versioned, and checked against the existing records before publication.
+- Access rules per record, denied by default and evaluated against the token claims, with optional tenant isolation and tests inside the definition.
+- Relations with expansion, unique values, indexes, substring and full-text search, trash with retention.
+- File attachments stored on disk.
+
+### Access
+
+- REST API with filters, sorting, cursor pagination, incremental sync, and idempotent creation.
+- MCP server for AI agents, over HTTP or standard input and output. It is off by default, and read-only until writes are enabled.
+- Signed webhooks with retries and scheduled reminders.
+- Tokens verified against the keys of an external Identity Provider. Entitybase has no user accounts of its own.
+
+### Administration
+
+- Admin API on a separate listener, and an optional web console to inspect entities, invalid records and webhook deliveries, and to edit and publish definitions when allowed.
+- Backup, verification and restore commands.
+- OpenTelemetry traces and metrics, audit log, and rate limits.
+
+### If you built the earlier `v1.0.0` tag
+
+A `v1.0.0` tag existed from 26 December 2026, before this release, without published files. The storage format is the same. Check these points before you replace that build:
+
+- **With tenant scoping active, set `auth.global_admin_role`.** Validating and publishing definitions, and enabling or disabling entities, now require that role in addition to the admin role. If it is not configured, nobody can perform these operations. See [Admin roles](docs/configuration.md#admin-roles).
+- With tenant scoping active, validation, publication and invalid-record responses show only the records of the caller's tenant.
+- Definition responses carry an `ETag`, and `PUT` honors `If-Match`, so that two administrators do not overwrite each other.
+- `validate` runs every check of a publication, and refuses definitions that it accepted before but that could not be published.
