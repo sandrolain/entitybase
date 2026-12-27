@@ -27,6 +27,15 @@ func searchName(entity, part string) string {
 	return fmt.Sprintf("search_%d_%s_%s", len(entity), entity, part)
 }
 
+// searchTables returns the statements of the full-text tables of an entity.
+func searchTables(entity string) map[string]string {
+	words, parts := searchName(entity, "words"), searchName(entity, "parts")
+	return map[string]string{
+		words: "CREATE VIRTUAL TABLE " + quote(words) + " USING fts5(content,tokenize='unicode61 remove_diacritics 2')",
+		parts: "CREATE VIRTUAL TABLE " + quote(parts) + " USING fts5(content,tokenize='trigram')",
+	}
+}
+
 // searchText concatenates the string search fields of the given row.
 func searchText(row string, fields []string) (string, error) {
 	parts := make([]string, len(fields))
@@ -66,8 +75,8 @@ func (t *transaction) syncSearchIndexes(ctx context.Context, s store.EntitySchem
 		}
 		desired = []object{
 			{ids, "CREATE TABLE " + quote(ids) + " (docid INTEGER PRIMARY KEY,record_id TEXT NOT NULL UNIQUE)"},
-			{words, "CREATE VIRTUAL TABLE " + quote(words) + " USING fts5(content,tokenize='unicode61 remove_diacritics 2')"},
-			{parts, "CREATE VIRTUAL TABLE " + quote(parts) + " USING fts5(content,tokenize='trigram')"},
+			{words, searchTables(s.Name)[words]},
+			{parts, searchTables(s.Name)[parts]},
 			trigger(0, "INSERT", add),
 			trigger(1, "UPDATE OF data,id", remove+add),
 			trigger(2, "DELETE", remove),

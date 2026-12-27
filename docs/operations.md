@@ -71,6 +71,8 @@ entitybase restore --config ./entitybase.yaml ./backup.db
 entitybase serve --config ./entitybase.yaml
 ```
 
+Restore refuses a file that is damaged, that comes from a newer version, or that contains tables, views or triggers that Entitybase does not create. The current data then stays as it is.
+
 A restore preserves the previous database as `<data_dir>/entitybase.db.bak`. This `.bak` file is a database snapshot; it does not have a matching `.files` directory. File cleanup keeps blobs referenced by the active database and this `.bak` file. Remove the `.bak` file only when you no longer need that previous database or its referenced blobs.
 
 ### Docker Compose
@@ -100,7 +102,7 @@ If backup is interrupted after the file directory is published but before the da
 ## Upgrades
 
 1. Read the [changelog](../CHANGELOG.md) for the versions between yours and the new one.
-2. Create a [backup](#backup-and-restore) and verify it.
+2. Create a [backup](#backup-and-restore), together with its `.files` directory if there is one.
 3. Stop the server, replace the binary, and start it again.
 
 Entitybase migrates the database when it opens the data directory. A backup taken by an older version is migrated when you restore it.

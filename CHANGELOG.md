@@ -23,7 +23,7 @@ The first published version.
 ### Administration
 
 - Admin API on a separate listener, and an optional web console to inspect entities, invalid records and webhook deliveries, and to edit and publish definitions when allowed.
-- Backup, verification and restore commands.
+- Backup and restore commands. Restore checks the backup before it replaces the data.
 - OpenTelemetry traces and metrics, audit log, and rate limits.
 
 ### If you built the earlier `v1.0.0` tag
@@ -31,6 +31,7 @@ The first published version.
 A `v1.0.0` tag existed from 26 December 2026, before this release, without published files. The storage format is the same. Check these points before you replace that build:
 
 - **With tenant scoping active, set `auth.global_admin_role`.** Validating and publishing definitions, and enabling or disabling entities, now require that role in addition to the admin role. If it is not configured, nobody can perform these operations. See [Admin roles](docs/configuration.md#admin-roles).
+- Backups failed with "database disk image is malformed" when an entity had an index with `"fold": true`. The data was not damaged. Take the backup before the upgrade with the new program: `entitybase backup` does not change the database.
 - With tenant scoping active, validation, publication and invalid-record responses show only the records of the caller's tenant.
 - Definition responses carry an `ETag`, and `PUT` honors `If-Match`, so that two administrators do not overwrite each other.
 - `validate` runs every check of a publication, and refuses definitions that it accepted before but that could not be published.

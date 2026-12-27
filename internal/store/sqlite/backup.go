@@ -429,6 +429,8 @@ func syncTree(path string) error {
 	return syncRootDir(r, ".")
 }
 
+// maintenanceDB opens a database without migrating it. The schema is trusted:
+// check one that comes from outside with checkUntrustedSchema first.
 func maintenanceDB(path, mode string, timeout time.Duration) (*sql.DB, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {
@@ -444,7 +446,7 @@ func maintenanceDB(path, mode string, timeout time.Duration) (*sql.DB, error) {
 	u := url.URL{Scheme: "file", Path: path}
 	query := url.Values{
 		"mode":    {mode},
-		"_pragma": {fmt.Sprintf("busy_timeout(%d)", timeout.Milliseconds()), "trusted_schema(OFF)"},
+		"_pragma": {fmt.Sprintf("busy_timeout(%d)", timeout.Milliseconds())},
 	}
 	if immutable {
 		query.Set("immutable", "1")
@@ -465,6 +467,9 @@ func snapshotFile(ctx context.Context, source, staged string, timeout time.Durat
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
 	if validate {
+		if err := checkUntrustedSchema(ctx, db); err != nil {
+			return err
+		}
 		if err := checkIntegrity(ctx, db); err != nil {
 			return err
 		}
@@ -598,15 +603,11 @@ func prepareRestore(ctx context.Context, path string, timeout time.Duration) (er
 }
 
 func checkRestoreSchema(ctx context.Context, db *sql.DB) (err error) {
-	reference, err := sql.Open("sqlite", ":memory:")
+	reference, err := referenceDB(ctx)
 	if err != nil {
 		return err
 	}
-	reference.SetMaxOpenConns(1)
 	defer func() { err = errors.Join(err, reference.Close()) }()
-	if err := (&DB{writer: reference}).migrate(ctx); err != nil {
-		return err
-	}
 	rows, err := reference.QueryContext(ctx, "SELECT type, name, sql FROM sqlite_schema WHERE sql IS NOT NULL")
 	if err != nil {
 		return err

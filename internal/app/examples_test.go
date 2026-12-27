@@ -39,7 +39,8 @@ func readDefinitions(t *testing.T, pattern string) []json.RawMessage {
 	return definitions
 }
 
-// publish applies the definitions together on a new server, as the CLI does.
+// publish applies the definitions together on a new server, as the CLI does,
+// then checks the backup of the result.
 func publish(t *testing.T, definitions []json.RawMessage) {
 	t.Helper()
 	t.Setenv("ENTITYBASE_WEBHOOK_SECRET", "test-secret")
@@ -83,6 +84,14 @@ func publish(t *testing.T, definitions []json.RawMessage) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("shutdown did not complete")
+	}
+	// Every definition must leave a database that can be saved and restored.
+	backup := filepath.Join(t.TempDir(), "backup.db")
+	if err := Backup(context.Background(), c, backup); err != nil {
+		t.Fatal(err)
+	}
+	if err := Restore(context.Background(), c, backup); err != nil {
+		t.Fatal(err)
 	}
 }
 
