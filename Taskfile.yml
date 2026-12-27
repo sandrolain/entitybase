@@ -50,6 +50,13 @@ tasks:
         cmd: |
           p="{{.ITEM}}"
           CGO_ENABLED=0 GOOS="${p%/*}" GOARCH="${p#*/}" go build -trimpath -o /dev/null ./cmd/entitybase
+  release:build:
+    desc: Build the archives of a version in dist/ (VERSION=1.0.0)
+    deps: [ui:build]
+    requires:
+      vars: [VERSION]
+    cmds:
+      - go run ./tools/release -version "{{.VERSION}}"
   run:
     cmds:
       - go run ./cmd/entitybase serve
