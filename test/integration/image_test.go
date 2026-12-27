@@ -28,7 +28,7 @@ func TestContainerImage(t *testing.T) {
 	jwks := fmt.Sprintf(`{"keys":[{"kty":"OKP","crv":"Ed25519","kid":"test","x":"%s"}]}`, base64.RawURLEncoding.EncodeToString(pub))
 	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
-			FromDockerfile: testcontainers.FromDockerfile{Context: "../..", Dockerfile: "Dockerfile"},
+			FromDockerfile: dockerfile(),
 			ExposedPorts:   []string{"8080/tcp", "8081/tcp"},
 			Env: map[string]string{
 				"ENTITYBASE_ADMIN_ADDRESS":   "0.0.0.0:8081",

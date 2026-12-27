@@ -119,7 +119,7 @@ service:
 
 	entitybase, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
-			FromDockerfile: testcontainers.FromDockerfile{Context: "../..", Dockerfile: "Dockerfile"},
+			FromDockerfile: dockerfile(),
 			ExposedPorts:   []string{"8080/tcp", "8081/tcp"},
 			Networks:       []string{nw.Name},
 			Env: map[string]string{
