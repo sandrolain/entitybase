@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import {
   Link,
+  useLocation,
   useNavigate,
   useParams,
   useSearch,
@@ -13,12 +14,20 @@ import { JsonCode } from "./json-code";
 import { usePublishPermission } from "./permissions";
 import { EmptyState, ErrorState, LoadingState } from "./states";
 
+declare module "@tanstack/react-router" {
+  interface HistoryState {
+    /** Set by the editor when it opens the version it has published. */
+    published?: { version: number; invalid: number };
+  }
+}
+
 export function EntityDetailPage({ config }: { config: AppConfig }) {
   const authDisabled = config.auth_disabled;
   const permission = usePublishPermission(config);
   const { name } = useParams({ from: "/entities/$name" });
   const { version: requestedVersion } = useSearch({ from: "/entities/$name" });
   const navigate = useNavigate({ from: "/entities/$name" });
+  const published = useLocation({ select: ({ state }) => state.published });
   const query = useQuery({
     queryKey: ["entity", name],
     queryFn: ({ signal }) =>
@@ -52,6 +61,24 @@ export function EntityDetailPage({ config }: { config: AppConfig }) {
   const definition = JSON.stringify(selected.definition, null, 2);
   return (
     <section className="space-y-6">
+      {published?.version === entity.version && (
+        <p role="status" className="rounded-lg border bg-card p-4 text-sm">
+          Version {published.version} is published.
+          {published.invalid > 0 && (
+            <>
+              {" "}
+              Some records do not match it.{" "}
+              <Link
+                to="/invalid-records"
+                search={{ entity: name }}
+                className="font-medium text-primary underline-offset-4 hover:underline"
+              >
+                Show the invalid records
+              </Link>
+            </>
+          )}
+        </p>
+      )}
       <div className="flex min-h-9 items-center justify-between gap-3">
         <Link
           to="/entities"

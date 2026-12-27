@@ -9,7 +9,7 @@ import { usePublishPermission } from "./permissions";
 import { EmptyState, ErrorState, LoadingState } from "./states";
 
 export const commandStyle =
-  "inline-flex min-h-9 items-center rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring";
+  "inline-flex min-h-9 items-center rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50";
 
 function statusStyle(status: string) {
   return status === "active" ? ("success" as const) : ("neutral" as const);

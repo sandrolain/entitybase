@@ -1,12 +1,13 @@
-import { useQuery } from "@tanstack/react-query";
-import { Link, useBlocker } from "@tanstack/react-router";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link, useBlocker, useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, apiGetEntities, apiGetEntity, isEntityName } from "./api";
 import type { AppConfig } from "./config";
 import { CopyButton } from "./copy-button";
 import { type Draft, readDraft, removeDraft, writeDraft } from "./drafts";
 import { commandStyle } from "./entities";
-import { offsetInText } from "./field-model";
+import { entityNameError, offsetInText } from "./field-model";
+import { brokenReferences } from "./field-references";
 import { FieldsEditor } from "./fields-editor";
 import { buttonStyle } from "./form-controls";
 import { parseJson } from "./json";
@@ -23,10 +24,15 @@ import {
   linePosition,
 } from "./json-problem";
 import { usePublishPermission } from "./permissions";
+import type { Published } from "./publish-api";
+import { Review } from "./review";
 import { EmptyState, ErrorState, LoadingState } from "./states";
 import { useTextHistory } from "./text-history";
+import { usePublishing } from "./use-publishing";
 
 const MAX_BYTES = 256 * 1024;
+const VIEWS = ["fields", "json", "review"] as const;
+const VIEW_NAMES = { fields: "Fields", json: "JSON", review: "Review" };
 const NEW_DEFINITION = formatJson({
   name: "",
   schema: { type: "object", properties: {} },
@@ -133,12 +139,12 @@ interface WorkspaceProps {
   config: AppConfig;
   subject: string;
   entity: string | null;
-  current: { text: string; version: number };
+  current: Published;
 }
 
 function Workspace(props: WorkspaceProps) {
   const { subject, entity } = props;
-  const [current] = useState(props.current);
+  const [current, setCurrent] = useState(props.current);
   const [draft, setDraft] = useState(() => {
     const saved = readDraft(subject, entity);
     return saved && saved.text !== current.text ? saved : null;
@@ -163,6 +169,7 @@ function Workspace(props: WorkspaceProps) {
       entity={entity}
       current={current}
       draft={draft}
+      onCurrent={setCurrent}
     />
   );
 }
@@ -213,7 +220,11 @@ function DefinitionEditor({
   entity,
   current,
   draft,
-}: WorkspaceProps & { draft: Draft | null }) {
+  onCurrent,
+}: WorkspaceProps & {
+  draft: Draft | null;
+  onCurrent: (current: Published) => void;
+}) {
   const history = useTextHistory({
     text: draft?.text ?? current.text,
     base: draft?.base ?? current.version,
@@ -242,7 +253,55 @@ function DefinitionEditor({
     () => (problem ? null : (parseJson(text) as JsonObject)),
     [problem, text],
   );
-  const [view, setView] = useState(problem ? "json" : "fields");
+  const [view, setView] = useState<(typeof VIEWS)[number]>(
+    problem ? "json" : "fields",
+  );
+  const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const written = definition?.name;
+  const name = entity ?? (typeof written === "string" ? written : "");
+  const publishing = usePublishing({
+    entity,
+    name,
+    text,
+    base,
+    request: { fetcher: fetch, authDisabled: config.auth_disabled },
+    onCurrent,
+    onPublished: (version, invalid) => {
+      removeDraft(subject, entity);
+      // Removed rather than refreshed, so that no page shows the old version.
+      queryClient.removeQueries({ queryKey: ["entity", name] });
+      queryClient.removeQueries({ queryKey: ["invalid-records", name] });
+      void queryClient.invalidateQueries({ queryKey: ["entities"] });
+      // Whoever left the page meanwhile must stay where they are.
+      if (!mounted.current) return;
+      void navigate({
+        to: "/entities/$name",
+        params: { name },
+        state: { published: { version, invalid } },
+        ignoreBlocker: true,
+      });
+    },
+  });
+  // While the server works, the text it received must stay on the page.
+  const locked = publishing.busy === "publish" || publishing.busy === "read";
+  let obstacle: string | null = null;
+  if (entity !== null) {
+    if (written !== entity)
+      obstacle = `The name must stay ${entity}. To rename an entity, create a new one.`;
+  } else {
+    const wrong = entityNameError(name);
+    if (wrong) obstacle = `The entity needs a name. ${wrong}.`;
+    else if (published?.some((item) => item.name === name))
+      obstacle = `An entity named ${name} already exists. Choose another name.`;
+  }
   // Where to put the caret once the JSON view is on screen.
   const [target, setTarget] = useState<number | null>(null);
   useEffect(() => {
@@ -312,23 +371,23 @@ function DefinitionEditor({
       <div className="flex flex-wrap gap-2">
         {/* biome-ignore lint/a11y/useSemanticElements: a fieldset would add a form group. */}
         <div role="group" aria-label="View" className="mr-2 flex gap-1">
-          {(["fields", "json"] as const).map((item) => (
+          {VIEWS.map((item) => (
             <button
               key={item}
               type="button"
               aria-pressed={view === item}
-              disabled={item === "fields" && problem !== null}
+              disabled={locked || (item !== "json" && problem !== null)}
               onClick={() => setView(item)}
               className={`${buttonStyle} aria-pressed:border-primary aria-pressed:text-primary`}
             >
-              {item === "fields" ? "Fields" : "JSON"}
+              {VIEW_NAMES[item]}
             </button>
           ))}
         </div>
         <button
           type="button"
           className={buttonStyle}
-          disabled={!history.canUndo}
+          disabled={locked || !history.canUndo}
           onClick={history.undo}
         >
           Undo
@@ -336,7 +395,7 @@ function DefinitionEditor({
         <button
           type="button"
           className={buttonStyle}
-          disabled={!history.canRedo}
+          disabled={locked || !history.canRedo}
           onClick={history.redo}
         >
           Redo
@@ -344,7 +403,7 @@ function DefinitionEditor({
         <button
           type="button"
           className={buttonStyle}
-          disabled={problem !== null}
+          disabled={locked || problem !== null}
           onClick={() =>
             history.change({
               text: formatJson(parseJson(text)),
@@ -358,7 +417,7 @@ function DefinitionEditor({
         <button
           type="button"
           className={buttonStyle}
-          disabled={!dirty}
+          disabled={locked || !dirty}
           onClick={() =>
             history.change({
               text: current.text,
@@ -370,24 +429,7 @@ function DefinitionEditor({
           Discard changes
         </button>
       </div>
-      {view === "fields" ? (
-        definition ? (
-          <FieldsEditor
-            definition={definition}
-            entities={entities}
-            isNew={entity === null}
-            onChange={(next, typing) =>
-              history.change({ text: formatJson(next), base, caret: 0 }, typing)
-            }
-            openJson={openJson}
-          />
-        ) : (
-          <EmptyState
-            title="The JSON has an error"
-            description="Fix it in the JSON view to see the fields again."
-          />
-        )
-      ) : (
+      {view === "json" ? (
         <JsonEditor
           ref={editor}
           label="Definition"
@@ -401,6 +443,38 @@ function DefinitionEditor({
           }
           undo={history.undo}
           redo={history.redo}
+        />
+      ) : definition === null ? (
+        <EmptyState
+          title="The JSON has an error"
+          description="Fix it in the JSON view to continue."
+        />
+      ) : view === "fields" ? (
+        <FieldsEditor
+          definition={definition}
+          entities={entities}
+          isNew={entity === null}
+          onChange={(next, typing) =>
+            history.change({ text: formatJson(next), base, caret: 0 }, typing)
+          }
+          openJson={openJson}
+        />
+      ) : (
+        <Review
+          name={name}
+          text={text}
+          base={base}
+          current={current}
+          obstacle={obstacle}
+          warning={
+            brokenReferences(definition, entities ?? []).length > 0
+              ? "Some parts use fields that do not exist. The Fields view lists them."
+              : null
+          }
+          publishing={publishing}
+          rebase={() =>
+            history.change({ text, base: current.version, caret: 0 })
+          }
         />
       )}
       <div className="flex min-h-9 flex-wrap items-center gap-3 text-sm">
@@ -428,10 +502,6 @@ function DefinitionEditor({
           </button>
         )}
       </div>
-      <p className="text-sm text-muted-foreground">
-        This page cannot publish yet. Copy the definition and publish it with
-        the CLI or the admin API.
-      </p>
     </section>
   );
 }
