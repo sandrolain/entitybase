@@ -106,6 +106,11 @@ func run(ctx context.Context, c config.Config, version string, ready func(data, 
 			err = errors.Join(err, fmt.Errorf("close store: %w", closeErr))
 		}
 	}()
+	if missing, checkErr := missingSecretRecipients(ctx, s, keys); checkErr != nil {
+		slog.WarnContext(ctx, "check secret key recipients", "error", checkErr)
+	} else if len(missing) > 0 {
+		warnMissingSecretRecipients(ctx, missing)
+	}
 
 	if err := s.PurgeTombstones(ctx, time.Now().Add(-c.Sync.TombstoneRetention)); err != nil {
 		slog.ErrorContext(ctx, "purge tombstones", "error", err)

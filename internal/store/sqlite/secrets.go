@@ -4,10 +4,55 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/sandrolain/entitybase/internal/store"
 )
+
+// ReadSecretRecipients reads recipient IDs without migrating the database.
+func ReadSecretRecipients(ctx context.Context, path string) ([]string, error) {
+	if _, err := os.Stat(path); err != nil {
+		return nil, err
+	}
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	dsn := url.URL{Scheme: "file", Path: absPath}
+	query := dsn.Query()
+	query.Set("mode", "ro")
+	dsn.RawQuery = query.Encode()
+	db, err := sql.Open("sqlite", dsn.String())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = db.Close() }()
+	var exists bool
+	if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='record_secret_recipients')").Scan(&exists); err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, nil
+	}
+	rows, err := db.QueryContext(ctx, "SELECT DISTINCT recipient FROM record_secret_recipients ORDER BY recipient")
+	if err != nil {
+		return nil, fmt.Errorf("read secret recipients: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var recipients []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		recipients = append(recipients, id)
+	}
+	return recipients, rows.Err()
+}
 
 func migrateSecrets(ctx context.Context, t *transaction) error {
 	_, err := t.conn.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS record_secrets(

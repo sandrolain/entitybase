@@ -31,7 +31,7 @@ var (
 
 func secretsCommand() *cobra.Command {
 	cmd := &cobra.Command{Use: "secrets", Short: "Manage secret fields", Args: cobra.NoArgs}
-	cmd.AddCommand(secretsKeygenCommand(), secretsSetCommand(), secretsExecCommand())
+	cmd.AddCommand(secretsKeygenCommand(), secretsRewrapCommand(), secretsSetCommand(), secretsExecCommand())
 	return cmd
 }
 
