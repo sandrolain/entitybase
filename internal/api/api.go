@@ -12,6 +12,7 @@ import (
 	"github.com/sandrolain/entitybase/internal/httpx"
 	"github.com/sandrolain/entitybase/internal/policy"
 	"github.com/sandrolain/entitybase/internal/registry"
+	"github.com/sandrolain/entitybase/internal/secrets"
 	"github.com/sandrolain/entitybase/internal/store"
 	"github.com/sandrolain/entitybase/internal/telemetry"
 )
@@ -24,10 +25,10 @@ func Service(maxBody int64, tenantClaim string, sink audit.Sink, catalogs ...*ca
 
 // ServiceWithFiles returns the data API with optional file upload support.
 func ServiceWithFiles(maxBody int64, tenantClaim string, sink audit.Sink, blobs *fileblob.Store, maxFileSize int64, catalogs ...*catalog.Catalog) http.Handler {
-	return serviceHandler(maxBody, tenantClaim, sink, blobs, maxFileSize, 0, catalogs...)
+	return serviceHandler(maxBody, tenantClaim, sink, blobs, maxFileSize, 0, nil, catalogs...)
 }
 
-func serviceHandler(maxBody int64, tenantClaim string, sink audit.Sink, blobs *fileblob.Store, maxFileSize, minFree int64, catalogs ...*catalog.Catalog) http.Handler {
+func serviceHandler(maxBody int64, tenantClaim string, sink audit.Sink, blobs *fileblob.Store, maxFileSize, minFree int64, keys *secrets.Keyring, catalogs ...*catalog.Catalog) http.Handler {
 	base := httpx.New(httpx.Routes{Health: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }),
 		Ready: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if len(catalogs) > 0 && catalogs[0].Store.Ping(r.Context()) != nil {
@@ -41,7 +42,7 @@ func serviceHandler(maxBody int64, tenantClaim string, sink audit.Sink, blobs *f
 			if len(catalogs) == 0 {
 				return
 			}
-			s := service{c: catalogs[0], sink: sink, blobs: blobs, maxFileSize: maxFileSize, minFree: minFree}
+			s := service{c: catalogs[0], sink: sink, blobs: blobs, maxFileSize: maxFileSize, minFree: minFree, keys: keys}
 			base := "/api/v1/entities/{entity}"
 			m.HandleFunc("POST "+base, s.handle(s.create))
 			m.HandleFunc("GET "+base, s.handle(s.list))
@@ -81,7 +82,12 @@ func HandlerWithFiles(maxBody int64, verifier *auth.Verifier, limiter *auth.Limi
 
 // HandlerWithFilesMinFree enables uploads with a free-space threshold.
 func HandlerWithFilesMinFree(maxBody int64, verifier *auth.Verifier, limiter *auth.Limiter, sink audit.Sink, blobs *fileblob.Store, maxFileSize, minFree int64, catalogs ...*catalog.Catalog) http.Handler {
-	base := serviceHandler(maxBody, verifier.TenantClaim(), sink, blobs, maxFileSize, minFree, catalogs...)
+	return HandlerWithSecrets(maxBody, verifier, limiter, sink, blobs, maxFileSize, minFree, nil, catalogs...)
+}
+
+// HandlerWithSecrets also enables secret fields. A nil keyring leaves them unavailable.
+func HandlerWithSecrets(maxBody int64, verifier *auth.Verifier, limiter *auth.Limiter, sink audit.Sink, blobs *fileblob.Store, maxFileSize, minFree int64, keys *secrets.Keyring, catalogs ...*catalog.Catalog) http.Handler {
+	base := serviceHandler(maxBody, verifier.TenantClaim(), sink, blobs, maxFileSize, minFree, keys, catalogs...)
 	return protect(base, verifier, limiter, sink, catalogs...)
 }
 func protect(base http.Handler, verifier *auth.Verifier, limiter *auth.Limiter, sink audit.Sink, catalogs ...*catalog.Catalog) http.Handler {
@@ -108,6 +114,7 @@ type service struct {
 	blobs       *fileblob.Store
 	maxFileSize int64
 	minFree     int64
+	keys        *secrets.Keyring
 }
 type action func(http.ResponseWriter, *http.Request, catalog.Entry) error
 

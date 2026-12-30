@@ -26,13 +26,13 @@ var patchErrors = map[string]string{
 	"422": "The patch or the resulting record is not valid",
 }
 
-func register(m *http.ServeMux, st store.Store, c *catalog.Catalog, verifier *auth.Verifier, sink audit.Sink, reload func(context.Context) error) {
+func register(m *http.ServeMux, st store.Store, c *catalog.Catalog, verifier *auth.Verifier, sink audit.Sink, reload func(context.Context) error, secretsReady bool) {
 	cfg := huma.DefaultConfig("Entitybase", "1.0")
 	cfg.OpenAPIPath = ""
 	cfg.DocsPath = ""
 	cfg.SchemasPath = ""
 	h := humago.New(m, cfg)
-	s := service{c: c, globalAdminRole: verifier.GlobalAdminRole(), sink: sink}
+	s := service{c: c, globalAdminRole: verifier.GlobalAdminRole(), sink: sink, secretsReady: secretsReady}
 	base := "/_admin/v1/entities"
 	routes := []struct {
 		method, path, id string

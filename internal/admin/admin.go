@@ -23,11 +23,16 @@ func HandlerWithOptions(s store.Store, maxBody int64, verifier *auth.Verifier, l
 // HandlerWithReload wires the control plane with a reload operation that may
 // refresh multiple authentication audiences.
 func HandlerWithReload(s store.Store, maxBody int64, verifier *auth.Verifier, limiter *auth.Limiter, sink audit.Sink, reload func(context.Context) error, catalogs ...*catalog.Catalog) http.Handler {
+	return HandlerWithSecrets(s, maxBody, verifier, limiter, sink, reload, false, catalogs...)
+}
+
+// HandlerWithSecrets also tells whether the server has a key for secret fields.
+func HandlerWithSecrets(s store.Store, maxBody int64, verifier *auth.Verifier, limiter *auth.Limiter, sink audit.Sink, reload func(context.Context) error, secretsReady bool, catalogs ...*catalog.Catalog) http.Handler {
 	ok := func(w http.ResponseWriter) { w.WriteHeader(http.StatusNoContent) }
 	base := httpx.New(httpx.Routes{
 		Register: func(m *http.ServeMux) {
 			if len(catalogs) > 0 {
-				register(m, s, catalogs[0], verifier, sink, reload)
+				register(m, s, catalogs[0], verifier, sink, reload, secretsReady)
 			}
 		},
 		Health: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { ok(w) }),

@@ -25,6 +25,7 @@ import (
 	"github.com/sandrolain/entitybase/internal/config"
 	"github.com/sandrolain/entitybase/internal/files"
 	"github.com/sandrolain/entitybase/internal/httpx"
+	"github.com/sandrolain/entitybase/internal/secrets"
 	"github.com/sandrolain/entitybase/internal/store/sqlite"
 	"github.com/sandrolain/entitybase/internal/telemetry"
 	"github.com/sandrolain/entitybase/internal/webhook"
@@ -48,6 +49,13 @@ func run(ctx context.Context, c config.Config, version string, ready func(data, 
 		uiHandler, err = adminui.NewHandler(assets, c.UI, c.Auth)
 		if err != nil {
 			return fmt.Errorf("initialize admin UI: %w", err)
+		}
+	}
+	var keys *secrets.Keyring
+	if c.Secrets.KeyFile != "" {
+		keys, err = secrets.Load(c.Secrets.KeyFile)
+		if err != nil {
+			return fmt.Errorf("secrets.key_file: %w", err)
 		}
 	}
 	lock, err := lockDataDir(c.DataDir)
@@ -138,7 +146,7 @@ func run(ctx context.Context, c config.Config, version string, ready func(data, 
 	}
 	defer func() { err = errors.Join(err, blobs.Close()) }()
 	defer startFileCleanupWithBackup(ctx, s, blobs, databaseBackupPath(c.DataDir))()
-	dataHandler := api.HandlerWithFilesMinFree(c.MaxBodySize, verifier, limiter, sink, blobs, c.Files.MaxSize, c.Files.MinFree, cat)
+	dataHandler := api.HandlerWithSecrets(c.MaxBodySize, verifier, limiter, sink, blobs, c.Files.MaxSize, c.Files.MinFree, keys, cat)
 	var tokens *auth.Verifier
 	if c.MCP.Enabled {
 		tokens, err = mcpVerifier(ctx, c)
@@ -153,7 +161,7 @@ func run(ctx context.Context, c config.Config, version string, ready func(data, 
 		}
 		return verifier.Reload(ctx)
 	}
-	adminHandler := admin.HandlerWithReload(s, c.MaxBodySize, verifier, limiter, sink, reloadJWKS, cat)
+	adminHandler := admin.HandlerWithSecrets(s, c.MaxBodySize, verifier, limiter, sink, reloadJWKS, keys != nil, cat)
 	if c.UI.Enabled {
 		adminHandler = routeAdminUI(uiHandler, adminHandler)
 	}

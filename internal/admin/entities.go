@@ -26,6 +26,8 @@ type service struct {
 	c               *catalog.Catalog
 	globalAdminRole string
 	sink            audit.Sink
+	// secretsReady is false when the server has no key for secret fields.
+	secretsReady bool
 }
 
 func (s service) authorizeGlobalAdmin(r *http.Request, message string) error {
