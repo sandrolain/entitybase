@@ -25,6 +25,289 @@ func secretFixture(t *testing.T) (fixture, http.Handler) {
 	return f, api.HandlerWithSecrets(1<<20, f.verifier, nil, nil, nil, 0, 0, keyring, f.catalog)
 }
 
+func TestSecretPermissionsAndRevealRuleFollowRecord(t *testing.T) {
+	f := setup(t, true)
+	f.publish(t, secretDefinition, 201)
+	keyring, _ := secrets.Parse([]byte(secrets.GenerateKey()))
+	h := api.HandlerWithSecrets(1<<20, f.verifier, nil, nil, nil, 0, 0, keyring, f.catalog)
+	path := f.create(t, "owner", "draft", 201).Header().Get("Location")
+	secretReq(t, f, h, "owner", "PUT", path+"/secrets/note", `{"value":"before"}`, "", 204)
+	secretReq(t, f, h, "owner", "POST", path+"/secrets/note/reveal", "", "", 200)
+
+	noReveal := strings.Replace(secretDefinition, `,"reveal":"owner = $auth.sub"`, "", 1)
+	f2 := setup(t, true)
+	f2.publish(t, noReveal, 201)
+	h2 := api.HandlerWithSecrets(1<<20, f2.verifier, nil, nil, nil, 0, 0, keyring, f2.catalog)
+	p2 := f2.create(t, "owner", "draft", 201).Header().Get("Location")
+	secretReq(t, f2, h2, "owner", "PUT", p2+"/secrets/note", `{"value":"replace"}`, "", 204)
+	secretReq(t, f2, h2, "owner", "POST", p2+"/secrets/note/reveal", "", "", 403)
+	public := strings.Replace(noReveal, `"read":"owner = $auth.sub"`, `"read":"public"`, 1)
+	f3 := setup(t, false)
+	f3.publish(t, public, 201)
+	h3 := api.HandlerWithSecrets(1<<20, f3.verifier, nil, nil, nil, 0, 0, keyring, f3.catalog)
+	p3 := f3.create(t, "owner", "draft", 201).Header().Get("Location")
+	secretReq(t, f3, h3, "anonymous", "GET", p3+"/secrets", "", "", 200)
+	secretReq(t, f3, h3, "anonymous", "PUT", p3+"/secrets/note", `{"value":"x"}`, "", 401)
+	secretReq(t, f3, h3, "anonymous", "POST", p3+"/secrets/note/reveal", "", "", 401)
+
+	listRule := strings.Replace(secretDefinition, `"schema":{"type":"object","required":["owner","state"],"properties":{"owner":{"type":"string"},"state":{"type":"string"}}}`, `"schema":{"type":"object","required":["owner","state","readers"],"properties":{"owner":{"type":"string"},"state":{"type":"string"},"readers":{"type":"array","items":{"type":"string"}}}}`, 1)
+	listRule = strings.Replace(listRule, `"reveal":"owner = $auth.sub"`, `"reveal":"readers contains $auth.sub"`, 1)
+	f4 := setup(t, true)
+	f4.publish(t, listRule, 201)
+	h4 := api.HandlerWithSecrets(1<<20, f4.verifier, nil, nil, nil, 0, 0, keyring, f4.catalog)
+	p4 := f4.req(t, f4.data, "owner", "POST", base, `{"state":"draft","readers":[]}`, "", 201).Header().Get("Location")
+	secretReq(t, f4, h4, "owner", "PUT", p4+"/secrets/note", `{"value":"list"}`, "", 204)
+	secretReq(t, f4, h4, "owner", "POST", p4+"/secrets/note/reveal", "", "", 403)
+	updateReaders := func(readers string) {
+		if err := f4.db.WithTx(t.Context(), func(tx store.Tx) error {
+			rec, err := tx.GetRecord(t.Context(), "orders", strings.TrimPrefix(p4, base+"/"))
+			if err != nil {
+				return err
+			}
+			rec.Data = []byte(`{"owner":"alice","state":"draft","readers":` + readers + `}`)
+			return tx.UpdateRecord(t.Context(), "orders", rec, rec.Revision)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	updateReaders(`["alice"]`)
+	secretReq(t, f4, h4, "owner", "POST", p4+"/secrets/note/reveal", "", "", 200)
+	updateReaders(`[]`)
+	secretReq(t, f4, h4, "owner", "POST", p4+"/secrets/note/reveal", "", "", 403)
+}
+
+func TestSecretTenantRoutesAndBulkAtomicity(t *testing.T) {
+	f, h := secretFixture(t)
+	path := f.create(t, "owner", "draft", 201).Header().Get("Location")
+	id := strings.TrimPrefix(path, base+"/")
+	secretReq(t, f, h, "owner", "PUT", path+"/secrets/note", `{"value":"private"}`, "", 204)
+	hiddenPath := f.create(t, "otherTenant", "draft", 201).Header().Get("Location")
+	for _, route := range []struct{ method, suffix, body string }{
+		{"GET", "/secrets", ""}, {"PUT", "/secrets/note", `{"value":"x"}`}, {"DELETE", "/secrets/note", ""}, {"POST", "/secrets/note/reveal", ""},
+	} {
+		secretReq(t, f, h, "otherTenant", route.method, path+route.suffix, route.body, "", 404)
+	}
+	for _, body := range []string{
+		`{"items":[{"id":"` + id + `","field":"note"},{"id":"missing","field":"note"}]}`,
+		`{"items":[{"id":"` + id + `","field":"note"},{"id":"` + strings.TrimPrefix(hiddenPath, base+"/") + `","field":"note"}]}`,
+		`{"items":[{"id":"` + id + `","field":"token"},{"id":"` + id + `","field":"note"}]}`,
+		`{"items":[{"id":"` + id + `","field":"undeclared"},{"id":"` + id + `","field":"note"}]}`,
+		`{"items":[{"id":"` + id + `","field":"note"},{"id":"` + id + `","field":"token"}]}`,
+	} {
+		before, _ := f.db.ListAudit(t.Context(), 100)
+		w := secretReq(t, f, h, "owner", "POST", base+"/secrets/reveal", body, "", 404)
+		if strings.Contains(w.Body.String(), "private") || strings.Contains(w.Body.String(), `"value"`) {
+			t.Fatal(w.Body.String())
+		}
+		after, _ := f.db.ListAudit(t.Context(), 100)
+		if len(after) != len(before) {
+			t.Fatalf("failed bulk reveal wrote audit: %d -> %d", len(before), len(after))
+		}
+	}
+	secretReq(t, f, h, "owner", "POST", base+"/secrets/reveal", `{"items":[]}`, "", 422)
+	secretReq(t, f, h, "owner", "POST", base+"/secrets/reveal", `{"items":[{"id":"`+id+`","field":"token"}]}`, "", 404)
+	secretReq(t, f, h, "owner", "POST", base+"/secrets/reveal", `{}`, "", 422)
+	tooMany := `{"items":[` + strings.TrimSuffix(strings.Repeat(`{"id":"`+id+`","field":"token"},`, 51), ",") + `]}`
+	secretReq(t, f, h, "owner", "POST", base+"/secrets/reveal", tooMany, "", 422)
+	noReveal := strings.Replace(secretDefinition, `,"reveal":"owner = $auth.sub"`, "", 1)
+	f2 := setup(t, true)
+	f2.publish(t, noReveal, 201)
+	h2 := api.HandlerWithSecrets(1<<20, f2.verifier, nil, nil, nil, 0, 0, mustKeyring(t), f2.catalog)
+	p2 := f2.create(t, "owner", "draft", 201).Header().Get("Location")
+	secretReq(t, f2, h2, "owner", "PUT", p2+"/secrets/note", `{"value":"private"}`, "", 204)
+	before, _ := f2.db.ListAudit(t.Context(), 100)
+	secretReq(t, f2, h2, "owner", "POST", base+"/secrets/reveal", `{"items":[{"id":"`+strings.TrimPrefix(p2, base+"/")+`","field":"note"},{"id":"`+strings.TrimPrefix(p2, base+"/")+`","field":"note2"}]}`, "", 403)
+	after, _ := f2.db.ListAudit(t.Context(), 100)
+	if len(after) != len(before) {
+		t.Fatalf("denied bulk reveal wrote audit: %d -> %d", len(before), len(after))
+	}
+}
+
+func mustKeyring(t *testing.T) *secrets.Keyring {
+	t.Helper()
+	keyring, err := secrets.Parse([]byte(secrets.GenerateKey()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return keyring
+}
+
+func TestSecretKeyAvailabilityRotationAndCiphertext(t *testing.T) {
+	f := setup(t, true)
+	f.publish(t, secretDefinition, 201)
+	path := f.create(t, "owner", "draft", 201).Header().Get("Location")
+	keyring, _ := secrets.Parse([]byte(secrets.GenerateKey()))
+	withKeys := api.HandlerWithSecrets(1<<20, f.verifier, nil, nil, nil, 0, 0, keyring, f.catalog)
+	secretReq(t, f, withKeys, "owner", "PUT", path+"/secrets/note", `{"value":"x"}`, "", 204)
+	noKeys := api.HandlerWithSecrets(1<<20, f.verifier, nil, nil, nil, 0, 0, nil, f.catalog)
+	secretReq(t, f, noKeys, "owner", "GET", path+"/secrets", "", "", 200)
+	secretReq(t, f, noKeys, "owner", "PUT", path+"/secrets/note", `{"value":"x"}`, "", 503)
+	secretReq(t, f, noKeys, "owner", "POST", path+"/secrets/note/reveal", "", "", 503)
+	secretReq(t, f, noKeys, "other", "PUT", path+"/secrets/note", `{"value":"x"}`, "", 404)
+	oldKeyText := secrets.GenerateKey()
+	oldKey, _ := secrets.Parse([]byte(oldKeyText))
+	old := api.HandlerWithSecrets(1<<20, f.verifier, nil, nil, nil, 0, 0, oldKey, f.catalog)
+	secretReq(t, f, old, "owner", "PUT", path+"/secrets/note", `{"value":"old"}`, "", 204)
+	newKey, _ := secrets.Parse([]byte(secrets.GenerateKey()))
+	newOnly := api.HandlerWithSecrets(1<<20, f.verifier, nil, nil, nil, 0, 0, newKey, f.catalog)
+	secretReq(t, f, newOnly, "owner", "POST", path+"/secrets/note/reveal", "", "", 503)
+	secretReq(t, f, newOnly, "owner", "PUT", path+"/secrets/note", `{"value":"new"}`, "", 204)
+	secretReq(t, f, newOnly, "owner", "POST", path+"/secrets/note/reveal", "", "", 200)
+	ring, _ := secrets.Parse([]byte(oldKeyText + "\n" + secrets.GenerateKey()))
+	rotated := api.HandlerWithSecrets(1<<20, f.verifier, nil, nil, nil, 0, 0, ring, f.catalog)
+	oldPath := f.create(t, "owner", "draft", 201).Header().Get("Location")
+	secretReq(t, f, old, "owner", "PUT", oldPath+"/secrets/note", `{"value":"old"}`, "", 204)
+	secretReq(t, f, rotated, "owner", "POST", oldPath+"/secrets/note/reveal", "", "", 200)
+	secretReq(t, f, rotated, "owner", "PUT", path+"/secrets/note", `{"value":"ring old"}`, "", 204)
+	secretReq(t, f, rotated, "owner", "POST", path+"/secrets/note/reveal", "", "", 200)
+	var first store.Secret
+	if err := f.db.WithTx(t.Context(), func(tx store.Tx) error {
+		var err error
+		first, err = tx.GetSecret(t.Context(), "orders", strings.TrimPrefix(path, base+"/"), "note")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	secretReq(t, f, rotated, "owner", "PUT", path+"/secrets/note", `{"value":"ring old"}`, "", 204)
+	var second store.Secret
+	if err := f.db.WithTx(t.Context(), func(tx store.Tx) error {
+		var err error
+		second, err = tx.GetSecret(t.Context(), "orders", strings.TrimPrefix(path, base+"/"), "note")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if string(first.Ciphertext) == string(second.Ciphertext) || string(first.Recipients[0].WrappedKey) == string(second.Recipients[0].WrappedKey) {
+		t.Fatal("setting same field did not change ciphertext and wrapped key")
+	}
+}
+
+func TestSecretBodiesAndRecordLifecycle(t *testing.T) {
+	f := setup(t, true)
+	f.publish(t, secretDefinition, 201)
+	keyring, _ := secrets.Parse([]byte(secrets.GenerateKey()))
+	h := api.HandlerWithSecrets(32, f.verifier, nil, nil, nil, 0, 0, keyring, f.catalog)
+	path := f.create(t, "owner", "draft", 201).Header().Get("Location")
+	secretReq(t, f, h, "owner", "PUT", path+"/secrets/note", `{"value":"éééé"}`, "", 204)
+	secretReq(t, f, h, "owner", "PUT", path+"/secrets/note", `{"value":"ééééx"}`, "", 413)
+	secretReq(t, f, h, "owner", "PUT", path+"/secrets/token", `{"value":"123456789012345678901234567890123"}`, "", 413)
+	secretReq(t, f, h, "owner", "PUT", path+"/secrets/token", `{"value":"\ud800"}`, "", 422)
+	for _, body := range []string{`{"value":"�"}`, `{"value":"\ufffd"}`} {
+		secretReq(t, f, h, "owner", "PUT", path+"/secrets/token", body, "", 204)
+		w := secretReq(t, f, h, "owner", "POST", path+"/secrets/token/reveal", "", "", 200)
+		if !strings.Contains(w.Body.String(), `�`) {
+			t.Fatal(w.Body.String())
+		}
+	}
+	for _, tc := range []struct {
+		body string
+		want int
+	}{{`{"value":""}`, 422}, {`{"value":1}`, 422}, {`{"value":[]}`, 422}, {"", 400}} {
+		secretReq(t, f, h, "owner", "PUT", path+"/secrets/token", tc.body, "", tc.want)
+	}
+	r := httptest.NewRequest("POST", path+"/secrets/token/reveal", nil)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("reveal without a token: status=%d", w.Code)
+	}
+
+	if err := f.db.WithTx(t.Context(), func(tx store.Tx) error { return tx.SetEntityStatus(t.Context(), "orders", "disabled") }); err != nil {
+		t.Fatal(err)
+	}
+	secretReq(t, f, h, "owner", "PUT", path+"/secrets/token", `{"value":"x"}`, "", 409)
+}
+
+func TestSecretAuditChangesAndTrashLifecycle(t *testing.T) {
+	f := setup(t, true)
+	t.Setenv("ENTITYBASE_WEBHOOK_SECRET_TEST", "test webhook secret")
+	definition := strings.Replace(secretDefinition, `,"secrets":`, `,"webhooks":[{"name":"updates","events":["update"],"url":"https://example.test/hook","secretEnv":"ENTITYBASE_WEBHOOK_SECRET_TEST"}],"trash":{},"secrets":`, 1)
+	definition = strings.Replace(definition, `,"reveal":`, `,"delete":"owner = $auth.sub","reveal":`, 1)
+	f.publish(t, definition, 201)
+	keyring, _ := secrets.Parse([]byte(secrets.GenerateKey()))
+	h := api.HandlerWithSecrets(1<<20, f.verifier, nil, nil, nil, 0, 0, keyring, f.catalog)
+	path := f.create(t, "owner", "draft", 201).Header().Get("Location")
+	id := strings.TrimPrefix(path, base+"/")
+	secretReq(t, f, h, "owner", "PUT", path+"/secrets/note", `{"value":"private"}`, "", 204)
+	deliveries, err := f.db.ListDeliveries(t.Context(), "pending", 100)
+	if err != nil || len(deliveries) != 1 || deliveries[0].RecordID != id || strings.Contains(string(deliveries[0].Data), "private") {
+		t.Fatalf("secret webhook delivery: %+v (%v)", deliveries, err)
+	}
+	secretReq(t, f, h, "owner", "POST", path+"/secrets/note/reveal", "", "", 200)
+	page := f.changes(t, "owner", base+"/changes")
+	foundRecord := false
+	for _, change := range page.Changes {
+		foundRecord = foundRecord || strings.Contains(string(change.Record), `"revision":2`)
+		if strings.Contains(string(change.Record), "private") {
+			t.Fatal(string(change.Record))
+		}
+	}
+	if !foundRecord {
+		t.Fatalf("missing secret revision in changes: %+v", page.Changes)
+	}
+	events, err := f.db.ListAudit(t.Context(), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secretAudits := 0
+	for _, event := range events {
+		if event.Action != "set_secret" && event.Action != "reveal_secret" {
+			continue
+		}
+		secretAudits++
+		if event.Actor != "alice" || event.Entity != "orders" || event.EntityID != id || !strings.Contains(event.Details, `"field":"note"`) || strings.Contains(event.Details, "private") {
+			t.Fatalf("unexpected secret audit: %+v", event)
+		}
+	}
+	if secretAudits != 2 {
+		t.Fatalf("secret audit count=%d want 2", secretAudits)
+	}
+	f.req(t, f.data, "owner", "DELETE", path, "", "", 204)
+	var trash struct {
+		Items []struct {
+			ID string `json:"id"`
+		}
+	}
+	w := f.req(t, f.data, "owner", "GET", trashPath, "", "", 200)
+	if err := json.Unmarshal(w.Body.Bytes(), &trash); err != nil || len(trash.Items) != 1 {
+		t.Fatalf("trash response: %s (%v)", w.Body, err)
+	}
+	trashURI := trashPath + "/" + trash.Items[0].ID
+	f.req(t, f.data, "owner", "POST", trashURI+"/restore", "", "", 200)
+	w = secretReq(t, f, h, "owner", "POST", path+"/secrets/note/reveal", "", "", 200)
+	if !strings.Contains(w.Body.String(), "private") {
+		t.Fatal(w.Body.String())
+	}
+	f.req(t, f.data, "owner", "DELETE", path, "", "", 204)
+	w = f.req(t, f.data, "owner", "GET", trashPath, "", "", 200)
+	if err := json.Unmarshal(w.Body.Bytes(), &trash); err != nil || len(trash.Items) != 1 {
+		t.Fatalf("trash response: %s (%v)", w.Body, err)
+	}
+	f.req(t, f.data, "owner", "DELETE", trashPath+"/"+trash.Items[0].ID, "", "", 204)
+	secretReq(t, f, h, "owner", "POST", path+"/secrets/note/reveal", "", "", 404)
+}
+
+func TestSecretSetRejectsRecordInvalidForCurrentDefinition(t *testing.T) {
+	f := setup(t, true)
+	definition := strings.Replace(secretDefinition, `"state":{"type":"string"}`, `"state":{"type":"string"},"rank":{"type":"number"}`, 1)
+	definition = strings.Replace(definition, `"update":"owner = $auth.sub && state = \"draft\""`, `"update":"owner = $auth.sub"`, 1)
+	f.publish(t, definition, 201)
+	keyring, _ := secrets.Parse([]byte(secrets.GenerateKey()))
+	h := api.HandlerWithSecrets(1<<20, f.verifier, nil, nil, nil, 0, 0, keyring, f.catalog)
+	path := f.create(t, "owner", "draft", 201).Header().Get("Location")
+	if err := f.db.WithTx(t.Context(), func(tx store.Tx) error {
+		rec, err := tx.GetRecord(t.Context(), "orders", strings.TrimPrefix(path, base+"/"))
+		if err != nil {
+			return err
+		}
+		rec.Data = []byte(`{"owner":"alice","state":"draft","rank":"bad"}`)
+		return tx.UpdateRecord(t.Context(), "orders", rec, rec.Revision)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	secretReq(t, f, h, "owner", "PUT", path+"/secrets/note", `{"value":"x"}`, "", 422)
+}
+
 func secretReq(t *testing.T, f fixture, h http.Handler, user, method, path, body, match string, want int) *httptest.ResponseRecorder {
 	t.Helper()
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -73,6 +356,7 @@ func TestSecretBulkRevealAndInvalidUTF8(t *testing.T) {
 	two := f.create(t, "owner", "draft", 201).Header().Get("Location")
 	secretReq(t, f, h, "owner", "PUT", one+"/secrets/note", `{"value":"one"}`, "", 204)
 	secretReq(t, f, h, "owner", "PUT", two+"/secrets/note", `{"value":"two"}`, "", 204)
+	before, _ := f.db.ListAudit(t.Context(), 100)
 	body := `{"items":[{"id":"` + strings.TrimPrefix(one, base+"/") + `","field":"note"},{"id":"` + strings.TrimPrefix(two, base+"/") + `","field":"note"}]}`
 	w := secretReq(t, f, h, "owner", "POST", base+"/secrets/reveal", body, "", 200)
 	var response struct {
@@ -80,6 +364,16 @@ func TestSecretBulkRevealAndInvalidUTF8(t *testing.T) {
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || len(response.Items) != 2 || response.Items[0].Value != "one" || response.Items[1].Value != "two" || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal(w.Body.String())
+	}
+	after, _ := f.db.ListAudit(t.Context(), 100)
+	reveals := 0
+	for _, entry := range after {
+		if entry.Action == "reveal_secret" {
+			reveals++
+		}
+	}
+	if len(after) != len(before)+2 || reveals != 2 {
+		t.Fatalf("bulk audit count=%d reveals=%d", len(after)-len(before), reveals)
 	}
 	secretReq(t, f, h, "owner", "POST", base+"/secrets/reveal", `{"items":[{"id":"`+strings.TrimPrefix(one, base+"/")+`","field":"note"},{"id":"`+strings.TrimPrefix(one, base+"/")+`","field":"note"}]}`, "", 422)
 	r := httptest.NewRequest(http.MethodPut, one+"/secrets/note", strings.NewReader("{\"value\":\"\xff\"}"))
@@ -161,6 +455,7 @@ func TestSecretReadOnlyAndEntityWithoutSecrets(t *testing.T) {
 	h := api.HandlerWithSecrets(1<<20, f.verifier, nil, nil, nil, 0, 0, keyring, f.catalog)
 	path := f.create(t, "owner", "draft", 201).Header().Get("Location")
 	secretReq(t, f, h, "owner", "PUT", path+"/secrets/note", `{"value":"x"}`, "", 403)
+	secretReq(t, f, h, "owner", "DELETE", path+"/secrets/note", "", "", 403)
 	secretReq(t, f, h, "owner", "GET", path+"/secrets", "", "", 200)
 	f2 := setup(t, true)
 	f2.publish(t, definition, 201)
