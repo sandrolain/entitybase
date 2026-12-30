@@ -230,6 +230,47 @@ describe("review and publication", () => {
     );
   });
 
+  it("shows the stored secrets before it deletes them", async () => {
+    await open(SECOND);
+    onCheck = () =>
+      json(200, {
+        count: 0,
+        examples: [],
+        removed_secrets: [{ field: "token", count: 2 }],
+      });
+    await check();
+    expect(await screen.findByText(/2 values/)).toBeTruthy();
+    expect(screen.getByText(/deleted for good/)).toBeTruthy();
+    expect(screen.queryByText(/marked as invalid/)).toBeNull();
+    expect(button("Publish anyway").disabled).toBe(true);
+    const input = screen.getByRole("textbox", { name: /Type tasks/ });
+    fireEvent.change(input, { target: { value: "tasks" } });
+    fireEvent.click(button("Publish anyway"));
+    await waitFor(() =>
+      expect(publications()[0]?.path).toBe(
+        "/_admin/v1/entities/tasks?force=true",
+      ),
+    );
+  });
+
+  it("never publishes over secrets in readable data", async () => {
+    await open(SECOND);
+    onCheck = () =>
+      json(200, {
+        count: 0,
+        examples: [],
+        secret_data: {
+          count: 1,
+          examples: [
+            { id: "r1", errors: [{ path: "/token", message: "not allowed" }] },
+          ],
+        },
+      });
+    await check();
+    expect(await screen.findByText(/1 record holds a secret/)).toBeTruthy();
+    expect(publishButton()).toBeNull();
+  });
+
   it.each([
     { duplicates: [{ fields: ["n"], ids: ["r1", "r2"] }] },
     { duplicates: null, hidden_duplicates: true },

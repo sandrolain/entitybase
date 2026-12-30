@@ -5,6 +5,7 @@ import { buttonStyle, TextField } from "./form-controls";
 import {
   type Findings,
   layout,
+  needsForce,
   type Published,
   readFindings,
   type Violation,
@@ -260,13 +261,19 @@ const EMPTY: Findings = {
   examples: [],
   duplicates: [],
   hiddenDuplicates: false,
+  removedSecrets: [],
+  secretData: { count: 0, examples: [] },
 };
 
 const hasDuplicates = (findings: Findings) =>
   findings.duplicates.length > 0 || findings.hiddenDuplicates;
 
 function Checked({ findings }: { findings: Findings }) {
-  if (findings.count === 0 && !hasDuplicates(findings))
+  if (
+    !needsForce(findings) &&
+    !hasDuplicates(findings) &&
+    findings.secretData.count === 0
+  )
     return (
       <p role="status" className="rounded-lg border bg-card p-4 text-sm">
         No problems found.
@@ -315,8 +322,7 @@ const answer = (allowed: boolean) => (allowed ? "allowed" : "refused");
 const listStyle = "list-disc space-y-1 pl-5";
 
 function Problems({ findings }: { findings: Findings }) {
-  const { errors, failures, count, examples, duplicates } = findings;
-  const hidden = count - examples.length;
+  const { errors, failures, duplicates, removedSecrets, secretData } = findings;
   return (
     <>
       {errors.length > 0 && <Violations items={errors} />}
@@ -357,34 +363,68 @@ function Problems({ findings }: { findings: Findings }) {
           </ul>
         </div>
       )}
-      {count > 0 && (
+      {secretData.count > 0 && (
+        <Examples
+          title={`${secretData.count === 1 ? "1 record holds" : `${secretData.count} records hold`} a secret field in readable data. Remove the field from the records and from the trash first: this always prevents the publication.`}
+          {...secretData}
+        />
+      )}
+      {removedSecrets.length > 0 && (
         <div className="space-y-2">
           <p className="font-medium">
-            {count === 1
-              ? "1 problem in the existing records."
-              : `${count} problems in the existing records.`}
+            This definition removes secret fields that have stored values.
           </p>
           <ul className={listStyle}>
-            {examples.map((example, index) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: a record can appear twice.
-              <li key={index}>
-                <span className="break-all font-mono text-xs">
-                  {example.id}
-                </span>
-                <Violations items={example.errors} />
+            {removedSecrets.map(({ field, count }) => (
+              <li key={field}>
+                <code className="text-xs">{field}</code>:{" "}
+                {count === 1 ? "1 value" : `${count} values`}
               </li>
             ))}
           </ul>
-          {hidden > 0 && (
-            <p>
-              {examples.length < 20
-                ? `${examples.length > 0 ? `The other ${hidden}` : "They"} are in records of other tenants, which cannot be shown here.`
-                : `Only the first ${examples.length} are shown.`}
-            </p>
-          )}
         </div>
       )}
+      {findings.count > 0 && (
+        <Examples
+          title={
+            findings.count === 1
+              ? "1 problem in the existing records."
+              : `${findings.count} problems in the existing records.`
+          }
+          count={findings.count}
+          examples={findings.examples}
+        />
+      )}
     </>
+  );
+}
+
+function Examples({
+  title,
+  count,
+  examples,
+}: Pick<Findings, "count" | "examples"> & { title: string }) {
+  const hidden = count - examples.length;
+  return (
+    <div className="space-y-2">
+      <p className="font-medium">{title}</p>
+      <ul className={listStyle}>
+        {examples.map((example, index) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: a record can appear twice.
+          <li key={index}>
+            <span className="break-all font-mono text-xs">{example.id}</span>
+            <Violations items={example.errors} />
+          </li>
+        ))}
+      </ul>
+      {hidden > 0 && (
+        <p>
+          {examples.length < 20
+            ? `${examples.length > 0 ? `The other ${hidden}` : "They"} are in records of other tenants, which cannot be shown here.`
+            : `Only the first ${examples.length} are shown.`}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -417,8 +457,9 @@ function Publish({
   publish: () => void;
 }) {
   const [typed, setTyped] = useState("");
-  if (hasDuplicates(findings)) return null;
-  const forced = findings.count > 0;
+  if (hasDuplicates(findings) || findings.secretData.count > 0) return null;
+  const forced = needsForce(findings);
+  const deleted = findings.removedSecrets.length > 0;
   return (
     <form
       className="space-y-3 rounded-lg border bg-card p-4"
@@ -429,10 +470,18 @@ function Publish({
     >
       {forced && (
         <>
-          <p className="text-sm">
-            If you publish anyway, those records stay as they are and are marked
-            as invalid until somebody corrects them.
-          </p>
+          {findings.count > 0 && (
+            <p className="text-sm">
+              If you publish anyway, those records stay as they are and are
+              marked as invalid until somebody corrects them.
+            </p>
+          )}
+          {deleted && (
+            <p className="text-sm">
+              If you publish anyway, the stored secrets listed above are deleted
+              for good.
+            </p>
+          )}
           <div className="max-w-sm">
             <TextField
               label={`Type ${name} to publish anyway`}

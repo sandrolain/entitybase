@@ -7,6 +7,7 @@ import {
   type Findings,
   isRefusal,
   layout,
+  needsForce,
   type Published,
 } from "./publish-api";
 
@@ -113,7 +114,7 @@ export function usePublishing(options: Options) {
     setBusy("publish");
     try {
       const version = await apiPublish(
-        { name, text, base, force: checked.count > 0 },
+        { name, text, base, force: needsForce(checked) },
         request,
       );
       options.onPublished(version, sent);
