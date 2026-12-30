@@ -489,3 +489,36 @@ func TestMCPIssuerValidation(t *testing.T) {
 		t.Errorf("issuer without resource_url: %v", err)
 	}
 }
+
+func TestSecretsKeyFileConfig(t *testing.T) {
+	t.Setenv("ENTITYBASE_AUTH_DISABLED", "true")
+	t.Setenv("ENTITYBASE_SECRETS_KEY_FILE", "")
+	_ = os.Unsetenv("ENTITYBASE_SECRETS_KEY_FILE")
+	if Defaults().Secrets.KeyFile != "" {
+		t.Fatalf("secrets.key_file default = %q", Defaults().Secrets.KeyFile)
+	}
+	c, err := Load("")
+	if err != nil || c.Secrets.KeyFile != "" {
+		t.Fatalf("default key file = %q, err=%v", c.Secrets.KeyFile, err)
+	}
+	p := filepath.Join(t.TempDir(), "secrets.yaml")
+	if err = os.WriteFile(p, []byte("secrets:\n  key_file: /etc/entitybase/keys\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err = Load(p)
+	if err != nil || c.Secrets.KeyFile != "/etc/entitybase/keys" {
+		t.Fatalf("yaml key file = %q, err=%v", c.Secrets.KeyFile, err)
+	}
+	t.Setenv("ENTITYBASE_SECRETS_KEY_FILE", "/run/secrets/keys")
+	c, err = Load(p)
+	if err != nil || c.Secrets.KeyFile != "/run/secrets/keys" {
+		t.Fatalf("environment key file = %q, err=%v", c.Secrets.KeyFile, err)
+	}
+	bad := filepath.Join(t.TempDir(), "bad.yaml")
+	if err = os.WriteFile(bad, []byte("secrets:\n  key: /etc/entitybase/keys\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = Load(bad); err == nil {
+		t.Fatal("expected unknown secrets field error")
+	}
+}

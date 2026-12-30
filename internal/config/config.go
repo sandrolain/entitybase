@@ -31,6 +31,12 @@ type Config struct {
 	Sync            SyncConfig      `yaml:"sync"`
 	MCP             MCPConfig       `yaml:"mcp"`
 	UI              UIConfig        `yaml:"ui"`
+	Secrets         SecretsConfig   `yaml:"secrets"`
+}
+
+// SecretsConfig names the file with the keys that encrypt secret fields.
+type SecretsConfig struct {
+	KeyFile string `yaml:"key_file"`
 }
 
 // UIConfig controls the optional admin console login configuration.
@@ -172,6 +178,7 @@ func Load(path string) (Config, error) {
 	}
 	set("MCP_AUDIENCE", &c.MCP.Audience)
 	set("MCP_RESOURCE_URL", &c.MCP.ResourceURL)
+	set("SECRETS_KEY_FILE", &c.Secrets.KeyFile)
 	if v, ok := os.LookupEnv("ENTITYBASE_MCP_SCOPES"); ok {
 		c.MCP.Scopes = splitList(v)
 	}

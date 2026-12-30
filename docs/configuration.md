@@ -70,6 +70,9 @@ ui:
   token_url: https://identity.example.com/oauth/token
   scopes: [openid]
   audience_parameter: audience
+
+secrets:
+  # key_file: ./secrets.keys # keys that encrypt secret fields; see Secret keys
 ```
 
 Remove `telemetry.otlp_endpoint` or leave it empty to disable telemetry export. `auth.jwks_url` and `auth.jwks_file` are mutually exclusive. A JWKS URL must use HTTPS, except an HTTP URL on loopback. `auth.algorithms` accepts RS256/384/512, PS256/384/512, ES256/384/512, and EdDSA. Clock skew must be between zero and two minutes.
@@ -124,6 +127,7 @@ These are the program defaults, before values from a YAML file or environment ov
 | `ENTITYBASE_UI_TOKEN_URL` | empty | Token endpoint of the identity provider; required like the client ID. |
 | `ENTITYBASE_UI_SCOPES` | `openid` | Comma-separated scopes requested at sign-in; must include `openid`. |
 | `ENTITYBASE_UI_AUDIENCE_PARAMETER` | `audience` | Login parameter that carries the audience: `audience`, `resource`, or empty to omit it. |
+| `ENTITYBASE_SECRETS_KEY_FILE` | empty | File with the keys that encrypt secret fields. Empty means secrets are not configured. See [Secret keys](#secret-keys). |
 
 Duration values use Go duration syntax, such as `5s`, `15m`, or `720h`. Byte counts are integers. Boolean values use Go boolean syntax. CORS origins are comma-separated and must be exact `http://` or `https://` origins without paths, query strings, or fragments; wildcard and `null` are rejected.
 
@@ -140,6 +144,12 @@ When `auth.claims.tenant` is set, its claim value scopes tenant-owned records an
 `auth.admin_role` is required while authentication is enabled. It grants access to the admin API and, without tenant scoping, includes publishing entity definitions.
 
 Definitions are shared by all tenants. When tenant scoping is active, validating and publishing them (including `entitybase apply`), and enabling or disabling any entity, require both the ordinary admin role and `auth.global_admin_role`. If the global role is not configured, nobody can perform these operations and the server logs a warning at startup. A global admin's token still needs a tenant claim, and record details stay limited to that tenant. The number of problems in a check covers all tenants, so somebody who may try any definition can learn from it whether other tenants have records with certain values: give the global role only to people you trust with that. Without tenant scoping, the global role does not change the behavior.
+
+## Secret keys
+
+`secrets.key_file` names a file with the keys that encrypt secret fields. Put one base64 key of 32 bytes on each line. The first key encrypts new values. All keys in the file can decrypt, so keep every key that older values still need. The server reads the file at startup. Without it, definitions with secret fields cannot be published.
+
+Keep a copy of the key file away from your backups. Without the key, the secrets cannot be recovered.
 
 ## CORS and rate limits
 
