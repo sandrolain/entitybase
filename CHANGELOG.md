@@ -2,7 +2,7 @@
 
 Changes that matter to people who run Entitybase or build on it. Version numbers follow [Semantic Versioning](https://semver.org/); [Versions and compatibility](docs/operations.md#versions-and-compatibility) explains what they cover.
 
-## 1.1.0 - unreleased
+## 1.1.0 - 2026-12-30
 
 ### Data and rules
 
