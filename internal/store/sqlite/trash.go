@@ -207,6 +207,9 @@ func (t *transaction) PurgeTrash(ctx context.Context, q store.TrashQuery, group 
 }
 
 func (t *transaction) clearTrash(ctx context.Context, selection string, args ...any) error {
+	if _, err := t.conn.ExecContext(ctx, "DELETE FROM record_secrets WHERE (entity,record_id) IN (SELECT entity,record_id FROM tombstones WHERE seq IN ("+selection+"))", args...); err != nil {
+		return mapError(err)
+	}
 	if _, err := t.conn.ExecContext(ctx, "DELETE FROM record_files WHERE (entity,record_id) IN (SELECT entity,record_id FROM tombstones WHERE seq IN ("+selection+"))", args...); err != nil {
 		return mapError(err)
 	}

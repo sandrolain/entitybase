@@ -121,6 +121,7 @@ var migrations = [...]func(context.Context, *transaction) error{
 	migrateFiles,
 	migrateWebhooks,
 	migrateSchedules,
+	migrateSecrets,
 }
 
 func (d *DB) migrate(ctx context.Context) error {

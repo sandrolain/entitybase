@@ -15,6 +15,7 @@ func Run(t *testing.T, f Factory) {
 	t.Helper()
 	entityTests(t, f)
 	t.Run("files", func(t *testing.T) { fileTests(t, f) })
+	t.Run("secrets", func(t *testing.T) { secretTests(t, f) })
 	t.Run("trash", func(t *testing.T) { trashTests(t, f) })
 	t.Run("create fingerprints", func(t *testing.T) { fingerprintTests(t, f) })
 	t.Run("record changes", func(t *testing.T) { changeTests(t, f) })

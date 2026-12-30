@@ -22,6 +22,12 @@ func TestBackupAndRestore(t *testing.T) {
 	path := filepath.Join(dir, "live.db")
 	backup := filepath.Join(dir, "backup.db")
 	live := openMaintenanceTestDB(t, path)
+	if _, err := live.writer.ExecContext(ctx, `INSERT INTO record_secrets(entity,record_id,tenant_id,field,mode,version,ciphertext,updated_at) VALUES('items','r1','t1','private','sealed',1,?,?)`, []byte{1, 2, 3}, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := live.writer.ExecContext(ctx, `INSERT INTO record_secret_recipients(entity,record_id,field,recipient,wrapped_key) VALUES('items','r1','private','alice',?)`, []byte{9, 8}); err != nil {
+		t.Fatal(err)
+	}
 	if err := live.AppendAudit(ctx, store.AuditEntry{ID: "before"}); err != nil {
 		t.Fatal(err)
 	}
@@ -80,6 +86,15 @@ func TestBackupAndRestore(t *testing.T) {
 	state, err := restored.GetSyncState(ctx)
 	if err != nil || state == oldSecret {
 		t.Fatalf("restored sync secret was not regenerated: %v", err)
+	}
+	var secret store.Secret
+	err = restored.WithTx(ctx, func(tx store.Tx) error {
+		var getErr error
+		secret, getErr = tx.GetSecret(ctx, "items", "r1", "private")
+		return getErr
+	})
+	if err != nil || string(secret.Ciphertext) != string([]byte{1, 2, 3}) || len(secret.Recipients) != 1 || string(secret.Recipients[0].WrappedKey) != string([]byte{9, 8}) {
+		t.Fatalf("restored secret: %+v %v", secret, err)
 	}
 	state, err = previous.GetSyncState(ctx)
 	if err != nil || state != oldSecret {
