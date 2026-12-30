@@ -79,6 +79,7 @@ func (s service) get(w http.ResponseWriter, r *http.Request, e catalog.Entry) er
 		return err
 	}
 	expandInput := r.URL.Query()["expand"]
+	fields := r.URL.Query().Get("fields")
 	if len(expandInput) == 1 {
 		expandInput = strings.Split(expandInput[0], ",")
 	}
@@ -107,6 +108,7 @@ func (s service) get(w http.ResponseWriter, r *http.Request, e catalog.Entry) er
 			if err != nil {
 				return err
 			}
+			selectFields(&out, fields)
 			roots = []Record{out}
 			return expander.records(ctx, root, roots, []store.Record{rec}, paths)
 		})
@@ -128,7 +130,14 @@ func (s service) get(w http.ResponseWriter, r *http.Request, e catalog.Entry) er
 	if err != nil {
 		return err
 	}
-	return writeRecord(w, e, rec, 200)
+	out, err := Render(e, rec)
+	if err != nil {
+		return err
+	}
+	selectFields(&out, fields)
+	w.Header().Set("ETag", etag(rec.Revision))
+	httpx.JSON(w, 200, out)
+	return nil
 }
 
 func (s service) create(w http.ResponseWriter, r *http.Request, e catalog.Entry) error {
@@ -263,7 +272,7 @@ func (s service) create(w http.ResponseWriter, r *http.Request, e catalog.Entry)
 	return writeMutation(w, e, rec, status, readable)
 }
 func Patch(c *catalog.Catalog, w http.ResponseWriter, r *http.Request, e catalog.Entry, admin bool, sinks ...audit.Sink) error {
-	var patch map[string]any
+	var patch *recordPatch
 	var err error
 	var readable bool
 	var rec store.Record
@@ -315,20 +324,33 @@ func Patch(c *catalog.Catalog, w http.ResponseWriter, r *http.Request, e catalog
 				return err
 			}
 		}
-		if !admin {
-			if err = Validation(e.Entity.CheckPatch(patch)); err != nil {
-				return err
-			}
-		}
 		doc, err := Document(rec)
 		if err != nil {
 			return err
 		}
+		before := doc
 		var previous map[string]any
 		if !admin && len(e.Schema.Relations) > 0 {
 			previous = maps.Clone(doc)
 		}
-		document.Merge(doc, patch)
+		if patch.jsonPatch {
+			doc, err = patch.operations.Apply(doc)
+			if err != nil {
+				return patchFailure(err)
+			}
+			if !admin {
+				if err = Validation(e.Entity.CheckPatchDocument(before, doc)); err != nil {
+					return err
+				}
+			}
+		} else {
+			if !admin {
+				if err = Validation(e.Entity.CheckPatch(patch.merge)); err != nil {
+					return err
+				}
+			}
+			document.Merge(doc, patch.merge)
+		}
 		if err = Validation(e.Entity.Validate(doc)); err != nil {
 			return err
 		}
@@ -609,10 +631,27 @@ func checkVersion(r *http.Request, tx store.Tx, e catalog.Entry) error {
 	return nil
 }
 
-func decodePatch(r *http.Request) (map[string]any, error) {
+type recordPatch struct {
+	merge      map[string]any
+	operations document.Patch
+	jsonPatch  bool
+}
+
+func decodePatch(r *http.Request) (*recordPatch, error) {
 	typ, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || (typ != "application/json" && typ != "application/merge-patch+json") {
+	if err != nil || (typ != "application/json" && typ != "application/merge-patch+json" && typ != "application/json-patch+json") {
 		return nil, httpx.Fail(415, "Unsupported Media Type")
+	}
+	if typ == "application/json-patch+json" {
+		var raw json.RawMessage
+		if err = httpx.Decode(r.Body, &raw); err != nil {
+			return nil, err
+		}
+		operations, err := document.ParsePatch(raw)
+		if err != nil {
+			return nil, patchFailure(err)
+		}
+		return &recordPatch{operations: operations, jsonPatch: true}, nil
 	}
 	var patchValue any
 	if err = httpx.Decode(r.Body, &patchValue); err != nil {
@@ -622,7 +661,23 @@ func decodePatch(r *http.Request) (map[string]any, error) {
 	if !ok {
 		return nil, Validation([]registry.Violation{{Path: "", Message: "Expected object"}})
 	}
-	return patch, nil
+	return &recordPatch{merge: patch}, nil
+}
+
+func patchFailure(err error) error {
+	var patchErr *document.PatchError
+	if !errors.As(err, &patchErr) {
+		return err
+	}
+	violation := registry.Violation{Path: patchErr.Path, Message: patchErr.Message}
+	switch patchErr.Kind {
+	case document.PatchInvalidJSON:
+		return httpx.Fail(400, "Invalid JSON")
+	case document.PatchTestFailed:
+		return &httpx.Failure{Code: 409, Message: "Patch test failed", Details: map[string]any{"errors": []registry.Violation{violation}}}
+	default:
+		return Validation([]registry.Violation{violation})
+	}
 }
 func requireMatch(r *http.Request, tx store.Tx, e catalog.Entry, id string, restriction *store.Access, old []byte) error {
 	if restriction == nil {

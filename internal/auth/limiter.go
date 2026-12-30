@@ -83,6 +83,18 @@ func (l *Limiter) AllowSubject(subject string) (bool, time.Duration) {
 	return l.allow("sub:" + subject)
 }
 
+// AllowAnonymousIP charges one anonymous request to the connection IP bucket.
+func (l *Limiter) AllowAnonymousIP(w http.ResponseWriter, r *http.Request) bool {
+	if l == nil {
+		return true
+	}
+	if ok, wait := l.allow("ip:" + remoteIP(r.RemoteAddr)); !ok {
+		rateLimited(w, wait)
+		return false
+	}
+	return true
+}
+
 // available reports whether key still has a token, without consuming it.
 func (l *Limiter) available(key string) (bool, time.Duration) {
 	l.mu.Lock()

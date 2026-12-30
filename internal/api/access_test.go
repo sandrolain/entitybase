@@ -41,7 +41,7 @@ type fixture struct {
 	authConfig  config.AuthConfig
 }
 
-func setup(t *testing.T, tenant bool, sinks ...audit.Sink) fixture {
+func setup(t testing.TB, tenant bool, sinks ...audit.Sink) fixture {
 	t.Helper()
 	ctx := context.Background()
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)

@@ -28,6 +28,19 @@ type ListInput struct {
 	Match  string  `json:"match"`
 }
 
+func selectFields(out *Record, fields string) {
+	if fields == "" {
+		return
+	}
+	selected := map[string]any{}
+	for _, k := range strings.Split(fields, ",") {
+		if v, ok := out.Data[k]; ok {
+			selected[k] = v
+		}
+	}
+	out.Data = selected
+}
+
 func readLimit(q url.Values) (int, error) {
 	if !q.Has("limit") {
 		return 20, nil
@@ -141,15 +154,7 @@ func (s service) list(w http.ResponseWriter, r *http.Request, e catalog.Entry) e
 			if x != nil {
 				return x
 			}
-			if in.Fields != "" {
-				selected := map[string]any{}
-				for _, k := range strings.Split(in.Fields, ",") {
-					if v, ok := out.Data[k]; ok {
-						selected[k] = v
-					}
-				}
-				out.Data = selected
-			}
+			selectFields(&out, in.Fields)
 			items = append(items, out)
 		}
 		if expander != nil {

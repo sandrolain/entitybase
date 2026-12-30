@@ -452,6 +452,23 @@ func TestNestedReadOnlyCreateAndPatch(t *testing.T) {
 	}
 }
 
+func TestCheckPatchDocumentReadOnlyNumberSpelling(t *testing.T) {
+	e, err := Parse([]byte(`{"name":"lockednumber","schema":{"type":"object","properties":{"value":{"type":"number","readOnly":true}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := map[string]any{"value": json.Number("9007199254740993")}
+	for _, value := range []string{"9007199254740993", "9007199254740993.0"} {
+		got := e.CheckPatchDocument(before, map[string]any{"value": json.Number(value)})
+		if value == "9007199254740993" && len(got) != 0 {
+			t.Fatalf("identical read-only value rejected: %#v", got)
+		}
+		if value != "9007199254740993" && len(got) == 0 {
+			t.Fatal("different number spelling accepted")
+		}
+	}
+}
+
 func TestNestedDefaultsAndAuthDefaults(t *testing.T) {
 	e, err := Parse([]byte(`{"name":"items","defaults":{"profile.name":"default","profile.owner":"$auth.sub","profile.tenant":"$auth.tenant"},"schema":{"type":"object","properties":{"profile":{"type":"object","properties":{"name":{"type":"string"},"owner":{"type":"string"},"tenant":{"type":"string"}}}}}}`))
 	if err != nil {

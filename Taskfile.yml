@@ -72,6 +72,16 @@ tasks:
         sh: echo "${TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE:-/var/run/docker.sock}"
     cmds:
       - go test -tags=integration -count=1 ./test/integration/...
+  bench:
+    desc: Run the benchmarks (BENCH=regexp selects some, COUNT=6 repeats each)
+    cmds:
+      - go test -run '^$' -bench '{{.BENCH | default "."}}' -benchmem -count={{.COUNT | default "6"}} -timeout 60m ./internal/store/sqlite ./internal/api
+  bench:smoke:
+    desc: Run every benchmark once with 200 records, to check that they run
+    env:
+      ENTITYBASE_BENCH_RECORDS: "200"
+    cmds:
+      - go test -run '^$' -bench . -benchmem -benchtime=1x -count=1 -timeout 60m ./internal/store/sqlite ./internal/api
   lint:
     cmds:
       - go vet -tags=integration ./...

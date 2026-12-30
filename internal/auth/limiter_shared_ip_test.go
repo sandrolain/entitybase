@@ -31,6 +31,29 @@ func TestLimiterFailureBudgetOnlyChargesFailures(t *testing.T) {
 	}
 }
 
+func TestAllowAnonymousIP(t *testing.T) {
+	limiter := newLimiter(0, 1, 10, time.Now)
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.RemoteAddr = "192.0.2.4:1234"
+	if !limiter.AllowAnonymousIP(httptest.NewRecorder(), request) {
+		t.Fatal("first request refused")
+	}
+	response := httptest.NewRecorder()
+	if limiter.AllowAnonymousIP(response, request) {
+		t.Fatal("second request allowed")
+	}
+	if response.Code != http.StatusTooManyRequests || response.Header().Get("Retry-After") == "" {
+		t.Fatalf("response = %d, Retry-After=%q", response.Code, response.Header().Get("Retry-After"))
+	}
+	if limiter.buckets["ip:192.0.2.4"] == nil {
+		t.Fatal("request was not charged to connection IP")
+	}
+	var nilLimiter *Limiter
+	if !nilLimiter.AllowAnonymousIP(httptest.NewRecorder(), request) {
+		t.Fatal("nil limiter refused request")
+	}
+}
+
 func TestLimiterInvalidTokensAreLimitedByIP(t *testing.T) {
 	now := time.Now()
 	l := newLimiter(1, 2, 10, func() time.Time { return now })

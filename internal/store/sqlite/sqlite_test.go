@@ -17,7 +17,7 @@ import (
 	"github.com/sandrolain/entitybase/internal/store/storetest"
 )
 
-func factory(t *testing.T) *DB {
+func factory(t testing.TB) *DB {
 	t.Helper()
 	d, e := Open(context.Background(), filepath.Join(t.TempDir(), "db.sqlite"), Options{ReadPoolSize: 4})
 	if e != nil {

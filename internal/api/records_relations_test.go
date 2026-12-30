@@ -295,6 +295,45 @@ func createExpandOrder(t *testing.T, f fixture, user, code string) string {
 	return f.req(t, f.data, user, "POST", base, fmt.Sprintf(`{"code":%q}`, code), "", 201).Header().Get("Location")
 }
 
+func TestGetFieldsWithExpansionAndVisibility(t *testing.T) {
+	f, ids := relationFixture(t)
+	order := f.req(t, f.data, "owner", "POST", base, fmt.Sprintf(`{"code":"selected","customer":%q}`, ids["owner"]), "", 201).Header().Get("Location")
+	get := func(query string, want int) *httptest.ResponseRecorder {
+		return f.req(t, f.data, "owner", "GET", order+query, "", "", want)
+	}
+	var got expandedRecord
+	for _, tc := range []struct {
+		query string
+		want  []string
+	}{
+		{"?fields=code", []string{"code"}},
+		{"?fields=code,customer", []string{"code", "customer"}},
+		{"?fields=unknown", []string{}},
+		{"?fields=", []string{"code", "customer"}},
+	} {
+		got = decodeExpansion[expandedRecord](t, get(tc.query, 200))
+		if len(got.Data) != len(tc.want) {
+			t.Fatalf("%s fields: got %v want %v", tc.query, got.Data, tc.want)
+		}
+		for _, field := range tc.want {
+			if _, ok := got.Data[field]; !ok {
+				t.Fatalf("%s fields: got %v want %v", tc.query, got.Data, tc.want)
+			}
+		}
+	}
+	response := get("?fields=code&expand=customer", 200)
+	got = decodeExpansion[expandedRecord](t, response)
+	if got.Data["customer"] != nil || got.Expand.Customer == nil || got.Expand.Customer.ID != ids["owner"] {
+		t.Fatalf("field projection changed expansion: %+v", got)
+	}
+	if response.Header().Get("ETag") != `"1"` {
+		t.Fatalf("ETag = %q", response.Header().Get("ETag"))
+	}
+	hidden := f.req(t, f.data, "owner", "POST", base, `{"code":"hidden"}`, "", 201).Header().Get("Location")
+	replaceExpandData(t, f, "orders", strings.TrimPrefix(hidden, base+"/"), `{"code":"blocked"}`, 0)
+	f.req(t, f.data, "owner", "GET", hidden+"?fields=code", "", "", 404)
+}
+
 func expandResponses(t *testing.T, f fixture, user, path, paths string, check func(*testing.T, expandedRecord)) {
 	t.Helper()
 	t.Run("get", func(t *testing.T) {

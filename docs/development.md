@@ -56,6 +56,42 @@ This runs lint, tests, and the vulnerability scans of the server and the console
 
 `task check` includes all of them except the integration tests.
 
+## Benchmarks
+
+The benchmarks of the store and the API are in `./internal/store/sqlite` and `./internal/api`. They create the same records on each run. The default is 10,000 records. To use another number, set `ENTITYBASE_BENCH_RECORDS`:
+
+```bash
+ENTITYBASE_BENCH_RECORDS=50000 task bench
+```
+
+To run all of them:
+
+```bash
+task bench
+```
+
+To run only some, set `BENCH` to a regular expression. To change the number of repetitions, set `COUNT`, which is 6 by default:
+
+```bash
+task bench BENCH=/publish COUNT=3
+```
+
+The API benchmark of a publication also reports `max-read-wait-ms`. It is the longest time that a concurrent read waited during the run. A high value means that readers were blocked by the publication.
+
+To compare two versions, run the same benchmarks on the same machine, once on each commit. Save the output of each run outside the repository, then compare the files with [benchstat](https://pkg.go.dev/golang.org/x/perf/cmd/benchstat). Install it with mise, as listed in [`.tool-versions`](../.tool-versions):
+
+```bash
+git switch --detach <old-commit>
+task --silent bench > /tmp/old.txt
+git switch --detach <new-commit>
+task --silent bench > /tmp/new.txt
+benchstat /tmp/old.txt /tmp/new.txt
+```
+
+Values from different machines cannot be compared.
+
+[CI](../.github/workflows/ci.yml) runs `task bench:smoke` only. It runs each benchmark once with 200 records. It checks that the benchmarks still run, but it does not measure speed.
+
 ## Release
 
 A tag starts the [release workflow](../.github/workflows/release.yml), which runs every check, tries the archives and the image on each platform, and publishes them only if all of it works.

@@ -5,9 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
+	"strings"
 
+	sdkauth "github.com/modelcontextprotocol/go-sdk/auth"
 	sdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/modelcontextprotocol/go-sdk/oauthex"
 
 	"github.com/sandrolain/entitybase/internal/audit"
 	"github.com/sandrolain/entitybase/internal/auth"
@@ -52,10 +56,46 @@ func withMCP(data http.Handler, c config.Config, verifier *auth.Verifier, limite
 		handler = verifier.MiddlewareAudit(handler, false, denied)
 	}
 	mux := http.NewServeMux()
+	if c.MCP.ResourceURL != "" && !c.Auth.Disabled {
+		metadata := sdkauth.ProtectedResourceMetadataHandler(&oauthex.ProtectedResourceMetadata{
+			Resource: c.MCP.ResourceURL, AuthorizationServers: []string{c.Auth.Issuer},
+			ScopesSupported: c.MCP.Scopes, BearerMethodsSupported: []string{"header"},
+		})
+		limitedMetadata := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.Header().Set("Access-Control-Expose-Headers", "Retry-After")
+			if limiter != nil && !limiter.AllowAnonymousIP(w, r) {
+				return
+			}
+			metadata.ServeHTTP(w, r)
+		})
+		mux.Handle("/.well-known/oauth-protected-resource", limitedMetadata)
+		mux.Handle("/.well-known/oauth-protected-resource/mcp", limitedMetadata)
+		resource, _ := url.Parse(c.MCP.ResourceURL)
+		challenge := `Bearer resource_metadata="` + resource.Scheme + "://" + resource.Host + `/.well-known/oauth-protected-resource/mcp", scope="` + strings.Join(c.MCP.Scopes, " ") + `"`
+		protected := handler
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			protected.ServeHTTP(handlerWithChallenge{ResponseWriter: w, challenge: challenge}, r)
+		})
+	}
 	mux.Handle("/mcp", handler)
 	mux.Handle("/", data)
 	return mux
 }
+
+type handlerWithChallenge struct {
+	http.ResponseWriter
+	challenge string
+}
+
+func (w handlerWithChallenge) WriteHeader(status int) {
+	if status == http.StatusUnauthorized {
+		w.Header().Set("WWW-Authenticate", w.challenge)
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w handlerWithChallenge) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func requireToken(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -18,6 +18,7 @@ jobs:
       - uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
       - run: mise install
       - run: task check
+      - run: task bench:smoke
       - run: task build:all
       - run: task test:integration
       - run: task docker:build

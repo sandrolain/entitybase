@@ -28,7 +28,7 @@ func requireJSON(r *http.Request) bool {
 	if mediaType == "multipart/form-data" {
 		return isUploadRoute(r) && (r.Header.Get("Authorization") != "" || !browserMutation(r))
 	}
-	return mediaType == "application/json" || mediaType == "application/merge-patch+json"
+	return mediaType == "application/json" || mediaType == "application/merge-patch+json" || (r.Method == http.MethodPatch && mediaType == "application/json-patch+json")
 }
 
 // isUploadRoute recognizes only POST /api/v1/entities/{entity}/{id}/files/{field}.

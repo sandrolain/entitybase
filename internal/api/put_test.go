@@ -62,6 +62,63 @@ func TestPutCreateRetry(t *testing.T) {
 	checkPage(t, f.req(t, f.data, "owner", "GET", base+"?count=true", "", "", 200), 0)
 }
 
+func TestJSONPatchRecord(t *testing.T) {
+	f := setup(t, true)
+	f.publish(t, `{"name":"patches","schema":{"type":"object","properties":{"owner":{"type":"string"},"items":{"type":"array","items":{"type":"integer"}}}},"defaults":{"owner":"$auth.sub"},"rules":{"read":"owner = $auth.sub","create":"owner = $auth.sub","update":"owner = $auth.sub"}}`, 201)
+	created := f.req(t, f.data, "owner", "POST", "/api/v1/entities/patches", `{"items":[1,2]}`, "", 201)
+	path := created.Header().Get("Location")
+	patch := func(body, match string, want int) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("PATCH", path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json-patch+json")
+		r.Header.Set("Authorization", "Bearer "+f.tokens["owner"])
+		if match != "" {
+			r.Header.Set("If-Match", match)
+		}
+		w := httptest.NewRecorder()
+		f.data.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("PATCH: got %d want %d: %s", w.Code, want, w.Body.String())
+		}
+		return w
+	}
+	added := patch(`[{"op":"add","path":"/items/1","value":9}]`, `"1"`, 200)
+	if !strings.Contains(added.Body.String(), `"items":[1,9,2]`) {
+		t.Fatal(added.Body.String())
+	}
+	removed := patch(`[{"op":"remove","path":"/items/0"}]`, `"2"`, 200)
+	if !strings.Contains(removed.Body.String(), `"items":[9,2]`) {
+		t.Fatal(removed.Body.String())
+	}
+	failed := patch(`[{"op":"test","path":"/items/0","value":8}]`, `"3"`, 409)
+	if !strings.Contains(failed.Body.String(), `"title":"Patch test failed"`) || !strings.Contains(failed.Body.String(), `"path":"/items/0"`) {
+		t.Fatal(failed.Body.String())
+	}
+	invalidOperation := patch(`[{"op":"replace","path":"/items/8","value":3}]`, `"3"`, 422)
+	if !strings.Contains(invalidOperation.Body.String(), `"path":"/items/8"`) || !strings.Contains(invalidOperation.Body.String(), `"message":"array index out of bounds"`) {
+		t.Fatal(invalidOperation.Body.String())
+	}
+	patch(`[{`, `"3"`, 400)
+	patch(`[]`, `"99"`, 412)
+	for _, method := range []string{"POST", "PUT"} {
+		target := "/api/v1/entities/patches"
+		if method == "PUT" {
+			target = path
+		}
+		r := httptest.NewRequest(method, target, strings.NewReader(`[]`))
+		r.Header.Set("Content-Type", "application/json-patch+json")
+		r.Header.Set("Authorization", "Bearer "+f.tokens["owner"])
+		w := httptest.NewRecorder()
+		f.data.ServeHTTP(w, r)
+		if w.Code != 415 {
+			t.Fatalf("%s accepted JSON Patch: %d %s", method, w.Code, w.Body.String())
+		}
+	}
+	spec := f.req(t, f.admin, "admin", "GET", "/openapi.json", "", "", 200)
+	if !strings.Contains(spec.Body.String(), `"application/json-patch+json"`) || !strings.Contains(spec.Body.String(), `"maxItems":100`) || !strings.Contains(spec.Body.String(), `"enum":["add","remove","replace","test"]`) {
+		t.Fatal(spec.Body.String())
+	}
+}
+
 func TestPutRetryCurrentRecordAndDefinition(t *testing.T) {
 	f := setup(t, true)
 	f.publish(t, definition, 201)

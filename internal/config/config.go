@@ -98,6 +98,9 @@ type MCPConfig struct {
 	Enabled bool `yaml:"enabled"`
 	// Audience is the aud claim of MCP tokens, distinct from the REST one.
 	Audience string `yaml:"audience"`
+	// ResourceURL is the public URL of /mcp; when set, OAuth discovery is published.
+	ResourceURL string   `yaml:"resource_url"`
+	Scopes      []string `yaml:"scopes"`
 	// Writes registers the create, update and delete tools.
 	Writes bool `yaml:"writes"`
 }
@@ -109,7 +112,7 @@ type TelemetryConfig struct {
 }
 
 func Defaults() Config {
-	return Config{DataAddress: "127.0.0.1:8080", AdminAddress: "127.0.0.1:8081", DataDir: "./data", BusyTimeout: 5 * time.Second, Synchronous: "NORMAL", ReadPoolSize: 4, ShutdownTimeout: 10 * time.Second, MaxBodySize: 10 << 20, Files: FilesConfig{MaxSize: 100 << 20, MinFree: 1 << 30}, Telemetry: TelemetryConfig{Headers: map[string]string{}}, Auth: DefaultAuthConfig(), RateLimit: RateLimitConfig{RequestsPerSecond: 20, Burst: 40}, Sync: SyncConfig{TombstoneRetention: 720 * time.Hour}, UI: UIConfig{Scopes: []string{"openid"}, AudienceParameter: "audience"}}
+	return Config{DataAddress: "127.0.0.1:8080", AdminAddress: "127.0.0.1:8081", DataDir: "./data", BusyTimeout: 5 * time.Second, Synchronous: "NORMAL", ReadPoolSize: 4, ShutdownTimeout: 10 * time.Second, MaxBodySize: 10 << 20, Files: FilesConfig{MaxSize: 100 << 20, MinFree: 1 << 30}, Telemetry: TelemetryConfig{Headers: map[string]string{}}, Auth: DefaultAuthConfig(), RateLimit: RateLimitConfig{RequestsPerSecond: 20, Burst: 40}, Sync: SyncConfig{TombstoneRetention: 720 * time.Hour}, MCP: MCPConfig{Scopes: []string{"openid", "offline_access"}}, UI: UIConfig{Scopes: []string{"openid"}, AudienceParameter: "audience"}}
 }
 
 // Load reads an optional YAML file, applies ENTITYBASE_* overrides, and validates the result.
@@ -168,6 +171,10 @@ func Load(path string) (Config, error) {
 		set(key, dst)
 	}
 	set("MCP_AUDIENCE", &c.MCP.Audience)
+	set("MCP_RESOURCE_URL", &c.MCP.ResourceURL)
+	if v, ok := os.LookupEnv("ENTITYBASE_MCP_SCOPES"); ok {
+		c.MCP.Scopes = splitList(v)
+	}
 	for key, dst := range map[string]*string{"UI_CLIENT_ID": &c.UI.ClientID, "UI_AUTHORIZATION_URL": &c.UI.AuthorizationURL, "UI_TOKEN_URL": &c.UI.TokenURL, "UI_AUDIENCE_PARAMETER": &c.UI.AudienceParameter} {
 		set(key, dst)
 	}
@@ -283,6 +290,22 @@ func (c Config) Validate() error {
 	}
 	if c.MCP.Enabled && !c.Auth.Disabled && (strings.TrimSpace(c.MCP.Audience) == "" || c.MCP.Audience == c.Auth.Audience) {
 		return fmt.Errorf("mcp.audience is required and must differ from auth.audience")
+	}
+	if c.MCP.Enabled && !c.Auth.Disabled && c.MCP.ResourceURL != "" {
+		if !validMCPResourceURL(c.MCP.ResourceURL) {
+			return fmt.Errorf("mcp.resource_url must be an absolute HTTPS URL ending in /mcp without query or fragment")
+		}
+		if !validIssuerURL(c.Auth.Issuer) {
+			return fmt.Errorf("auth.issuer must be an HTTPS URL without query or fragment when mcp.resource_url is set")
+		}
+		if len(c.MCP.Scopes) == 0 {
+			return fmt.Errorf("mcp.scopes must list one or more scopes without spaces, quotes or backslashes")
+		}
+		for _, scope := range c.MCP.Scopes {
+			if !validScopeToken(scope) {
+				return fmt.Errorf("mcp.scopes must list one or more scopes without spaces, quotes or backslashes")
+			}
+		}
 	}
 	if c.UI.Enabled {
 		if c.UI.AudienceParameter != "" && c.UI.AudienceParameter != "audience" && c.UI.AudienceParameter != "resource" {
@@ -428,6 +451,44 @@ func (c AuthConfig) Validate() error {
 		return fmt.Errorf("auth: subject and roles claim paths are required")
 	}
 	return nil
+}
+
+func validMCPResourceURL(raw string) bool {
+	if strings.TrimSpace(raw) != raw || strings.IndexFunc(raw, unicode.IsControl) >= 0 {
+		return false
+	}
+	// The URL also goes into a quoted header parameter.
+	if strings.ContainsAny(raw, "?#%\"\\<>") {
+		return false
+	}
+	secure, valid := validateSecureURL(raw)
+	if !valid || !secure {
+		return false
+	}
+	u, err := url.Parse(raw)
+	return err == nil && u.Path == "/mcp"
+}
+
+func validIssuerURL(raw string) bool {
+	if strings.ContainsAny(raw, "?#") {
+		return false
+	}
+	secure, valid := validateSecureURL(raw)
+	return valid && secure
+}
+
+// validScopeToken reports whether scope is a non-empty RFC 6749 scope-token.
+func validScopeToken(scope string) bool {
+	if scope == "" {
+		return false
+	}
+	for i := 0; i < len(scope); i++ {
+		ch := scope[i]
+		if ch != 0x21 && (ch < 0x23 || ch > 0x5B) && (ch < 0x5D || ch > 0x7E) {
+			return false
+		}
+	}
+	return true
 }
 
 func validateSecureURL(raw string) (secure, valid bool) {
