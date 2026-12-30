@@ -156,6 +156,44 @@ describe("references to fields", () => {
     expect(next.rules).toBe(full.rules);
   });
 
+  it("treats a reveal rule like the other rules", () => {
+    const secret: JsonObject = {
+      name: "notes",
+      schema: {
+        type: "object",
+        properties: {
+          owner: { type: "string" },
+          readers: { type: "array", items: { type: "string" } },
+        },
+      },
+      secrets: { value: { maxSize: "16KB" } },
+      rules: {
+        read: "owner = $auth.sub",
+        reveal: "readers contains $auth.sub",
+      },
+    };
+    expect(brokenReferences(secret, [])).toEqual([]);
+    expect(labels(usesOf(secret, [], "readers"))).toEqual([
+      "reveal rule: readers",
+    ]);
+    // Like the other rules, the reveal rule is reported and not rewritten.
+    const renamed = renameReferences(
+      renameIn(
+        secret,
+        ["schema", "properties"],
+        "readers",
+        "members",
+      ) as JsonObject,
+      "readers",
+      "members",
+    );
+    expect(renamed.rules).toEqual(secret.rules);
+    expect(labels(brokenReferences(renamed, []))).toEqual([
+      "reveal rule: readers",
+    ]);
+    expect(removeReferences(secret, "readers").rules).toBe(secret.rules);
+  });
+
   it("reports fields missing from a related entity", () => {
     const changed = setIn(full, ["rules", "create"], "a.gone = 1");
     expect(labels(brokenReferences(changed as JsonObject, others))).toEqual([
