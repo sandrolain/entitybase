@@ -151,6 +151,8 @@ Definitions are shared by all tenants. When tenant scoping is active, validating
 
 Keep a copy of the key file away from your backups. Without the key, the secrets cannot be recovered.
 
+The container image runs as user `65532`, which must be able to read the file that you mount. On a Linux host, `sudo chown 65532 secrets.keys` keeps mode `0600` and gives the file to that user.
+
 ## CORS and rate limits
 
 CORS applies to the data listener. List exact browser origins under `cors.allowed_origins`; do not include a path or trailing slash. The admin listener is not wrapped in the CORS handler. CORS is not an access-control mechanism; protect both listeners with authentication and network controls.

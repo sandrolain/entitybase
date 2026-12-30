@@ -134,7 +134,7 @@ A `POST .../query` body uses the same names, for example `{"filter":{"field":"st
 | `400` | Malformed input, invalid query, limit, or cursor. |
 | `401` / `403` | Missing/invalid authentication / permission denied. |
 | `404` | Entity, record, file, or trash group not found or hidden. |
-| `409` | Conflict, including uniqueness, references, disabled entity, concurrent file update, or a JSON Patch `test` that does not match. |
+| `409` | Conflict, including uniqueness, references, disabled entity, concurrent file update, stored secrets that a publication would delete, or a JSON Patch `test` that does not match. |
 | `410` | Sync cursor is no longer usable. |
 | `412` | `If-Match` did not match. |
 | `413` | Request body exceeds its configured size limit. |
@@ -142,7 +142,7 @@ A `POST .../query` body uses the same names, for example `{"filter":{"field":"st
 | `422` | Record validation failed, or a JSON Patch operation is malformed, unsupported, or points to a missing path; response includes `errors`. |
 | `429` | Rate limit exceeded. |
 | `500` | Unexpected server error. |
-| `503` | Readiness or JWKS reload failed. |
+| `503` | Readiness or JWKS reload failed, or the key of a secret value is not available. |
 | `507` | Upload rejected because the file volume is below its configured free-space threshold. |
 
 ## Secret fields
@@ -192,6 +192,8 @@ Admin requests use the same bearer header and require the configured admin role.
 `validate` runs the checks of a publication and changes nothing. A definition that cannot be published gets the same error, such as a relation to a missing entity (`422`) or a cascade to an entity without a trash (`409`). Problems with existing records are reported with `200`:
 
 - `count` and `examples` describe records that would become invalid. Publishing them requires `force`.
+- `removed_secrets` lists the [secret fields](secrets.md) that the new definition drops, with the number of stored values. Publishing answers `409` with the same list in `secrets`; with `force` it deletes those values for good.
+- `secret_data` describes records, also in the trash, that already hold a new secret field as a plain value. `force` does not bypass it: remove the field from the records first.
 - `duplicates` lists values that violate a unique constraint. `force` does not bypass them. While they are present, checks involving other entities and webhook secrets are skipped: resolve the duplicates and validate again.
 
 Send `If-Match` with the version that the definition replaces to get `412` when another version of the entity is already published.
@@ -211,6 +213,7 @@ Neither listener can answer a request that takes more than 30 seconds. The publi
 Definitions are shared by all tenants, so `validate` and publishing check the records of every tenant. When tenant scoping is active, the response describes only the caller's tenant:
 
 - `count` covers every tenant, while `examples` lists only the caller's records. A positive `count` with empty `examples` means that the problems found belong to other tenants. In `validate`, a record that fails both the schema and a relation check counts twice; a rejected publication reports only the first check that failed.
+- `removed_secrets` and the `count` of `secret_data` cover every tenant.
 - `duplicates` lists only the caller's groups. `hidden_duplicates: true` reports that other tenants also have records violating a unique constraint; publication is rejected in that case too.
 
 These totals describe data of other tenants without showing it, and the caller chooses the definition to check: by trying different schemas, a caller could infer values stored by other tenants. For this reason, validating and publishing require the global admin role when tenant scoping is active; see [configuration.md](configuration.md#admin-roles).

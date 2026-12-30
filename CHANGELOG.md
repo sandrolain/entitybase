@@ -2,6 +2,21 @@
 
 Changes that matter to people who run Entitybase or build on it. Version numbers follow [Semantic Versioning](https://semver.org/); [Versions and compatibility](docs/operations.md#versions-and-compatibility) explains what they cover.
 
+## 1.2.0 - unreleased
+
+### Secret fields
+
+- A definition can declare `secrets`: fields for tokens and passwords, encrypted by the server and stored apart from the record. The value never appears in records, lists, search, sync, webhooks, MCP or logs. See [Secret fields](docs/secrets.md).
+- A new access rule, `reveal`, decides who can read the values. It is denied by default. Each reading is written to the audit log.
+- New API requests list, set, delete and reveal the values, one at a time or up to 50 together.
+- New setting `secrets.key_file`, needed only by definitions with secret fields.
+- New commands: `entitybase secrets keygen` creates a key, `secrets rewrap` completes a change of key, `secrets set` stores a value from standard input, and `secrets exec` runs a program, such as `docker compose`, with secrets in its environment.
+- A new [example](examples/docker-secrets/README.md) gives a token to a Docker Compose service without a `.env` file.
+
+### Upgrading
+
+- The first start adds two tables to the database. As with every upgrade, make a backup first: earlier versions cannot open the updated data.
+
 ## 1.1.0 - 2026-12-30
 
 ### Data and rules
