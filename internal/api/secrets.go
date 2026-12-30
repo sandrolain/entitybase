@@ -1,0 +1,358 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/sandrolain/entitybase/internal/auth"
+	"github.com/sandrolain/entitybase/internal/catalog"
+	"github.com/sandrolain/entitybase/internal/httpx"
+	"github.com/sandrolain/entitybase/internal/registry"
+	"github.com/sandrolain/entitybase/internal/secrets"
+	"github.com/sandrolain/entitybase/internal/store"
+)
+
+const maxRevealItems = 50
+
+var (
+	errSecretKey = httpx.Fail(http.StatusServiceUnavailable, "The key of this secret is unavailable")
+	// The record is visible, so this is not reported as a denied access.
+	errSecretNotSet = httpx.Fail(http.StatusNotFound, "Not Found")
+)
+
+type secretItem struct {
+	Field     string     `json:"field"`
+	Set       bool       `json:"set"`
+	UpdatedAt *time.Time `json:"updated_at,omitempty"`
+}
+
+type revealRequestItem struct {
+	ID    string `json:"id"`
+	Field string `json:"field"`
+}
+
+type revealResponseItem struct {
+	ID    string `json:"id"`
+	Field string `json:"field"`
+	Value string `json:"value"`
+}
+
+func (s service) listSecrets(w http.ResponseWriter, r *http.Request, e catalog.Entry) error {
+	var out []secretItem
+	err := s.c.Store.ReadSnapshot(r.Context(), func(view store.ReadSnapshot) error {
+		current, err := currentEntry(r, view, e)
+		if err != nil {
+			return err
+		}
+		if len(current.Entity.Secrets) == 0 {
+			return store.ErrNotFound
+		}
+		read, allowed := access(r, current, "read")
+		if !allowed {
+			return store.ErrNotFound
+		}
+		if _, err = view.GetVisibleRecord(r.Context(), current.Schema, r.PathValue("id"), read); err != nil {
+			return err
+		}
+		infos, err := view.ListSecrets(r.Context(), current.Version.Name, r.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		set := make(map[string]time.Time, len(infos))
+		for _, info := range infos {
+			set[info.Field] = info.UpdatedAt
+		}
+		fields := make([]string, 0, len(current.Entity.Secrets))
+		for field := range current.Entity.Secrets {
+			fields = append(fields, field)
+		}
+		sort.Strings(fields)
+		out = make([]secretItem, 0, len(fields))
+		for _, field := range fields {
+			updated, ok := set[field]
+			item := secretItem{Field: field, Set: ok}
+			if ok {
+				item.UpdatedAt = &updated
+			}
+			out = append(out, item)
+		}
+		return nil
+	})
+	if err == nil {
+		httpx.JSON(w, 200, map[string]any{"items": out})
+	}
+	return err
+}
+
+func (s service) putSecret(w http.ResponseWriter, r *http.Request, e catalog.Entry) error {
+	value, err := decodeSecretValue(r)
+	if err != nil {
+		return err
+	}
+	return s.changeSecret(w, r, e, "set_secret", func(tx store.Tx, current catalog.Entry, rec store.Record, field string) error {
+		if int64(len(value)) > current.Entity.Secrets[field].MaxSizeBytes {
+			return httpx.Fail(http.StatusRequestEntityTooLarge, "Request Entity Too Large")
+		}
+		if s.keys == nil {
+			return errSecretKey
+		}
+		sealed, err := s.keys.Seal(secretBinding(rec, current, field), []byte(value))
+		if err != nil {
+			return err
+		}
+		return tx.SetSecret(r.Context(), store.Secret{
+			Entity: current.Version.Name, RecordID: rec.ID, TenantID: rec.TenantID, Field: field,
+			Version: sealed.Version, Mode: sealed.Mode, Ciphertext: sealed.Ciphertext, UpdatedAt: time.Now().UTC(),
+			Recipients: []store.SecretRecipient{{ID: sealed.Recipient, WrappedKey: sealed.WrappedKey}},
+		})
+	})
+}
+
+func (s service) deleteSecret(w http.ResponseWriter, r *http.Request, e catalog.Entry) error {
+	return s.changeSecret(w, r, e, "remove_secret", func(tx store.Tx, current catalog.Entry, rec store.Record, field string) error {
+		err := tx.RemoveSecret(r.Context(), current.Version.Name, rec.ID, field)
+		if errors.Is(err, store.ErrNotFound) {
+			return errSecretNotSet
+		}
+		return err
+	})
+}
+
+// changeSecret checks the caller, runs change and raises the record revision in one transaction.
+func (s service) changeSecret(w http.ResponseWriter, r *http.Request, e catalog.Entry, action string, change func(store.Tx, catalog.Entry, store.Record, string) error) error {
+	field := r.PathValue("field")
+	var revision int
+	err := s.c.Store.WithTx(r.Context(), func(tx store.Tx) error {
+		current, err := currentEntry(r, tx, e)
+		if err != nil {
+			return err
+		}
+		if _, ok := current.Entity.Secrets[field]; !ok {
+			return store.ErrNotFound
+		}
+		read, allowed := access(r, current, "read")
+		if !allowed {
+			return store.ErrNotFound
+		}
+		rec, err := tx.GetVisibleRecord(r.Context(), current.Schema, r.PathValue("id"), read)
+		if err != nil {
+			return err
+		}
+		restriction, allowed := access(r, current, "update")
+		if !allowed {
+			return secretAccessDenied(r)
+		}
+		if err := requireMatch(r, tx, current, rec.ID, restriction, nil); err != nil {
+			return err
+		}
+		if err := match(r, rec.Revision); err != nil {
+			return err
+		}
+		doc, err := Document(rec)
+		if err != nil {
+			return err
+		}
+		if err := Validation(current.Entity.Validate(doc)); err != nil {
+			return err
+		}
+		if err := change(tx, current, rec, field); err != nil {
+			return err
+		}
+		rec.UpdatedAt = time.Now().UTC()
+		if err := tx.UpdateRecord(r.Context(), current.Version.Name, rec, rec.Revision); err != nil {
+			return err
+		}
+		revision = rec.Revision + 1
+		return appendSecretAudit(r, tx, action, current, rec, field)
+	})
+	if err != nil {
+		return err
+	}
+	w.Header().Set("ETag", etag(revision))
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (s service) revealSecret(w http.ResponseWriter, r *http.Request, e catalog.Entry) error {
+	items, err := s.reveal(r, e, []revealRequestItem{{ID: r.PathValue("id"), Field: r.PathValue("field")}})
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	httpx.JSON(w, 200, map[string]string{"value": items[0].Value})
+	return nil
+}
+
+func (s service) revealSecrets(w http.ResponseWriter, r *http.Request, e catalog.Entry) error {
+	items, err := decodeRevealItems(r)
+	if err != nil {
+		return err
+	}
+	out, err := s.reveal(r, e, items)
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	httpx.JSON(w, 200, map[string]any{"items": out})
+	return nil
+}
+
+// reveal returns every value or none. The audit entries are committed before the
+// values leave this function.
+func (s service) reveal(r *http.Request, e catalog.Entry, items []revealRequestItem) ([]revealResponseItem, error) {
+	out := make([]revealResponseItem, 0, len(items))
+	err := s.c.Store.WithTx(r.Context(), func(tx store.Tx) error {
+		current, err := currentEntry(r, tx, e)
+		if err != nil {
+			return err
+		}
+		read, readable := access(r, current, "read")
+		reveal, revealable := access(r, current, "reveal")
+		for _, item := range items {
+			if _, ok := current.Entity.Secrets[item.Field]; !ok || !readable {
+				return store.ErrNotFound
+			}
+			rec, err := tx.GetVisibleRecord(r.Context(), current.Schema, item.ID, read)
+			if err != nil {
+				return err
+			}
+			if !revealable {
+				return secretAccessDenied(r)
+			}
+			if err := requireMatch(r, tx, current, rec.ID, reveal, nil); err != nil {
+				return err
+			}
+			value, err := s.openSecret(r, tx, current, rec, item.Field)
+			if err != nil {
+				return err
+			}
+			out = append(out, revealResponseItem{ID: item.ID, Field: item.Field, Value: value})
+			if err := appendSecretAudit(r, tx, "reveal_secret", current, rec, item.Field); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (s service) openSecret(r *http.Request, tx store.Tx, e catalog.Entry, rec store.Record, field string) (string, error) {
+	secret, err := tx.GetSecret(r.Context(), e.Version.Name, rec.ID, field)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", errSecretNotSet
+	}
+	if err != nil {
+		return "", err
+	}
+	if s.keys == nil {
+		return "", errSecretKey
+	}
+	// The binding comes from the record that the caller can see, so a value
+	// moved to another record in the database does not open.
+	err = secrets.ErrInvalid
+	var value []byte
+	if len(secret.Recipients) > 0 {
+		value, err = s.keys.Open(secretBinding(rec, e, field), secrets.Sealed{Version: secret.Version, Mode: secret.Mode, Ciphertext: secret.Ciphertext, Recipient: secret.Recipients[0].ID, WrappedKey: secret.Recipients[0].WrappedKey})
+	}
+	if errors.Is(err, secrets.ErrKeyUnavailable) {
+		return "", errSecretKey
+	}
+	if err != nil {
+		slog.ErrorContext(r.Context(), "secret cannot be decrypted", "entity", e.Version.Name, "record", rec.ID, "field", field)
+		return "", httpx.Fail(http.StatusInternalServerError, "Internal Server Error")
+	}
+	return string(value), nil
+}
+
+func secretAccessDenied(r *http.Request) error {
+	if _, ok := auth.FromContext(r.Context()); !ok {
+		return httpx.Fail(http.StatusUnauthorized, "Unauthorized")
+	}
+	return &recordDenial{httpx.Fail(http.StatusForbidden, "Forbidden")}
+}
+
+func secretBinding(rec store.Record, e catalog.Entry, field string) secrets.Binding {
+	return secrets.Binding{Tenant: rec.TenantID, Entity: e.Version.Name, Record: rec.ID, Field: field}
+}
+
+func appendSecretAudit(r *http.Request, tx store.Tx, action string, e catalog.Entry, rec store.Record, field string) error {
+	id, _ := auth.FromContext(r.Context())
+	actor := "anonymous"
+	if id.Subject != "" {
+		actor = id.Subject
+	}
+	details, _ := json.Marshal(map[string]string{"field": field})
+	return tx.AppendAudit(r.Context(), store.AuditEntry{ID: uuid.NewString(), Action: action, Entity: e.Version.Name, EntityID: rec.ID, Actor: actor, OccurredAt: time.Now().UTC(), Details: string(details)})
+}
+
+func decodeSecretValue(r *http.Request) (string, error) {
+	raw, err := readJSONText(r)
+	if err != nil {
+		return "", err
+	}
+	var object map[string]json.RawMessage
+	if err := httpx.Decode(bytes.NewReader(raw), &object); err != nil {
+		return "", err
+	}
+	invalid := Validation([]registry.Violation{{Path: "/value", Message: "must be the only member and a non-empty string"}})
+	var value *string
+	if len(object) != 1 || json.Unmarshal(object["value"], &value) != nil || value == nil || *value == "" {
+		return "", invalid
+	}
+	// Go replaces an incomplete \u escape with U+FFFD: refuse it instead of
+	// storing a value that differs from the one sent.
+	if strings.ContainsRune(*value, utf8.RuneError) && !bytes.ContainsRune(raw, utf8.RuneError) && !bytes.Contains(bytes.ToLower(raw), []byte(`\ufffd`)) {
+		return "", invalid
+	}
+	return *value, nil
+}
+
+func decodeRevealItems(r *http.Request) ([]revealRequestItem, error) {
+	raw, err := readJSONText(r)
+	if err != nil {
+		return nil, err
+	}
+	var request struct {
+		Items []revealRequestItem `json:"items"`
+	}
+	if err := httpx.Decode(bytes.NewReader(raw), &request); err != nil {
+		return nil, err
+	}
+	if len(request.Items) < 1 || len(request.Items) > maxRevealItems {
+		return nil, Validation([]registry.Violation{{Path: "/items", Message: "must contain between 1 and 50 items"}})
+	}
+	seen := map[revealRequestItem]bool{}
+	for i, item := range request.Items {
+		if item.ID == "" || item.Field == "" || seen[item] {
+			return nil, Validation([]registry.Violation{{Path: "/items/" + strconv.Itoa(i), Message: "must have an id and a field, different from the other items"}})
+		}
+		seen[item] = true
+	}
+	return request.Items, nil
+}
+
+// readJSONText refuses invalid UTF-8, which the JSON decoder would replace.
+func readJSONText(r *http.Request) ([]byte, error) {
+	raw, err := io.ReadAll(r.Body)
+	var large *http.MaxBytesError
+	if errors.As(err, &large) {
+		return nil, err
+	}
+	if err != nil || !utf8.Valid(raw) {
+		return nil, httpx.Fail(http.StatusBadRequest, "Invalid JSON")
+	}
+	return raw, nil
+}

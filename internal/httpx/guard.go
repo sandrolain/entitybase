@@ -108,5 +108,11 @@ func bodylessRestore(r *http.Request) bool {
 	}
 	path, ok := strings.CutPrefix(r.URL.Path, "/api/v1/entities/")
 	parts := strings.Split(path, "/")
-	return ok && len(parts) == 4 && parts[1] == "trash" && parts[3] == "restore"
+	if !ok {
+		return false
+	}
+	if len(parts) == 4 && parts[1] == "trash" && parts[3] == "restore" {
+		return true
+	}
+	return len(parts) == 5 && parts[1] != "" && parts[2] == "secrets" && parts[3] != "" && parts[4] == "reveal"
 }

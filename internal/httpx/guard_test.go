@@ -131,6 +131,8 @@ func TestBodylessRestore(t *testing.T) {
 		want                bool
 	}{
 		{"/api/v1/entities/notes/trash/1/restore", "Bearer t", true},
+		{"/api/v1/entities/notes/1/secrets/passphrase/reveal", "Bearer t", true},
+		{"/api/v1/entities/notes/1/secrets/passphrase/reveal", "", false},
 		{"/api/v1/entities/notes/trash/1/restore", "", false},
 		{"/api/v1/entities/notes", "Bearer t", false},
 	} {

@@ -59,6 +59,11 @@ func serviceHandler(maxBody int64, tenantClaim string, sink audit.Sink, blobs *f
 			m.HandleFunc("GET "+base+"/{id}/files", s.handle(s.listFiles))
 			m.HandleFunc("GET "+base+"/{id}/files/{field}/{fileId}", s.handle(s.downloadFile))
 			m.HandleFunc("DELETE "+base+"/{id}/files/{field}/{fileId}", s.handle(s.deleteFile))
+			m.HandleFunc("GET "+base+"/{id}/secrets", s.handle(s.listSecrets))
+			m.HandleFunc("PUT "+base+"/{id}/secrets/{field}", s.handle(s.putSecret))
+			m.HandleFunc("DELETE "+base+"/{id}/secrets/{field}", s.handle(s.deleteSecret))
+			m.HandleFunc("POST "+base+"/{id}/secrets/{field}/reveal", s.handle(s.revealSecret))
+			m.HandleFunc("POST "+base+"/secrets/reveal", s.handle(s.revealSecrets))
 		}}, maxBody)
 	return base
 }
@@ -180,6 +185,12 @@ func deniedOperation(r *http.Request) string {
 	rest := strings.TrimPrefix(path, prefix)
 	_, rest, hasEntity := strings.Cut(rest, "/")
 	segments := strings.Split(rest, "/")
+	if n := len(segments); hasEntity && n > 1 && segments[n-1] == "reveal" && (rest == "secrets/reveal" || n == 4 && segments[1] == "secrets") {
+		return "reveal"
+	}
+	if hasEntity && len(segments) == 3 && segments[1] == "secrets" {
+		return "update"
+	}
 	if hasEntity && len(segments) > 0 && (segments[0] == "trash" || (len(segments) == 2 && segments[1] == "restore")) {
 		return "restore"
 	}
