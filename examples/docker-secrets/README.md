@@ -11,7 +11,7 @@ Read [Secret fields](../../docs/secrets.md) first for the concepts. Run the comm
 
 ## Prerequisites
 
-- Docker with Compose v2.
+- Docker with a recent Compose. This example was tested with Compose 5.8.1.
 - A server with a key file. Create the key file once, and keep it away from the backups:
 
   ```bash

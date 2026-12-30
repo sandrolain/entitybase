@@ -25,6 +25,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sandrolain/entitybase/internal/secrets"
+	"github.com/sandrolain/entitybase/internal/secretsclient"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/network"
 	"github.com/testcontainers/testcontainers-go/wait"
@@ -107,8 +109,12 @@ func TestAutheliaIntegration(t *testing.T) {
 				"ENTITYBASE_UI_TOKEN_URL":         autheliaOrigin + "/api/oidc/token",
 				"ENTITYBASE_UI_SCOPES":            "openid,groups,profile",
 				"SSL_CERT_FILE":                   "/certs/tls.crt",
+				"ENTITYBASE_SECRETS_KEY_FILE":     "/secrets/keys",
 			},
-			Files:      []testcontainers.ContainerFile{{Reader: strings.NewReader(string(certPEM)), ContainerFilePath: "/certs/tls.crt", FileMode: 0644}},
+			Files: []testcontainers.ContainerFile{
+				{Reader: strings.NewReader(string(certPEM)), ContainerFilePath: "/certs/tls.crt", FileMode: 0644},
+				{Reader: strings.NewReader(secrets.GenerateKey()), ContainerFilePath: "/secrets/keys", FileMode: 0644},
+			},
 			WaitingFor: wait.ForHTTP("/healthz").WithPort("8080/tcp").WithStatusCodeMatcher(func(status int) bool { return status == http.StatusNoContent }).WithStartupTimeout(120 * time.Second),
 		},
 		Started: true,
@@ -148,6 +154,44 @@ func TestAutheliaIntegration(t *testing.T) {
 	request(t, dataClient, http.MethodGet, dataURL+location, annaToken, "", http.StatusNotFound)
 	request(t, dataClient, http.MethodGet, dataURL+location, serviceToken, "", http.StatusOK)
 	request(t, dataClient, http.MethodGet, dataURL+location, serviceToken+"x", "", http.StatusUnauthorized)
+
+	t.Run("service account secrets", func(t *testing.T) {
+		definition := `{"name":"service_secrets","schema":{"type":"object","required":["name","readers"],"properties":{"name":{"type":"string"},"readers":{"type":"array","items":{"type":"string"}}}},"unique":[["name"]],"secrets":{"value":{}},"rules":{"read":"$auth.sub != \"nobody\"","create":"$auth.roles contains \"admin\"","update":"$auth.roles contains \"admin\"","reveal":"readers contains $auth.sub"}}`
+		request(t, adminClient, http.MethodPost, adminURL+"/_admin/v1/entities", annaToken, definition, http.StatusCreated)
+		request(t, dataClient, http.MethodPost, dataURL+"/api/v1/entities/service_secrets", annaToken, `{"name":"own","readers":["reminders"]}`, http.StatusCreated)
+		request(t, dataClient, http.MethodPost, dataURL+"/api/v1/entities/service_secrets", annaToken, `{"name":"other","readers":["another-service"]}`, http.StatusCreated)
+
+		operator, err := secretsclient.New(dataURL, secretsclient.StaticToken(annaToken), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"own", "other"} {
+			if err := operator.Set(ctx, "service_secrets", "value", "name", name, "value of "+name); err != nil {
+				t.Fatal(err)
+			}
+		}
+		credentials, err := secretsclient.ClientCredentials(secretsclient.Credentials{TokenURL: autheliaOrigin + "/api/oidc/token", ClientID: "reminders", ClientSecret: "dev-reminders-secret-not-for-production", Audience: "entitybase", Scope: "entitybase"}, authClient.Transport)
+		if err != nil {
+			t.Fatal(err)
+		}
+		service, err := secretsclient.New(dataURL, credentials, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		values, err := service.Reveal(ctx, "service_secrets", "value", "name", []string{"own"})
+		if err != nil || values["own"] != "value of own" {
+			t.Fatalf("own secret: %d values, %v", len(values), err)
+		}
+		for _, names := range [][]string{{"other"}, {"own", "other"}} {
+			if values, err := service.Reveal(ctx, "service_secrets", "value", "name", names); err == nil || len(values) != 0 || !strings.Contains(err.Error(), "403") {
+				t.Fatalf("secrets %v: %d values, %v", names, len(values), err)
+			}
+		}
+		// The operator can replace the values without reading them.
+		if _, err := operator.Reveal(ctx, "service_secrets", "value", "name", []string{"own"}); err == nil || !strings.Contains(err.Error(), "403") {
+			t.Fatalf("operator reveal: %v", err)
+		}
+	})
 
 	t.Run("admin UI client", func(t *testing.T) {
 		resp, err := adminClient.Get(adminURL + "/ui/")
