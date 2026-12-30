@@ -166,7 +166,7 @@ func secretsSetCommand() *cobra.Command {
 func secretsExecCommand() *cobra.Command {
 	f := secretFlags{}
 	var envs []string
-	cmd := &cobra.Command{Use: "exec --env VARIABLE=name -- command [args...]", Short: "Run a command with secret fields in its environment", Args: cobra.MinimumNArgs(1)}
+	cmd := &cobra.Command{DisableFlagsInUseLine: true, Use: "exec [flags] --env VARIABLE=name -- command [args...]", Short: "Run a command with secret fields in its environment", Args: cobra.MinimumNArgs(1)}
 	bindSecretFlags(cmd, &f)
 	// Flags after the command belong to it, also without "--".
 	cmd.Flags().SetInterspersed(false)
