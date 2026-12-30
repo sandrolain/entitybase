@@ -51,7 +51,7 @@ curl http://127.0.0.1:8080/mcp \
 
 Limits: 20 records per page by default and 50 at most, three `expand` paths, and 256 KiB per result. A larger result is refused with a suggestion to ask for less. To read part of a large record, pass `fields` to `get`.
 
-There are no tools for definitions, administration, files, trash, or sync.
+There are no tools for definitions, administration, files, trash, sync, or [secret fields](secrets.md), because a secret value would enter the conversation.
 
 ## Turn it on in production
 

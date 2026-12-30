@@ -45,16 +45,23 @@ Only the keys below are accepted. Unknown keys make the definition invalid.
 - **`tests`**: rule test cases evaluated whenever a definition is published. A failing test rejects publication even with `force=true`. See [rules.md](rules.md) for the case format.
 - **`trash`**: enables the trash for the entity. `{ "retention": "30d" }` sets the retention; the default is 30 days. Positive Go durations and a `d` day suffix are accepted. See [api.md](api.md) for trash endpoints and [sync.md](sync.md) for tombstone retention.
 - **`files`**: maps file field names to options: `multiple` (default false), `maxSize` (a positive integer followed by `B`, `KB`, `MB`, or `GB`), and `types` (up to 20 MIME types or type wildcards). If `maxSize` is omitted, the global file size limit applies. A file field cannot also be a schema property or relation. See [files.md](files.md).
+- **`secrets`**: up to 10 fields whose values are encrypted and never returned with records. Each one is declared as `{ "maxSize": "16KB" }`, and its name must not be in `schema`. A `reveal` rule is needed to read the values. See [secret fields](secrets.md).
 - **`webhooks`**: up to 10 named subscriptions. An event webhook has `name`, `url`, `secretEnv`, and one or more `events` (`create`, `update`, or `delete`). A scheduled webhook uses `schedule` with an indexed date-time `field` and optional rule `filter` instead of `events`. `url` must be an absolute HTTP or HTTPS URL without user information or a fragment. `secretEnv` names the environment variable holding the signing secret. See [webhooks.md](webhooks.md).
 
 ## Common additions
 
-Each fragment is a top-level key to add to a definition. The fields it names must be in the `schema`, except file fields. The [examples](../examples/README.md) show them in complete definitions.
+Each fragment is a top-level key to add to a definition. The fields it names must be in the `schema`, except file and secret fields. The [examples](../examples/README.md) show them in complete definitions.
 
 Fast filters and sorting: one field, two fields together, and a text field compared without regard to case:
 
 ```json
 "indexes": ["status", ["project_id", "status"], { "fields": ["name"], "fold": true }]
+```
+
+A value that is encrypted, stored apart from the record, and revealed only to callers with the `reveal` rule:
+
+```json
+"secrets": { "token": { "maxSize": "16KB" } }
 ```
 
 A reference to a record of another entity, deleted together with it:

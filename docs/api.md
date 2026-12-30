@@ -38,6 +38,11 @@ The data API checks record rules. The admin API requires the configured admin ro
 | `POST /api/v1/entities/{entity}/{id}/files/{field}` | update and read | Upload one multipart file; `201` and file metadata. |
 | `GET /api/v1/entities/{entity}/{id}/files/{field}/{fileId}` | read | Download file content. |
 | `DELETE /api/v1/entities/{entity}/{id}/files/{field}/{fileId}` | update and read | Remove file metadata; `204`. |
+| `GET /api/v1/entities/{entity}/{id}/secrets` | read | List secret fields with `field`, `set`, and `updated_at` (only when set). Values are not returned. |
+| `PUT /api/v1/entities/{entity}/{id}/secrets/{field}` | read and update | Set or replace a value with `{"value":"..."}`; `204` and a new `ETag`. Accepts `If-Match`. |
+| `DELETE /api/v1/entities/{entity}/{id}/secrets/{field}` | read and update | Remove a value; `204` and a new `ETag`, or `404` when it is not set. Accepts `If-Match`. |
+| `POST /api/v1/entities/{entity}/{id}/secrets/{field}/reveal` | read and reveal | Return `{"value":"..."}` with `Cache-Control: no-store`. |
+| `POST /api/v1/entities/{entity}/secrets/reveal` | read and reveal | Reveal 1 to 50 values in one request; see [Secret fields](#secret-fields). |
 
 A record response has `id`, `revision`, `schema_version`, `created_at`, `updated_at`, `data`, and optional `warnings` and `expand`. A mutation can return only metadata when the changed record is not readable afterward.
 
@@ -139,6 +144,22 @@ A `POST .../query` body uses the same names, for example `{"filter":{"field":"st
 | `500` | Unexpected server error. |
 | `503` | Readiness or JWKS reload failed. |
 | `507` | Upload rejected because the file volume is below its configured free-space threshold. |
+
+## Secret fields
+
+A `PUT` sends a body such as `{"value":"example"}`. The value must be non-empty UTF-8 text. `PUT` and `DELETE` raise the record revision, so the answer has a new `ETag`. Clients that use [sync](sync.md) or [webhooks](webhooks.md) see that the record changed, without the value.
+
+The batch reveal sends a body such as `{"items":[{"id":"ID","field":"value"}]}`, with 1 to 50 items. It returns each item with its `value`. Either all items are returned or none is.
+
+Errors on secret routes:
+
+- `403`: the record is readable, but the caller lacks the permission of the route.
+- `404`: the record is hidden, the field is not declared, or the value is not set.
+- `413`: the value is larger than the field's `maxSize`.
+- `422`: the value is invalid.
+- `503`: the server does not have the key of the value, or has no key at all.
+
+Values never appear in the record, list, query, sync or webhook responses. See [Secret fields](secrets.md) for the rules, the commands, and what is protected.
 
 ## Admin routes
 

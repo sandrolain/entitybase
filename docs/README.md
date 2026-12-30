@@ -10,6 +10,7 @@
 
 - [Entity definitions](definitions.md): schema, indexes, relations and every other key.
 - [Access rules](rules.md): who can read and write each record.
+- [Secret fields](secrets.md): encrypted values, revealed only to callers with the `reveal` rule.
 
 ## Build a client
 
