@@ -372,10 +372,77 @@ func register(m *http.ServeMux, st store.Store, c *catalog.Catalog, verifier *au
 					item[route.method] = op
 				}
 			}
+			if len(e.Entity.Secrets) > 0 {
+				paths[b+"/secrets/reveal"] = bulkSecretRevealOperation()
+				secretRoutes := []struct{ path, method string }{
+					{b + "/{id}/secrets", "get"},
+					{b + "/{id}/secrets/{field}", "put"},
+					{b + "/{id}/secrets/{field}", "delete"},
+					{b + "/{id}/secrets/{field}/reveal", "post"},
+				}
+				for _, route := range secretRoutes {
+					item, ok := paths[route.path].(map[string]any)
+					if !ok {
+						item = map[string]any{}
+						paths[route.path] = item
+					}
+					responses := map[string]any{"401": map[string]any{"description": "Unauthorized"}, "403": map[string]any{"description": "Forbidden"}}
+					op := map[string]any{"responses": responses, "security": []any{map[string]any{"BearerAuth": []any{}}}, "parameters": []any{map[string]any{"name": "id", "in": "path", "required": true, "schema": map[string]any{"type": "string"}}}}
+					if route.method == "get" {
+						meta := map[string]any{"type": "object", "required": []string{"field", "set"}, "properties": map[string]any{"field": map[string]any{"type": "string"}, "set": map[string]any{"type": "boolean"}, "updated_at": map[string]any{"type": "string", "format": "date-time"}}}
+						responses["200"] = map[string]any{"description": "Secret metadata", "content": map[string]any{"application/json": map[string]any{"schema": map[string]any{"type": "object", "required": []string{"items"}, "properties": map[string]any{"items": map[string]any{"type": "array", "items": meta}}}}}}
+						responses["404"] = map[string]any{"description": "Record or entity unavailable"}
+					} else {
+						op["parameters"] = append(op["parameters"].([]any), map[string]any{"name": "field", "in": "path", "required": true, "schema": map[string]any{"type": "string"}})
+						switch route.method {
+						case "put":
+							responses["204"] = map[string]any{"description": "Secret saved", "headers": map[string]any{"ETag": map[string]any{"schema": map[string]any{"type": "string"}}}}
+							responses["409"] = map[string]any{"description": "Record changed"}
+							responses["404"] = map[string]any{"description": "Record, entity, or secret field unavailable"}
+							responses["412"] = map[string]any{"description": "If-Match precondition failed"}
+							responses["413"] = map[string]any{"description": "Secret exceeds the configured size limit"}
+							responses["415"] = map[string]any{"description": "Unsupported media type"}
+							responses["422"] = map[string]any{"description": "Secret value is invalid"}
+							responses["503"] = map[string]any{"description": "Secret service unavailable"}
+							op["parameters"] = append(op["parameters"].([]any), map[string]any{"name": "If-Match", "in": "header", "schema": map[string]any{"type": "string"}})
+							body := map[string]any{"type": "object", "required": []string{"value"}, "properties": map[string]any{"value": map[string]any{"type": "string"}}}
+							op["requestBody"] = map[string]any{"required": true, "content": map[string]any{"application/json": map[string]any{"schema": body}}}
+						case "delete":
+							responses["204"] = map[string]any{"description": "Secret removed", "headers": map[string]any{"ETag": map[string]any{"schema": map[string]any{"type": "string"}}}}
+							responses["404"] = map[string]any{"description": "Record, entity, or secret field unavailable"}
+							responses["409"] = map[string]any{"description": "Record changed"}
+							responses["412"] = map[string]any{"description": "If-Match precondition failed"}
+							op["parameters"] = append(op["parameters"].([]any), map[string]any{"name": "If-Match", "in": "header", "schema": map[string]any{"type": "string"}})
+						case "post":
+							value := map[string]any{"type": "object", "required": []string{"value"}, "properties": map[string]any{"value": map[string]any{"type": "string"}}}
+							responses["200"] = map[string]any{"description": "Revealed secret", "content": map[string]any{"application/json": map[string]any{"schema": value}}}
+							responses["404"] = map[string]any{"description": "Record or secret unavailable"}
+							responses["409"] = map[string]any{"description": "Entity disabled"}
+							responses["503"] = map[string]any{"description": "Secret service unavailable"}
+							responses["415"] = map[string]any{"description": "Unsupported media type"}
+						}
+					}
+					item[route.method] = op
+				}
+			}
 		}
 		httpx.JSON(w, 200, doc)
 	})
 }
+
+func bulkSecretRevealOperation() map[string]any {
+	item := map[string]any{"type": "object", "required": []string{"id", "field"}, "properties": map[string]any{"id": map[string]any{"type": "string"}, "field": map[string]any{"type": "string"}}}
+	request := map[string]any{"type": "object", "required": []string{"items"}, "properties": map[string]any{"items": map[string]any{"type": "array", "minItems": 1, "maxItems": 50, "uniqueItems": true, "items": item}}}
+	answerItem := map[string]any{"type": "object", "required": []string{"id", "field", "value"}, "properties": map[string]any{"id": map[string]any{"type": "string"}, "field": map[string]any{"type": "string"}, "value": map[string]any{"type": "string"}}}
+	answer := map[string]any{"type": "object", "required": []string{"items"}, "properties": map[string]any{"items": map[string]any{"type": "array", "items": answerItem}}}
+	responses := map[string]any{}
+	for code, description := range map[string]string{"401": "Unauthorized", "403": "Forbidden", "404": "Record or secret unavailable", "409": "Entity disabled", "415": "Unsupported media type", "422": "Invalid request", "503": "Secret service unavailable"} {
+		responses[code] = map[string]any{"description": description}
+	}
+	responses["200"] = map[string]any{"description": "Revealed secrets", "content": map[string]any{"application/json": map[string]any{"schema": answer}}}
+	return map[string]any{"post": map[string]any{"security": []any{map[string]any{"BearerAuth": []any{}}}, "responses": responses, "requestBody": map[string]any{"required": true, "content": map[string]any{"application/json": map[string]any{"schema": request}}}}}
+}
+
 func describeTrash(op, response map[string]any, method string) {
 	responses := op["responses"].(map[string]any)
 	delete(responses, "403")

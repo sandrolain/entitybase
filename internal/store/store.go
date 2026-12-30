@@ -95,6 +95,8 @@ type Tombstone struct {
 	Entity, RecordID, TenantID string
 	Data                       []byte
 	DeletedAt                  time.Time
+	// InTrash is true while the record can be restored.
+	InTrash bool
 }
 
 // Access restricts records by tenant and a rule evaluated against the caller.

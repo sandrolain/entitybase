@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -63,6 +64,87 @@ type result struct {
 	Examples         []invalidRecord        `json:"examples"`
 	Duplicates       []store.DuplicateGroup `json:"duplicates,omitempty"`
 	HiddenDuplicates bool                   `json:"hidden_duplicates,omitempty"`
+	RemovedSecrets   []secretCount          `json:"removed_secrets,omitempty"`
+	SecretData       *secretDataResult      `json:"secret_data,omitempty"`
+}
+
+type secretCount struct {
+	Field string `json:"field"`
+	Count int    `json:"count"`
+}
+type secretDataResult struct {
+	Count    int             `json:"count"`
+	Examples []invalidRecord `json:"examples"`
+}
+
+// secretData finds records, also in the trash, that already hold the name of a
+// secret field in their data, where the value would stay readable.
+func secretData(ctx context.Context, tx store.Tx, e *registry.Entity, tenant *string) (*secretDataResult, error) {
+	out := &secretDataResult{Examples: []invalidRecord{}}
+	if len(e.Secrets) == 0 {
+		return out, nil
+	}
+	check := func(id, owner string, raw []byte) error {
+		if len(raw) == 0 {
+			return nil
+		}
+		var data map[string]any
+		if err := json.Unmarshal(raw, &data); err != nil {
+			return err
+		}
+		violations := []registry.Violation{}
+		for name := range e.Secrets {
+			if _, present := data[name]; present {
+				violations = append(violations, registry.Violation{Path: "/" + name, Message: "secret field is not allowed in data"})
+			}
+		}
+		if len(violations) == 0 {
+			return nil
+		}
+		slices.SortFunc(violations, func(a, b registry.Violation) int { return strings.Compare(a.Path, b.Path) })
+		// Every tenant counts; examples show only records of the caller.
+		out.Count++
+		if (tenant == nil || owner == *tenant) && len(out.Examples) < 20 {
+			out.Examples = append(out.Examples, invalidRecord{ID: id, Errors: violations})
+		}
+		return nil
+	}
+	if err := tx.ScanRecords(ctx, e.Name, func(r store.Record) error { return check(r.ID, r.TenantID, r.Data) }); err != nil {
+		return nil, err
+	}
+	tombs, err := tx.ListTombstones(ctx, e.Name, 0)
+	if err != nil {
+		return nil, err
+	}
+	for _, tomb := range tombs {
+		// Other deletions cannot be restored and disappear on their own.
+		if !tomb.InTrash {
+			continue
+		}
+		if err := check(tomb.RecordID, tomb.TenantID, tomb.Data); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// removedSecrets counts the values that the next definition would delete.
+func removedSecrets(ctx context.Context, tx store.Tx, entity string, old, next *registry.Entity) ([]secretCount, error) {
+	var out []secretCount
+	for field := range old.Secrets {
+		if _, ok := next.Secrets[field]; ok {
+			continue
+		}
+		n, err := tx.CountSecrets(ctx, entity, field, nil)
+		if err != nil {
+			return nil, err
+		}
+		if n > 0 {
+			out = append(out, secretCount{field, n})
+		}
+	}
+	slices.SortFunc(out, func(a, b secretCount) int { return strings.Compare(a.Field, b.Field) })
+	return out, nil
 }
 
 type invalidRecord struct {
@@ -246,6 +328,32 @@ func (s service) publish(w http.ResponseWriter, r *http.Request) error {
 				versions = append(versions, map[string]any{"name": e.Name, "version": old.Version})
 				continue
 			}
+			if len(e.Secrets) > 0 && !s.secretsReady {
+				return httpx.Fail(422, "Secret fields need secrets.key_file")
+			}
+			removed := []secretCount{}
+			if exists {
+				oldEntity, parseErr := registry.Parse(old.Definition)
+				if parseErr != nil {
+					return parseErr
+				}
+				removed, err = removedSecrets(ctx, tx, e.Name, oldEntity, e)
+				if err != nil {
+					return err
+				}
+			}
+			if len(removed) > 0 && !force {
+				return &httpx.Failure{Code: 409, Message: "Stored secrets would be deleted", Details: map[string]any{"secrets": removed}}
+			}
+			if exists {
+				found, err := secretData(ctx, tx, e, tenant)
+				if err != nil {
+					return err
+				}
+				if found.Count > 0 {
+					return &httpx.Failure{Code: 409, Message: "Secret fields found in record data", Details: map[string]any{"count": found.Count, "examples": found.Examples}}
+				}
+			}
 			if exists {
 				mark := func(id string, version int) error { return tx.SetRecordInvalid(ctx, e.Name, id, version) }
 				// A rejected publication rolls back any marker changes as well.
@@ -286,11 +394,24 @@ func (s service) publish(w http.ResponseWriter, r *http.Request) error {
 			if err != nil {
 				return err
 			}
+			for _, secret := range removed {
+				if _, err := tx.RemoveSecretField(ctx, e.Name, secret.Field); err != nil {
+					return err
+				}
+			}
 			action := "create"
 			if exists {
 				action = "publish"
 			}
-			if err := tx.AppendAudit(ctx, store.AuditEntry{ID: uuid.NewString(), Entity: e.Name, Action: action, Actor: who, OccurredAt: time.Now().UTC(), Details: fmt.Sprintf(`{"force":%t}`, force)}); err != nil {
+			details := map[string]any{"force": force}
+			if len(removed) > 0 {
+				details["secrets"] = removed
+			}
+			detailJSON, err := json.Marshal(details)
+			if err != nil {
+				return err
+			}
+			if err := tx.AppendAudit(ctx, store.AuditEntry{ID: uuid.NewString(), Entity: e.Name, Action: action, Actor: who, OccurredAt: time.Now().UTC(), Details: string(detailJSON)}); err != nil {
 				return err
 			}
 			versions = append(versions, map[string]any{"name": e.Name, "version": v})
@@ -453,6 +574,9 @@ func (s service) validate(w http.ResponseWriter, r *http.Request) error {
 	if e.Name != r.PathValue("name") {
 		return httpx.Fail(400, "Entity name mismatch")
 	}
+	if len(e.Secrets) > 0 && !s.secretsReady {
+		return httpx.Fail(422, "Secret fields need secrets.key_file")
+	}
 	testDefinitions := make([]*registry.Entity, 0, len(s.c.Entries()))
 	replaced := false
 	for _, current := range s.c.Entries() {
@@ -491,6 +615,21 @@ func (s service) validate(w http.ResponseWriter, r *http.Request) error {
 			}
 			if err := matchEntity(r, current.Version); err != nil {
 				return err
+			}
+			oldEntity, err := registry.Parse(current.Definition)
+			if err != nil {
+				return err
+			}
+			out.RemovedSecrets, err = removedSecrets(r.Context(), tx, e.Name, oldEntity, e)
+			if err != nil {
+				return err
+			}
+			out.SecretData, err = secretData(r.Context(), tx, e, tenant)
+			if err != nil {
+				return err
+			}
+			if out.SecretData.Count == 0 {
+				out.SecretData = nil
 			}
 			out.Duplicates, err = tx.FindUniqueDuplicates(r.Context(), s.c.Schema(e), 20, tenant)
 			if err != nil {

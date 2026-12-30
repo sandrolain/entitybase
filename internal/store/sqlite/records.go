@@ -194,7 +194,7 @@ func (t *transaction) ListTombstones(ctx context.Context, entity string, after i
 	if _, err := t.GetEntity(ctx, entity); err != nil {
 		return nil, err
 	}
-	rows, err := t.conn.QueryContext(ctx, "SELECT seq,entity,record_id,tenant_id,data,deleted_at FROM tombstones WHERE entity=? AND seq>? ORDER BY seq", entity, after)
+	rows, err := t.conn.QueryContext(ctx, "SELECT seq,entity,record_id,tenant_id,data,deleted_at,trash_expires_at IS NOT NULL FROM tombstones WHERE entity=? AND seq>? ORDER BY seq", entity, after)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -204,7 +204,7 @@ func (t *transaction) ListTombstones(ctx context.Context, entity string, after i
 		var ts store.Tombstone
 		var tenant sql.NullString
 		var deleted string
-		if err = rows.Scan(&ts.Seq, &ts.Entity, &ts.RecordID, &tenant, &ts.Data, &deleted); err != nil {
+		if err = rows.Scan(&ts.Seq, &ts.Entity, &ts.RecordID, &tenant, &ts.Data, &deleted, &ts.InTrash); err != nil {
 			return nil, mapError(err)
 		}
 		ts.TenantID = tenant.String
