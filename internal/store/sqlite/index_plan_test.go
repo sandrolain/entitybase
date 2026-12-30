@@ -8,6 +8,7 @@ import (
 
 	"github.com/sandrolain/entitybase/internal/catalog"
 	"github.com/sandrolain/entitybase/internal/query"
+	"github.com/sandrolain/entitybase/internal/registry"
 	"github.com/sandrolain/entitybase/internal/store"
 )
 
@@ -425,5 +426,49 @@ func TestClearTrashRecordFilesUsesRecordIndex(t *testing.T) {
 	}
 	if !strings.Contains(plan.String(), "idx_record_files_record") {
 		t.Fatalf("record_files index not used:\n%s", plan.String())
+	}
+}
+
+func TestIndexesFollowTheOrderOfTheDefinition(t *testing.T) {
+	ctx := context.Background()
+	definition := func(indexes string) []byte {
+		return []byte(`{"name":"items","schema":{"type":"object","properties":{"z":{"type":"string"},"b":{"type":"string"},"m":{"type":"string"},"a":{"type":"string"},"parent":{"type":"string"},"also":{"type":"string"}}},"indexes":[` + indexes + `],"relations":{"parent":{"entity":"items","kind":"one"},"also":{"entity":"items","kind":"one"}}}`)
+	}
+	publish := func(db *DB, indexes string) {
+		t.Helper()
+		raw := definition(indexes)
+		e, err := registry.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = db.WithTx(ctx, func(tx store.Tx) error {
+			_, err := tx.PublishEntity(ctx, catalog.Schema(e), raw, e.Hash(), "")
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	created := func(db *DB) string {
+		t.Helper()
+		var names string
+		if err := db.writer.QueryRowContext(ctx, "SELECT group_concat(name,' ') FROM (SELECT name FROM sqlite_schema WHERE type='index' AND tbl_name='ent_items' AND name LIKE 'idx_eq_%' ORDER BY rowid)").Scan(&names); err != nil {
+			t.Fatal(err)
+		}
+		return strings.ReplaceAll(names, "idx_eq_5_items_", "")
+	}
+	for range 5 {
+		db := factory(t)
+		publish(db, `"z","b"`)
+		if got := created(db); got != "z b also parent" {
+			t.Fatalf("index order: %s", got)
+		}
+		// New indexes are added after the existing ones, which stay as they are.
+		publish(db, `"z","b","m","a"`)
+		if got := created(db); got != "z b also parent m a" {
+			t.Fatalf("index order after an update: %s", got)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

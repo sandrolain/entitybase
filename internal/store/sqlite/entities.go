@@ -202,10 +202,19 @@ func (t *transaction) SyncIndexes(ctx context.Context, s store.EntitySchema) err
 	}
 	arrayFields := membershipFields(s)
 	desired := map[string]string{}
+	// Between indexes that it considers equal, SQLite uses the one created last.
+	// The order of the definition makes that choice the same in every database.
+	var order []string
+	want := func(name, sql string) {
+		if _, ok := desired[name]; !ok {
+			order = append(order, name)
+		}
+		desired[name] = sql
+	}
 	timeName := "idx_time_" + s.Name
-	desired[timeName] = definition(timeName, "created_at DESC,id")
+	want(timeName, definition(timeName, "created_at DESC,id"))
 	changeName := "idx_change_" + s.Name
-	desired[changeName] = changeIndexSQL(s.Name, tbl, s.TenantScoped)
+	want(changeName, changeIndexSQL(s.Name, tbl, s.TenantScoped))
 	for _, fields := range s.Indexes {
 		if arrayFields[fields[0]] {
 			continue
@@ -226,13 +235,13 @@ func (t *transaction) SyncIndexes(ctx context.Context, s store.EntitySchema) err
 		if err != nil {
 			return err
 		}
-		desired[sortName] = definition(sortName, first.canonical()+",id")
+		want(sortName, definition(sortName, first.canonical()+",id"))
 		if len(fields) == 1 {
 			filterName := "idx_eq_" + strings.TrimPrefix(sortName, "idx_field_")
-			desired[filterName] = definition(filterName, cols+",created_at DESC,id")
+			want(filterName, definition(filterName, cols+",created_at DESC,id"))
 		} else {
 			name := compoundIndexName(s.Name, fields)
-			desired[name] = definition(name, cols+",created_at DESC,id")
+			want(name, definition(name, cols+",created_at DESC,id"))
 		}
 	}
 	for _, field := range s.FoldIndexes {
@@ -244,7 +253,7 @@ func (t *transaction) SyncIndexes(ctx context.Context, s store.EntitySchema) err
 			return fmt.Errorf("fold index field %q must be a string", field)
 		}
 		name := fmt.Sprintf("idx_fold_%d_%s_%s", len(s.Name), s.Name, field)
-		desired[name] = definition(name, foldFunction+"("+f.canonical()+"),created_at DESC,id")
+		want(name, definition(name, foldFunction+"("+f.canonical()+"),created_at DESC,id"))
 	}
 	for i, fields := range s.Unique {
 		var exprs []string
@@ -259,7 +268,7 @@ func (t *transaction) SyncIndexes(ctx context.Context, s store.EntitySchema) err
 			exprs = append(exprs, f.canonical())
 		}
 		name := fmt.Sprintf("idx_unique_%s_%d", s.Name, i)
-		desired[name] = "CREATE UNIQUE INDEX " + quote(name) + " ON " + tbl + " (" + strings.Join(exprs, ",") + ")"
+		want(name, "CREATE UNIQUE INDEX "+quote(name)+" ON "+tbl+" ("+strings.Join(exprs, ",")+")")
 	}
 	rows, err := t.conn.QueryContext(ctx, "SELECT name,sql FROM sqlite_schema WHERE type='index' AND tbl_name=? AND sql IS NOT NULL", "ent_"+s.Name)
 	if err != nil {
@@ -286,7 +295,11 @@ func (t *transaction) SyncIndexes(ctx context.Context, s store.EntitySchema) err
 			return mapError(err)
 		}
 	}
-	for _, sql := range desired {
+	for _, name := range order {
+		sql, missing := desired[name]
+		if !missing {
+			continue
+		}
 		if _, err = t.conn.ExecContext(ctx, sql); err != nil {
 			return mapError(err)
 		}

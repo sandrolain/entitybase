@@ -13,6 +13,10 @@ Changes that matter to people who run Entitybase or build on it. Version numbers
 - New commands: `entitybase secrets keygen` creates a key, `secrets rewrap` completes a change of key, `secrets set` stores a value from standard input, and `secrets exec` runs a program, such as `docker compose`, with secrets in its environment.
 - A new [example](examples/docker-secrets/README.md) gives a token to a Docker Compose service without a `.env` file.
 
+### Performance
+
+- Indexes are created in the order of the definition. Before, the order was random, so the same query could be a few times slower in one database than in another. Existing indexes are not rebuilt.
+
 ### Upgrading
 
 - The first start adds two tables to the database. As with every upgrade, make a backup first: earlier versions cannot open the updated data.
