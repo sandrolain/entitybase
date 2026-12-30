@@ -279,7 +279,8 @@ func TestLifecycle(t *testing.T) {
 	if !strings.Contains(updated.Body.String(), "9007199254740993") {
 		t.Fatal(updated.Body.String())
 	}
-	expect(t, request(d, "POST", b, `{"status":"draft","number":2}`, js, ""), 201)
+	second := request(d, "POST", b, `{"status":"draft","number":2}`, js, "")
+	expect(t, second, 201)
 	page := request(d, "GET", b+"?sort=number&limit=1&count=true", "", js, "")
 	expect(t, page, 200)
 	var result struct {
@@ -298,7 +299,13 @@ func TestLifecycle(t *testing.T) {
 		t.Fatal(got.Body.String())
 	}
 	expect(t, request(d, "PATCH", path, `{"number":1}`, js, ""), 422)
-	fixed := request(a, "PATCH", ab+"/orders/records/"+strings.TrimPrefix(path, b+"/"), `{"status":"paid","owner":"fixed"}`, js, "")
+	records := ab + "/orders/records/"
+	patched := request(a, "PATCH", records+strings.TrimPrefix(second.Header().Get("Location"), b+"/"), `[{"op":"replace","path":"/status","value":"paid"},{"op":"replace","path":"/owner","value":"patched"}]`, "application/json-patch+json", "")
+	expect(t, patched, 200)
+	if strings.Contains(patched.Body.String(), "warnings") || !strings.Contains(patched.Body.String(), `"owner":"patched"`) {
+		t.Fatal(patched.Body.String())
+	}
+	fixed := request(a, "PATCH", records+strings.TrimPrefix(path, b+"/"), `{"status":"paid","owner":"fixed"}`, js, "")
 	expect(t, fixed, 200)
 	if strings.Contains(fixed.Body.String(), "warnings") {
 		t.Fatal(fixed.Body.String())
@@ -306,7 +313,7 @@ func TestLifecycle(t *testing.T) {
 	expect(t, request(a, "POST", "/_admin/v1/apply", "["+changed+"]", js, ""), 200)
 	spec := request(a, "GET", "/openapi.json", "", js, "")
 	expect(t, spec, 200)
-	if !strings.Contains(spec.Body.String(), b) || !strings.Contains(spec.Body.String(), "Entity_orders") {
+	if !strings.Contains(spec.Body.String(), b) || !strings.Contains(spec.Body.String(), "Entity_orders") || !strings.Contains(spec.Body.String(), `"application/json-patch+json"`) || !strings.Contains(spec.Body.String(), `"maxItems":100`) {
 		t.Fatal(spec.Body.String())
 	}
 	expect(t, request(d, "GET", "/openapi.json", "", js, ""), 404)
@@ -400,6 +407,46 @@ func TestOpenAPIFileRoutes(t *testing.T) {
 	}
 	if _, exists := paths["/api/v1/entities/orders/{id}/files"]; exists {
 		t.Fatal("file routes documented for entity without files")
+	}
+}
+
+func TestOpenAPIDataQueryParameters(t *testing.T) {
+	a, _ := handlers(t)
+	definition := `{"name":"trashed","trash":{"retention":"1h"},"schema":{"type":"object","properties":{"title":{"type":"string"}}}}`
+	expect(t, request(a, "POST", "/_admin/v1/entities", definition, "application/json", ""), 201)
+	spec := request(a, "GET", "/openapi.json", "", "application/json", "")
+	expect(t, spec, 200)
+	var doc map[string]any
+	if err := json.Unmarshal(spec.Body.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	paths := doc["paths"].(map[string]any)
+	base := "/api/v1/entities/trashed"
+	names := func(op map[string]any) map[string]bool {
+		found := map[string]bool{}
+		for _, p := range op["parameters"].([]any) {
+			param := p.(map[string]any)
+			found[param["name"].(string)] = true
+		}
+		return found
+	}
+	get := names(paths[base+"/{id}"].(map[string]any)["get"].(map[string]any))
+	if !get["id"] || !get["fields"] || !get["expand"] {
+		t.Fatalf("GET /{id} should document id, fields and expand: %#v", get)
+	}
+	for _, method := range []string{"put", "patch", "delete"} {
+		params := names(paths[base+"/{id}"].(map[string]any)[method].(map[string]any))
+		if len(params) != 1 || !params["id"] {
+			t.Errorf("%s /{id} should only have id: %#v", method, params)
+		}
+	}
+	for _, path := range []string{base + "/trash/{id}/restore", base + "/trash/{id}"} {
+		for method, raw := range paths[path].(map[string]any) {
+			params := names(raw.(map[string]any))
+			if params["fields"] || params["expand"] {
+				t.Errorf("%s %s should not document fields or expand: %#v", method, path, params)
+			}
+		}
 	}
 }
 

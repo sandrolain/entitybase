@@ -17,6 +17,15 @@ import (
 	"github.com/sandrolain/entitybase/internal/store"
 )
 
+// patchErrors describes the error responses of the routes that patch a record.
+var patchErrors = map[string]string{
+	"400": "The body is not valid JSON",
+	"409": "A test operation failed, or the record conflicts with another one",
+	"412": "The record has a different revision than If-Match",
+	"415": "The media type is not supported",
+	"422": "The patch or the resulting record is not valid",
+}
+
 func register(m *http.ServeMux, st store.Store, c *catalog.Catalog, verifier *auth.Verifier, sink audit.Sink, reload func(context.Context) error) {
 	cfg := huma.DefaultConfig("Entitybase", "1.0")
 	cfg.OpenAPIPath = ""
@@ -59,6 +68,17 @@ func register(m *http.ServeMux, st store.Store, c *catalog.Catalog, verifier *au
 			op.RequestBody = &huma.RequestBody{Required: true, Content: map[string]*huma.MediaType{"application/json": {Schema: schema}}}
 			if route.method == "PATCH" {
 				op.RequestBody.Content["application/merge-patch+json"] = &huma.MediaType{Schema: schema}
+				limit := 100
+				item := &huma.Schema{Type: "object", Required: []string{"op", "path"}, Properties: map[string]*huma.Schema{
+					"op":   {Type: "string", Enum: []any{"add", "remove", "replace", "test"}},
+					"path": {Type: "string"}, "value": {},
+				}}
+				op.RequestBody.Content["application/json-patch+json"] = &huma.MediaType{Schema: &huma.Schema{Type: "array", MaxItems: &limit, Items: item}}
+				if route.id == "correctRecord" {
+					for status, description := range patchErrors {
+						op.Responses[status] = &huma.Response{Description: description}
+					}
+				}
 			}
 		}
 		if route.id == "applyEntities" || route.id == "publishEntity" {
@@ -261,6 +281,12 @@ func register(m *http.ServeMux, st store.Store, c *catalog.Catalog, verifier *au
 				}
 				if strings.Contains(route.path, "{id}") {
 					op["parameters"] = []any{map[string]any{"name": "id", "in": "path", "required": true, "schema": map[string]any{"type": "string"}}}
+					if route.method == "get" && route.path == b+"/{id}" {
+						op["parameters"] = append(op["parameters"].([]any),
+							map[string]any{"name": "fields", "in": "query", "description": "Comma separated top-level fields to return in data. Unknown names are ignored; an empty value returns every field.", "schema": map[string]any{"type": "string"}},
+							map[string]any{"name": "expand", "in": "query", "description": "Comma separated paths: direct (relation.nested_relation) or one-level inverse (entity.relation). Direct paths take precedence when ambiguous. A relation can be expanded even when it is not in fields.", "schema": map[string]any{"type": "string"}},
+						)
+					}
 				}
 				if route.body {
 					content := map[string]any{"application/json": map[string]any{"schema": ref}}
@@ -268,6 +294,11 @@ func register(m *http.ServeMux, st store.Store, c *catalog.Catalog, verifier *au
 						patch := map[string]any{"schema": map[string]any{"type": "object"}}
 						content["application/json"] = patch
 						content["application/merge-patch+json"] = patch
+						content["application/json-patch+json"] = map[string]any{"schema": map[string]any{"type": "array", "maxItems": 100, "items": map[string]any{"type": "object", "required": []string{"op", "path"}, "properties": map[string]any{"op": map[string]any{"type": "string", "enum": []string{"add", "remove", "replace", "test"}}, "path": map[string]any{"type": "string"}, "value": map[string]any{}}}}}
+						responses := op["responses"].(map[string]any)
+						for status, description := range patchErrors {
+							responses[status] = map[string]any{"description": description}
+						}
 					}
 					op["requestBody"] = map[string]any{"required": true, "content": content}
 				}

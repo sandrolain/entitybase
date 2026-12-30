@@ -20,12 +20,14 @@ The data API checks record rules. The admin API requires the configured admin ro
 |---|---|---|
 | `GET /healthz` | none | `204` when the listener is serving requests. |
 | `GET /readyz` | none | `204` when the data store responds; otherwise `503`. |
+| `GET /.well-known/oauth-protected-resource` | none | OAuth metadata for the MCP endpoint. Only when `mcp.resource_url` is set; see [OAuth sign-in](mcp.md#connect-a-client-that-signs-in-with-oauth). |
+| `GET /.well-known/oauth-protected-resource/mcp` | none | The same metadata, for the `/mcp` resource. Only when `mcp.resource_url` is set. |
 | `GET /api/v1/entities/{entity}` | read | List records. |
 | `POST /api/v1/entities/{entity}` | create | Create a record; `201`, `Location`, record JSON and `ETag` when readable. |
 | `POST /api/v1/entities/{entity}/query` | read | List records using a JSON request body. |
-| `GET /api/v1/entities/{entity}/{id}` | read | Read one record and its `ETag`. |
+| `GET /api/v1/entities/{entity}/{id}` | read | Read one record and its `ETag`. Optional `fields` limits `data`. |
 | `PUT /api/v1/entities/{entity}/{id}` | create | Create with a client chosen canonical UUIDv7; `201`, or `200` for an identical retry. |
-| `PATCH /api/v1/entities/{entity}/{id}` | update and read | Apply a JSON Merge Patch; `200` and new `ETag`. |
+| `PATCH /api/v1/entities/{entity}/{id}` | update and read | Apply a JSON Merge Patch or a JSON Patch; `200` and new `ETag`. See [Partial updates with JSON Patch](#partial-updates-with-json-patch). |
 | `DELETE /api/v1/entities/{entity}/{id}` | delete and read | Delete; `204`. If trash is enabled, moves the record and cascaded records to trash. |
 | `GET /api/v1/entities/{entity}/schema` | any permitted entity operation | Return the active schema. Optional `version` selects a positive version number. |
 | `GET /api/v1/entities/{entity}/changes` | read | Full or incremental sync; see [sync.md](sync.md). |
@@ -39,13 +41,54 @@ The data API checks record rules. The admin API requires the configured admin ro
 
 A record response has `id`, `revision`, `schema_version`, `created_at`, `updated_at`, `data`, and optional `warnings` and `expand`. A mutation can return only metadata when the changed record is not readable afterward.
 
+On a single-record `GET`, `fields` takes the same comma-separated top-level `data` names as the list parameter below. Unknown names are ignored. Without `fields`, or with an empty value, every field is returned. `fields` reduces only `data`: `expand` still works for a relation that is left out of `fields`, and `ETag` is still the revision of the whole record.
+
 ### Create, update, and delete
 
 Send an object as the body of `POST`. For `PUT`, `{id}` must be a canonical lowercase UUIDv7. Repeating the same create input with the same ID is idempotent and returns the current record; using the ID for different input conflicts. Deleted IDs cannot be reused.
 
-`PATCH` accepts `application/merge-patch+json` (or `application/json`) and an object following JSON Merge Patch behavior: object members merge, `null` removes a member, and arrays replace as a whole. The resulting document is validated against the current schema. `update` rules must pass for the stored and proposed record.
+`PATCH` accepts `application/merge-patch+json` (or `application/json`) and an object following JSON Merge Patch behavior: object members merge, `null` removes a member, and arrays replace as a whole. To send a list of operations instead, use `application/json-patch+json`, described in [Partial updates with JSON Patch](#partial-updates-with-json-patch). The resulting document is validated against the current schema. `update` rules must pass for the stored and proposed record.
 
 `GET` returns an `ETag` such as `"3"`, the quoted record revision. Send `If-Match: "3"` on `PATCH` or `DELETE` to require that revision. `If-Match: *` requires the record to exist. A mismatch returns `412 Precondition Failed`. `If-Match` is optional. File upload and file deletion also accept `If-Match`; each successful file change increments the record revision.
+
+### Partial updates with JSON Patch
+
+Send `Content-Type: application/json-patch+json` on `PATCH` to change a record with a list of operations, as defined by [RFC 6902](https://www.rfc-editor.org/rfc/rfc6902). Use it when several clients may change the same list. A merge patch replaces the whole list, so one of two additions made at the same time can be lost. Each JSON Patch operation is applied to the current record, so both additions remain, also without `If-Match`.
+
+- Supported operations are `add`, `remove`, `replace`, and `test`. `move` and `copy` are refused.
+- A request can contain at most 100 operations.
+- A path is a JSON Pointer, such as `/tags/0`. `/tags/-` means the end of a list and works only with `add`. Write `~1` for `/` and `~0` for `~` inside a path.
+- `add` on an existing object member replaces it. The parent must exist. `remove` and `replace` need an existing target.
+- An operation on the whole record, with an empty path, is refused.
+- All operations apply, or none do. The result passes the same checks as with a merge patch.
+- A read-only field cannot change, also not through its parent object. A merge patch that includes a read-only field is refused even if the value stays the same; JSON Patch is refused only when the value changes, and `1` and `1.0` count as different. The admin correction is exempt from this check.
+- `null` is stored if the schema allows it. Use `remove` to delete a field.
+
+Add a tag to a record, in an entity `articles` with a list field `tags`:
+
+```bash
+curl -X PATCH "http://127.0.0.1:8080/api/v1/entities/articles/$RECORD_ID" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json-patch+json' \
+  --data '[{"op":"add","path":"/tags/-","value":"urgent"}]'
+```
+
+Remove the second tag, but only if it is still `urgent`:
+
+```json
+[
+  { "op": "test", "path": "/tags/1", "value": "urgent" },
+  { "op": "remove", "path": "/tags/1" }
+]
+```
+
+Errors: `400` for invalid JSON; `422` for a malformed or unsupported operation, or a path that does not exist, with the path in `errors`; `409` when a `test` does not match. A failed request changes nothing.
+
+Three cases need care:
+
+- If a response is lost and you repeat an `add` at the end of a list, the element can be added twice. Check the record before you retry.
+- `remove` by position removes whatever is at that position now. If the list may have changed, put a `test` on the same position before the `remove`, or send `If-Match`.
+- Many small additions can make a record very large. Set `maxItems` in the schema of the list.
 
 ### List parameters
 
@@ -86,12 +129,12 @@ A `POST .../query` body uses the same names, for example `{"filter":{"field":"st
 | `400` | Malformed input, invalid query, limit, or cursor. |
 | `401` / `403` | Missing/invalid authentication / permission denied. |
 | `404` | Entity, record, file, or trash group not found or hidden. |
-| `409` | Conflict, including uniqueness, references, disabled entity, or concurrent file update. |
+| `409` | Conflict, including uniqueness, references, disabled entity, concurrent file update, or a JSON Patch `test` that does not match. |
 | `410` | Sync cursor is no longer usable. |
 | `412` | `If-Match` did not match. |
 | `413` | Request body exceeds its configured size limit. |
-| `415` | Unsupported content type. |
-| `422` | Record validation failed; response includes `errors`. |
+| `415` | Unsupported content type, such as `application/json-patch+json` on `POST` or `PUT`. |
+| `422` | Record validation failed, or a JSON Patch operation is malformed, unsupported, or points to a missing path; response includes `errors`. |
 | `429` | Rate limit exceeded. |
 | `500` | Unexpected server error. |
 | `503` | Readiness or JWKS reload failed. |
@@ -99,7 +142,7 @@ A `POST .../query` body uses the same names, for example `{"filter":{"field":"st
 
 ## Admin routes
 
-Admin requests use the same bearer header and require the configured admin role. Definition bodies are JSON; `PATCH` record correction accepts JSON Merge Patch.
+Admin requests use the same bearer header and require the configured admin role. Definition bodies are JSON; `PATCH` record correction accepts JSON Merge Patch or JSON Patch; see [Partial updates with JSON Patch](#partial-updates-with-json-patch).
 
 | Method and path | Purpose |
 |---|---|
@@ -114,7 +157,7 @@ Admin requests use the same bearer header and require the configured admin role.
 | `POST /_admin/v1/entities/{name}/validate` | Validate a definition without publishing. Global admin role with tenants. |
 | `GET /_admin/v1/entities/{name}/invalid` | List invalid records of the caller's tenant, or all of them without tenant scoping; supports `limit` and `cursor`. |
 | `GET /_admin/v1/entities/{name}/explain` | Explain a query; supports `filter` and `sort`. |
-| `PATCH /_admin/v1/entities/{name}/records/{id}` | Correct a record administratively. |
+| `PATCH /_admin/v1/entities/{name}/records/{id}` | Correct a record administratively. Accepts JSON Merge Patch or JSON Patch. |
 | `POST /_admin/v1/apply` | Publish an array of definitions; optional `force`. Global admin role with tenants. |
 | `POST /_admin/v1/jwks/reload` | Reload authentication keys. |
 | `GET /_admin/v1/deliveries` | List webhook deliveries (`status=failed` or `pending`, default `failed`; `limit` default 100, maximum 200). |

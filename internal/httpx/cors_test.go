@@ -26,7 +26,7 @@ func TestCORSPreflightBypassesHandler(t *testing.T) {
 		"Access-Control-Allow-Methods":  "GET, HEAD, POST, PUT, PATCH, DELETE",
 		"Access-Control-Allow-Headers":  "Authorization, Content-Type, If-Match, MCP-Protocol-Version, Mcp-Session-Id, Last-Event-ID",
 		"Access-Control-Max-Age":        "600",
-		"Access-Control-Expose-Headers": "ETag, Location, Retry-After",
+		"Access-Control-Expose-Headers": "ETag, Location, Retry-After, WWW-Authenticate",
 		"Vary":                          "Origin",
 	} {
 		if got := w.Header().Get(key); got != want {
@@ -75,7 +75,7 @@ func TestCORSActualResponsesAndDeniedOrigins(t *testing.T) {
 						t.Fatalf("status=%d", w.Code)
 					}
 					if tc.cors {
-						if w.Header().Get("Access-Control-Allow-Origin") != tc.origin || w.Header().Get("Access-Control-Expose-Headers") != "ETag, Location, Retry-After" || w.Header().Get("Vary") != "Origin" {
+						if w.Header().Get("Access-Control-Allow-Origin") != tc.origin || w.Header().Get("Access-Control-Expose-Headers") != "ETag, Location, Retry-After, WWW-Authenticate" || w.Header().Get("Vary") != "Origin" {
 							t.Fatalf("missing CORS response headers: %#v", w.Header())
 						}
 						for _, key := range []string{"ETag", "Location", "Retry-After"} {

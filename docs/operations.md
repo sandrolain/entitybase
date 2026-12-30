@@ -148,7 +148,7 @@ Audit entries are stored in the Entitybase database. They record access denials 
 ## Limits and known limitations
 
 - Request bodies are limited by `max_body_size` (10 MiB by default). File uploads have a separate per-file limit (`files.max_size`, 100 MiB by default) and a free-space check (`files.min_free`, 1 GiB by default).
-- Rate limiting is per authenticated subject, with defaults of 20 requests per second and burst 40. It is in-memory and local to one process.
+- Rate limiting is per authenticated subject, or per connection IP address for requests without a valid token, with defaults of 20 requests per second and burst 40. It is in-memory and local to one process.
 - Large indexed arrays can make queries slow. Rules that use `contains` can also be slow.
 - An interrupted backup can leave only the `.files` directory; remove or move it before retrying.
 - Only one server process may use a data directory at a time.

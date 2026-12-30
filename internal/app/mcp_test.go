@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -38,8 +39,8 @@ func (b bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 	return http.DefaultTransport.RoundTrip(r)
 }
 
-// mcpFixture serves the data listener with MCP enabled and returns a signer.
-func mcpFixture(t *testing.T, writes bool) (*httptest.Server, func(audience, subject string) string) {
+// mcpTestConfig creates authentication keys and MCP configuration for tests.
+func mcpTestConfig(t *testing.T, writes bool, configure ...func(*config.Config)) (config.Config, *auth.Verifier, func(audience, subject string) string) {
 	t.Helper()
 	ctx := context.Background()
 	public, private, err := ed25519.GenerateKey(rand.Reader)
@@ -65,6 +66,9 @@ func mcpFixture(t *testing.T, writes bool) (*httptest.Server, func(audience, sub
 	c.Auth.Issuer, c.Auth.Audience, c.Auth.AdminRole = "https://issuer.example", "rest", "admin"
 	c.Auth.JWKSFile = filepath.Join(t.TempDir(), "jwks.json")
 	c.MCP = config.MCPConfig{Enabled: true, Audience: "mcp", Writes: writes}
+	for _, apply := range configure {
+		apply(&c)
+	}
 	if err = os.WriteFile(c.Auth.JWKSFile, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -83,14 +87,18 @@ func mcpFixture(t *testing.T, writes bool) (*httptest.Server, func(audience, sub
 		}
 		return string(token)
 	}
-	rest, err := auth.New(ctx, c.Auth)
+	verifier, err := mcpVerifier(ctx, c)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tokens, err := mcpVerifier(ctx, c)
-	if err != nil {
-		t.Fatal(err)
-	}
+	return c, verifier, sign
+}
+
+// mcpFixture serves the data listener with MCP enabled and returns a signer.
+func mcpFixture(t *testing.T, writes bool, configure ...func(*config.Config)) (*httptest.Server, func(audience, subject string) string) {
+	t.Helper()
+	c, tokens, sign := mcpTestConfig(t, writes, configure...)
+	ctx := context.Background()
 	db, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "db.sqlite"), sqlite.Options{ReadPoolSize: 2})
 	if err != nil {
 		t.Fatal(err)
@@ -101,6 +109,10 @@ func mcpFixture(t *testing.T, writes bool) (*httptest.Server, func(audience, sub
 		}
 	})
 	cat, err := catalog.New(ctx, db, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rest, err := auth.New(ctx, c.Auth)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,6 +217,183 @@ func TestMCPAuthentication(t *testing.T) {
 	}
 }
 
+func TestMCPResourceDiscoveryRecorder(t *testing.T) {
+	c, verifier, _ := mcpTestConfig(t, false, func(c *config.Config) {
+		c.MCP.ResourceURL = "https://resource.example/mcp"
+		c.MCP.Scopes = []string{"openid", "records:read"}
+	})
+	h := withMCP(http.NotFoundHandler(), c, verifier, nil, nil, nil, "test")
+	for _, path := range []string{"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"} {
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, request)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s status = %d", path, w.Code)
+		}
+		var metadata map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &metadata); err != nil {
+			t.Fatal(err)
+		}
+		if metadata["resource"] != c.MCP.ResourceURL || !slices.Equal(metadata["authorization_servers"].([]any), []any{c.Auth.Issuer}) || !slices.Equal(metadata["scopes_supported"].([]any), []any{"openid", "records:read"}) || !slices.Equal(metadata["bearer_methods_supported"].([]any), []any{"header"}) {
+			t.Fatalf("%s metadata = %v", path, metadata)
+		}
+	}
+	request := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader("{}"))
+	request.Host = "forged.example"
+	request.Header.Set("X-Forwarded-Host", "also-forged.example")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, request)
+	want := `Bearer resource_metadata="https://resource.example/.well-known/oauth-protected-resource/mcp", scope="openid records:read"`
+	if w.Code != http.StatusUnauthorized || w.Header().Get("WWW-Authenticate") != want {
+		t.Fatalf("status=%d WWW-Authenticate=%q", w.Code, w.Header().Get("WWW-Authenticate"))
+	}
+}
+
+func TestMCPDiscoveryAuthenticationAndLimiter(t *testing.T) {
+	resource := "https://resource.example/mcp"
+	wantChallenge := `Bearer resource_metadata="https://resource.example/.well-known/oauth-protected-resource/mcp", scope="openid records:read"`
+	for _, limited := range []bool{false, true} {
+		for _, tc := range []struct{ name, token string }{{"anonymous", ""}, {"invalid", "not-a-token"}, {"REST audience", "rest"}} {
+			t.Run(fmt.Sprintf("limited=%v/%s", limited, tc.name), func(t *testing.T) {
+				c, verifier, sign := mcpTestConfig(t, false, func(c *config.Config) {
+					c.MCP.ResourceURL = resource
+					c.MCP.Scopes = []string{"openid", "records:read"}
+				})
+				token := tc.token
+				if token == "rest" {
+					token = sign("rest", "alice")
+				}
+				var limiter *auth.Limiter
+				if limited {
+					limiter = auth.NewLimiter(1, 10)
+				}
+				h := withMCP(http.NotFoundHandler(), c, verifier, limiter, nil, nil, "test")
+				req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader("{}"))
+				if token != "" {
+					req.Header.Set("Authorization", "Bearer "+token)
+				}
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, req)
+				if w.Code != http.StatusUnauthorized || w.Header().Get("WWW-Authenticate") != wantChallenge {
+					t.Fatalf("status=%d WWW-Authenticate=%q", w.Code, w.Header().Get("WWW-Authenticate"))
+				}
+			})
+		}
+	}
+}
+
+func TestMCPDiscoveryLimiterAndRouting(t *testing.T) {
+	t.Run("metadata is public with tenant claim", func(t *testing.T) {
+		c, verifier, _ := mcpTestConfig(t, false, func(c *config.Config) {
+			c.Auth.Claims.Tenant = "tenant"
+			c.MCP.ResourceURL = "https://resource.example/mcp"
+			c.MCP.Scopes = []string{"openid"}
+		})
+		h := withMCP(http.NotFoundHandler(), c, verifier, nil, nil, nil, "test")
+		for _, path := range []string{"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"} {
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+			if w.Code != http.StatusOK {
+				t.Fatalf("%s status=%d", path, w.Code)
+			}
+			var metadata map[string]any
+			if err := json.Unmarshal(w.Body.Bytes(), &metadata); err != nil {
+				t.Fatal(err)
+			}
+			if metadata["resource"] != c.MCP.ResourceURL || !slices.Equal(metadata["authorization_servers"].([]any), []any{c.Auth.Issuer}) || !slices.Equal(metadata["scopes_supported"].([]any), []any{"openid"}) {
+				t.Fatalf("%s metadata=%v", path, metadata)
+			}
+		}
+	})
+	t.Run("metadata is limited by address", func(t *testing.T) {
+		c, verifier, _ := mcpTestConfig(t, false, func(c *config.Config) {
+			c.MCP.ResourceURL = "https://resource.example/mcp"
+		})
+		h := withMCP(http.NotFoundHandler(), c, verifier, auth.NewLimiter(0.01, 1), nil, nil, "test")
+		for i, want := range []int{http.StatusOK, http.StatusTooManyRequests} {
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/.well-known/oauth-protected-resource", nil))
+			if w.Code != want {
+				t.Fatalf("request %d status=%d want %d", i+1, w.Code, want)
+			}
+			if i == 1 && w.Header().Get("Retry-After") == "" {
+				t.Fatal("missing Retry-After")
+			}
+			if i == 1 && (w.Header().Get("Access-Control-Allow-Origin") != "*" || w.Header().Get("Access-Control-Expose-Headers") != "Retry-After") {
+				t.Fatalf("missing CORS headers on 429: %v", w.Header())
+			}
+		}
+	})
+	t.Run("metadata paths fall through when unset", func(t *testing.T) {
+		c, verifier, _ := mcpTestConfig(t, false, func(c *config.Config) { c.MCP.ResourceURL = "" })
+		h := withMCP(http.NotFoundHandler(), c, verifier, nil, nil, nil, "test")
+		for _, path := range []string{"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"} {
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+			if w.Code != http.StatusNotFound {
+				t.Errorf("%s status=%d", path, w.Code)
+			}
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/mcp", nil))
+		if w.Code != http.StatusUnauthorized || w.Header().Get("WWW-Authenticate") != "Bearer" {
+			t.Fatalf("status=%d challenge=%q", w.Code, w.Header().Get("WWW-Authenticate"))
+		}
+	})
+	t.Run("metadata paths require tenant on the data handler", func(t *testing.T) {
+		c, verifier, _ := mcpTestConfig(t, false, func(c *config.Config) { c.Auth.Claims.Tenant = "tenant" })
+		data := api.HandlerWithOptions(c.MaxBodySize, verifier, nil, nil)
+		h := withMCP(data, c, verifier, nil, nil, nil, "test")
+		for _, path := range []string{"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"} {
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+			if w.Code != http.StatusUnauthorized || w.Header().Get("WWW-Authenticate") != "Bearer" {
+				t.Errorf("%s status=%d challenge=%q", path, w.Code, w.Header().Get("WWW-Authenticate"))
+			}
+		}
+	})
+	t.Run("disabled authentication omits metadata", func(t *testing.T) {
+		c, verifier, _ := mcpTestConfig(t, false, func(c *config.Config) { c.Auth.Disabled = true; c.MCP.ResourceURL = "https://resource.example/mcp" })
+		h := withMCP(http.NotFoundHandler(), c, verifier, nil, nil, nil, "test")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/.well-known/oauth-protected-resource", nil))
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("status=%d", w.Code)
+		}
+	})
+	t.Run("REST side keeps its bearer challenge", func(t *testing.T) {
+		c, verifier, _ := mcpTestConfig(t, false, func(c *config.Config) {
+			c.Auth.Claims.Tenant = "tenant"
+			c.MCP.ResourceURL = "https://resource.example/mcp"
+		})
+		rest, err := auth.New(context.Background(), c.Auth)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := withMCP(rest.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }), false), c, verifier, nil, nil, nil, "test")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/entities/notes", nil))
+		if w.Code != http.StatusUnauthorized || w.Header().Get("WWW-Authenticate") != "Bearer" {
+			t.Fatalf("status=%d challenge=%q", w.Code, w.Header().Get("WWW-Authenticate"))
+		}
+	})
+}
+
+func TestMCPResourceDiscoveryClient(t *testing.T) {
+	server, sign := mcpFixture(t, false, func(c *config.Config) {
+		c.MCP.ResourceURL = "https://resource.example/mcp"
+		c.MCP.Scopes = []string{"openid"}
+	})
+	session, err := connect(t, server, sign("mcp", "alice"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if names := toolNames(t, session); !slices.Contains(names, "list_entities") {
+		t.Fatalf("tools: %v", names)
+	}
+	call(t, session, "list_entities", nil, false)
+}
+
 func TestMCPToolsFollowRules(t *testing.T) {
 	server, sign := mcpFixture(t, true)
 	alice, err := connect(t, server, sign("mcp", "alice"))
@@ -221,6 +410,21 @@ func TestMCPToolsFollowRules(t *testing.T) {
 	call(t, alice, "describe_entity", map[string]any{"entity": "hidden"}, true)
 	if got := call(t, alice, "describe_entity", map[string]any{"entity": "notes"}, false); !strings.Contains(got, `"search":["title"]`) {
 		t.Errorf("describe: %s", got)
+	}
+	toolList, err := alice.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range toolList.Tools {
+		if tool.Name == "create" {
+			schema, err := json.Marshal(tool.InputSchema)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(schema), "UUIDv7 in canonical lowercase form") {
+				t.Errorf("create id schema does not describe UUIDv7: %s", schema)
+			}
+		}
 	}
 	created := call(t, alice, "create", map[string]any{"entity": "notes", "data": json.RawMessage(`{"title":"montagna","big":9007199254740993}`)}, false)
 	if !strings.Contains(created, "9007199254740993") {
@@ -247,6 +451,24 @@ func TestMCPToolsFollowRules(t *testing.T) {
 		}
 	}
 	call(t, alice, "get", key, false)
+	selected := call(t, alice, "get", map[string]any{"entity": "notes", "id": record.ID, "fields": "title,unknown"}, false)
+	if strings.Contains(selected, `"big"`) || !strings.Contains(selected, `"title"`) {
+		t.Errorf("get fields: %s", selected)
+	}
+	large := strings.Repeat("x", 257<<10)
+	largeRecord := call(t, alice, "create", map[string]any{"entity": "notes", "data": map[string]any{"title": large, "big": 7}}, false)
+	var largeID struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(largeRecord), &largeID); err != nil {
+		t.Fatal(err)
+	}
+	largeKey := map[string]any{"entity": "notes", "id": largeID.ID}
+	call(t, alice, "get", largeKey, true)
+	largeKey["fields"] = "big"
+	if got := call(t, alice, "get", largeKey, false); !strings.Contains(got, `"big":7`) {
+		t.Errorf("get fields did not reduce large record: %s", got)
+	}
 	call(t, bob, "get", key, true)
 	call(t, bob, "delete", key, true)
 	call(t, alice, "query", map[string]any{"entity": "notes", "limit": 51}, true)
@@ -264,6 +486,7 @@ func TestMCPToolsFollowRules(t *testing.T) {
 func TestLocalMCPWithoutAuthentication(t *testing.T) {
 	c := testConfig(t)
 	c.MCP.Enabled, c.MCP.Writes = true, true
+	c.MCP.ResourceURL, c.MCP.Scopes = "https://resource.example/mcp", []string{"openid", "records:read"}
 	c.RateLimit.RequestsPerSecond, c.RateLimit.Burst = 0.01, 1
 	publishNotes(t, c)
 

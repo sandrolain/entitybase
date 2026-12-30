@@ -2,6 +2,24 @@
 
 Changes that matter to people who run Entitybase or build on it. Version numbers follow [Semantic Versioning](https://semver.org/); [Versions and compatibility](docs/operations.md#versions-and-compatibility) explains what they cover.
 
+## 1.1.0 - unreleased
+
+### Data and rules
+
+- Reading one record accepts `fields`, as lists do, to return only some top-level data fields. A client that sent `fields` on a single record used to get the whole record; it now gets only the fields it names.
+- The MCP `get` tool accepts `fields`, so an agent can read part of a record that is too large for one result.
+- `PATCH` on a record accepts JSON Patch (`application/json-patch+json`), a list of operations applied to the current record. Two clients that add to the same list at the same time no longer lose one of the additions. JSON Merge Patch still works as before. See [Partial updates with JSON Patch](docs/api.md#partial-updates-with-json-patch).
+- The admin correction `PATCH` for a record also accepts JSON Patch.
+- A `PUT` body with a number whose exponent has millions of digits no longer keeps the server busy for seconds.
+
+### Access
+
+- The MCP endpoint can publish OAuth discovery information, so that clients which sign in with OAuth can find the Identity Provider. It is off by default. See [Connect a client that signs in with OAuth](docs/mcp.md#connect-a-client-that-signs-in-with-oauth).
+- New settings `mcp.resource_url` and `mcp.scopes`.
+- With discovery on, unauthorized responses from the MCP endpoint point to it in their `WWW-Authenticate` header.
+- Browser clients on allowed origins can read the `WWW-Authenticate` header.
+- The description of the MCP `create` tool states that `id` must be a UUIDv7.
+
 ## 1.0.0 - 2026-12-27
 
 The first published version.

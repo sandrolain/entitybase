@@ -42,14 +42,14 @@ curl http://127.0.0.1:8080/mcp \
 | `list_entities` | none | Names of the entities the caller can use. |
 | `describe_entity` | `entity` | JSON Schema, relations, and search fields. |
 | `query` | `entity`; optional `filter`, `sort`, `fields`, `limit`, `cursor`, `count`, `expand`, `search`, `match` | A page of readable records. The arguments work as in the [list parameters](api.md#list-parameters). |
-| `get` | `entity`, `id`; optional `expand` | One record. |
-| `create` | `entity`, `data`; optional `id` | The new record. With an `id`, a canonical UUIDv7, the call can be repeated safely. |
+| `get` | `entity`, `id`; optional `expand`, `fields` | One record. `fields` is a comma-separated list of top-level `data` fields to return. |
+| `create` | `entity`, `data`; optional `id` | The new record. `id` must be a canonical UUIDv7. With an `id`, the call can be repeated safely. |
 | `update` | `entity`, `id`, `data`; optional `revision` | The changed record. `data` is a JSON Merge Patch. |
 | `delete` | `entity`, `id`; optional `revision` | Confirmation. Relations with `cascade` delete related records too. |
 
 `create`, `update`, and `delete` exist only when `mcp.writes` is true. With `revision`, a change is refused if the record has changed since the agent read it.
 
-Limits: 20 records per page by default and 50 at most, three `expand` paths, and 256 KiB per result. A larger result is refused with a suggestion to ask for less.
+Limits: 20 records per page by default and 50 at most, three `expand` paths, and 256 KiB per result. A larger result is refused with a suggestion to ask for less. To read part of a large record, pass `fields` to `get`.
 
 There are no tools for definitions, administration, files, trash, or sync.
 
@@ -84,7 +84,51 @@ The transport is Streamable HTTP, and every request needs a bearer token. Many c
 }
 ```
 
-Entitybase does not start a sign-in for the client: obtain the token from your provider, and replace it when it expires. A client that runs in a browser also needs its origin in `cors.allowed_origins`.
+With a fixed token like this one, obtain it from your provider and replace it when it expires. A client that can sign in by itself does not need it: see [Connect a client that signs in with OAuth](#connect-a-client-that-signs-in-with-oauth). A client that runs in a browser also needs its origin in `cors.allowed_origins`.
+
+## Connect a client that signs in with OAuth
+
+Some clients, such as ChatGPT, sign the user in with OAuth instead of using a token you paste. Entitybase does not handle the sign-in: it only tells the client where the Identity Provider is. Set up Entitybase and the Identity Provider as described below.
+
+Entitybase settings:
+
+```yaml
+mcp:
+  enabled: true
+  audience: https://api.example.com/mcp
+  writes: false
+  resource_url: https://api.example.com/mcp
+  scopes: [openid, offline_access, groups]
+```
+
+- `mcp.resource_url` is the public address of the endpoint. It must use HTTPS and end in `/mcp`; HTTP is allowed only on a loopback address. It must not have a query or a fragment. Empty, the default, turns discovery off.
+- `mcp.scopes` is the list of scopes that the discovery documents name. The default is `openid` and `offline_access`.
+- Both settings are used only when MCP and authentication are enabled.
+- With `mcp.resource_url` set, the server starts only if `auth.issuer` is an HTTPS URL, because clients use it to find the Identity Provider.
+- `mcp.audience` must differ from `auth.audience`.
+
+Identity Provider settings:
+
+- **Register the client in advance.** Entitybase does not register clients. Use the callback URL that the client shows you.
+- **Issue JWT access tokens whose `aud` is `mcp.audience`.** Clients send the `resource` parameter ([RFC 8707](https://www.rfc-editor.org/rfc/rfc8707)) with the value of `mcp.resource_url`. If your Identity Provider copies that value into `aud`, set `mcp.audience` to the same value as `mcp.resource_url`, as in the example above.
+- **Scopes.** `offline_access` lets the client renew its access without a new sign-in. If your rules use roles or groups, add the scope that puts them in the token, often `groups`. Otherwise the token is valid but has no roles.
+- **Sign-in frequency.** The refresh token lifetime, set in the Identity Provider, decides how often the user signs in again.
+- **Permissions.** The agent acts as the user who signs in, with that user's permissions. To give an agent different permissions, create a separate user or group for it in the Identity Provider and write the rules for it. See [Users and services](rules.md#users-and-services).
+
+Entitybase serves two discovery documents without a token: `/.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/mcp` ([RFC 9728](https://www.rfc-editor.org/rfc/rfc9728)). They name the resource, the Identity Provider from `auth.issuer`, and the scopes. With `mcp.resource_url` set, every `401` response from `/mcp` has a `WWW-Authenticate` header with `resource_metadata` and `scope`, which point the client to these documents. A reverse proxy must forward both discovery paths to the data listener, as well as `/mcp`.
+
+Discovery requests count against the per-IP rate limit. Behind a proxy, all clients share the address of the proxy, so they share this limit.
+
+To check the `401` response, call `/mcp` without a token:
+
+```bash
+curl -i -X POST https://api.example.com/mcp \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+The response status is `401`, and its `WWW-Authenticate` header contains `resource_metadata` and `scope`.
 
 ## Use standard input and output
 

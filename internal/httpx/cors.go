@@ -23,7 +23,7 @@ func CORS(next http.Handler, allowedOrigins []string) http.Handler {
 			return
 		}
 		w.Header().Set("Access-Control-Allow-Origin", origin)
-		w.Header().Set("Access-Control-Expose-Headers", "ETag, Location, Retry-After")
+		w.Header().Set("Access-Control-Expose-Headers", "ETag, Location, Retry-After, WWW-Authenticate")
 		if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
 			method := strings.ToUpper(strings.TrimSpace(r.Header.Get("Access-Control-Request-Method")))
 			if !slices.Contains(corsMethods, method) {

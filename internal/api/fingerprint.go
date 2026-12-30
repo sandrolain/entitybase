@@ -3,8 +3,8 @@ package api
 import (
 	"crypto/sha256"
 	"encoding/json"
-	"math/big"
-	"strings"
+
+	"github.com/sandrolain/entitybase/internal/document"
 )
 
 // createFingerprint hashes the client input before applying defaults, binding it
@@ -29,30 +29,8 @@ func canonicalValue(value any) any {
 		}
 		return out
 	case json.Number:
-		return canonicalNumber(v)
+		return document.CanonicalNumber(v)
 	default:
 		return value
 	}
-}
-
-// Normalize decimal spellings exactly, without rounding large integers or
-// expanding large exponents. The decoder has already checked JSON syntax.
-func canonicalNumber(number json.Number) json.Number {
-	mantissa, exponent, _ := strings.Cut(strings.ToLower(number.String()), "e")
-	mantissa, negative := strings.CutPrefix(mantissa, "-")
-	whole, fraction, _ := strings.Cut(mantissa, ".")
-	digits := strings.TrimLeft(whole+fraction, "0")
-	if digits == "" {
-		return "0"
-	}
-	trimmed := strings.TrimRight(digits, "0")
-	power := new(big.Int)
-	if exponent != "" {
-		power.SetString(exponent, 10)
-	}
-	power.Add(power, big.NewInt(int64(len(digits)-len(trimmed)-len(fraction))))
-	if negative {
-		trimmed = "-" + trimmed
-	}
-	return json.Number(trimmed + "e" + power.String())
 }

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -1041,6 +1042,23 @@ func (e *Entity) CheckPatch(patch map[string]any) []Violation {
 			continue
 		}
 		out = append(out, Violation{Path: pointerPath(path), Message: "field is read-only"})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out
+}
+
+// CheckPatchDocument reports read-only fields whose values changed in a patched document.
+func (e *Entity) CheckPatchDocument(before, after map[string]any) []Violation {
+	var out []Violation
+	for path, field := range e.fields {
+		if !field.ReadOnly {
+			continue
+		}
+		oldValue, oldPresent := getPath(before, path)
+		newValue, newPresent := getPath(after, path)
+		if oldPresent != newPresent || (oldPresent && !reflect.DeepEqual(oldValue, newValue)) {
+			out = append(out, Violation{Path: pointerPath(path), Message: "field is read-only"})
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	return out

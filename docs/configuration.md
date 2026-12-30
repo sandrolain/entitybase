@@ -59,6 +59,8 @@ mcp:
   enabled: false
   audience: entitybase-mcp
   writes: false
+  # resource_url: https://api.example.com/mcp # enables OAuth discovery
+  scopes: [openid, offline_access]
 
 ui:
   enabled: false
@@ -113,6 +115,8 @@ These are the program defaults, before values from a YAML file or environment ov
 | `ENTITYBASE_MCP_ENABLED` | `false` | Enable MCP over the data listener. |
 | `ENTITYBASE_MCP_AUDIENCE` | empty | MCP token audience; must differ from the REST audience when MCP is enabled. |
 | `ENTITYBASE_MCP_WRITES` | `false` | Register MCP create, update, and delete tools. |
+| `ENTITYBASE_MCP_RESOURCE_URL` | empty | Public HTTPS URL of the MCP endpoint, ending in `/mcp`, for OAuth discovery. Empty turns discovery off. Plain HTTP is allowed only on loopback. No query or fragment. |
+| `ENTITYBASE_MCP_SCOPES` | `openid,offline_access` | Comma-separated scopes named in the OAuth discovery documents. Used only when MCP and authentication are enabled. |
 | `ENTITYBASE_UI_ENABLED` | `false` | Serve the [admin console](ui.md) under `/ui/` on the admin listener. |
 | `ENTITYBASE_UI_WRITES` | `false` | Show the commands that edit definitions to callers who may publish them. It does not restrict the admin API. |
 | `ENTITYBASE_UI_CLIENT_ID` | empty | OIDC client ID of the console; required when the console and authentication are enabled. |
@@ -141,7 +145,7 @@ Definitions are shared by all tenants. When tenant scoping is active, validating
 
 CORS applies to the data listener. List exact browser origins under `cors.allowed_origins`; do not include a path or trailing slash. The admin listener is not wrapped in the CORS handler. CORS is not an access-control mechanism; protect both listeners with authentication and network controls.
 
-Rate limiting is enabled by default and uses a token bucket per authenticated subject, shared by data and admin requests. Defaults are 20 requests per second with a burst of 40. `rate_limit.disabled: true` disables it. The configuration still requires positive rate and burst values, even when limiting is disabled.
+Rate limiting is enabled by default and uses a token bucket per authenticated subject, shared by data and admin requests. Requests without a token, and those with an invalid one, count against the IP address of the connection: behind a proxy, all clients share its address. Defaults are 20 requests per second with a burst of 40. `rate_limit.disabled: true` disables it. The configuration still requires positive rate and burst values, even when limiting is disabled.
 
 ## Telemetry
 

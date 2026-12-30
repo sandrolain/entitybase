@@ -384,3 +384,108 @@ func TestDisabledRequiresLoopback(t *testing.T) {
 		})
 	}
 }
+
+func TestMCPResourceDefaults(t *testing.T) {
+	if Defaults().MCP.ResourceURL != "" || !reflect.DeepEqual(Defaults().MCP.Scopes, []string{"openid", "offline_access"}) {
+		t.Fatalf("unexpected MCP resource defaults: %#v", Defaults().MCP)
+	}
+}
+
+func TestMCPResourceYAMLAndEnvironment(t *testing.T) {
+	t.Setenv("ENTITYBASE_AUTH_DISABLED", "true")
+	p := filepath.Join(t.TempDir(), "mcp.yaml")
+	if err := os.WriteFile(p, []byte("mcp:\n  enabled: true\n  audience: mcp\n  resource_url: https://api.example/mcp\n  scopes: [openid, email]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.MCP.ResourceURL != "https://api.example/mcp" || !reflect.DeepEqual(c.MCP.Scopes, []string{"openid", "email"}) {
+		t.Fatalf("unexpected MCP YAML: %#v", c.MCP)
+	}
+	t.Setenv("ENTITYBASE_MCP_RESOURCE_URL", "http://localhost:9000/mcp")
+	t.Setenv("ENTITYBASE_MCP_SCOPES", "openid, offline_access")
+	c, err = Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.MCP.ResourceURL != "http://localhost:9000/mcp" || !reflect.DeepEqual(c.MCP.Scopes, []string{"openid", "offline_access"}) {
+		t.Fatalf("unexpected MCP environment overrides: %#v", c.MCP)
+	}
+}
+
+func TestMCPResourceValidation(t *testing.T) {
+	base := Defaults()
+	base.Auth.Issuer, base.Auth.Audience, base.Auth.AdminRole, base.Auth.JWKSURL = "https://issuer.example", "entitybase", "admin", "https://issuer.example/jwks"
+	base.MCP = MCPConfig{Enabled: true, Audience: "entitybase-mcp", ResourceURL: "https://api.example/mcp", Scopes: []string{"openid"}}
+	if err := base.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{"http://localhost:8080/mcp", "http://127.0.0.1/mcp", "https://api.example/mcp", "https://api.example:8443/mcp"} {
+		c := base
+		c.MCP.ResourceURL = raw
+		if err := c.Validate(); err != nil {
+			t.Errorf("resource_url %q: %v", raw, err)
+		}
+	}
+	for _, raw := range []string{"/mcp", "api.example/mcp", "http://api.example/mcp", "ftp://api.example/mcp", "https://user@api.example/mcp", "https://api.example/mcp?", "https://api.example/mcp?x=1", "https://api.example/mcp#", "https://api.example/mcp#fragment", "https://api.example/", "https://api.example/mcp/", "https://api.example/other", "https://api.example/%6dcp", "https://a\"b.example/mcp", " https://api.example/mcp", "https://api.example/mcp\n"} {
+		c := base
+		c.MCP.ResourceURL = raw
+		if err := c.Validate(); err == nil {
+			t.Errorf("resource_url %q should be rejected", raw)
+		}
+	}
+	for _, scopes := range [][]string{nil, {}, {""}, {"openid", ""}, {"openid profile"}, {`"openid"`}, {`open\id`}, {"openid\tprofile"}, {"open\u00e9id"}} {
+		c := base
+		c.MCP.Scopes = scopes
+		if err := c.Validate(); err == nil {
+			t.Errorf("scopes %#v should be rejected", scopes)
+		}
+	}
+	c := base
+	c.MCP.Scopes = []string{"openid", "offline_access", "urn:example:read-only!#[]~"}
+	if err := c.Validate(); err != nil {
+		t.Errorf("valid scope tokens rejected: %v", err)
+	}
+	disabled := map[string]func(*Config){
+		"MCP disabled":       func(c *Config) { c.MCP.Enabled = false },
+		"authentication off": func(c *Config) { c.Auth.Disabled = true },
+		"empty resource URL": func(c *Config) { c.MCP.ResourceURL = "" },
+	}
+	for name, edit := range disabled {
+		c := base
+		c.MCP.ResourceURL = "/relative"
+		c.MCP.Scopes = []string{""}
+		edit(&c)
+		if err := c.Validate(); err != nil {
+			t.Errorf("%s should skip MCP resource validation: %v", name, err)
+		}
+	}
+}
+
+func TestMCPIssuerValidation(t *testing.T) {
+	base := Defaults()
+	base.Auth.Audience, base.Auth.AdminRole, base.Auth.JWKSURL = "entitybase", "admin", "https://issuer.example/jwks"
+	base.MCP = MCPConfig{Enabled: true, Audience: "entitybase-mcp", ResourceURL: "https://api.example/mcp", Scopes: []string{"openid"}}
+	for _, raw := range []string{"https://issuer.example", "https://issuer.example/realms/app", "https://issuer.example/realms/app/", "http://localhost:8080/realms/app", "http://127.0.0.1:8080"} {
+		c := base
+		c.Auth.Issuer = raw
+		if err := c.Validate(); err != nil {
+			t.Errorf("issuer %q: %v", raw, err)
+		}
+	}
+	for _, raw := range []string{"urn:example:idp", "http://issuer.example", "https://issuer.example?", "https://issuer.example?x=1", "https://issuer.example#", "https://issuer.example#fragment", "https://issuer.example/realms?"} {
+		c := base
+		c.Auth.Issuer = raw
+		if err := c.Validate(); err == nil {
+			t.Errorf("issuer %q should be rejected with resource_url", raw)
+		}
+	}
+	c := base
+	c.Auth.Issuer = "urn:example:idp"
+	c.MCP.ResourceURL = ""
+	if err := c.Validate(); err != nil {
+		t.Errorf("issuer without resource_url: %v", err)
+	}
+}
