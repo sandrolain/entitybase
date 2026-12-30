@@ -7,7 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sandrolain/entitybase/internal/admin"
 	"github.com/sandrolain/entitybase/internal/api"
+	"github.com/sandrolain/entitybase/internal/catalog"
 	"github.com/sandrolain/entitybase/internal/secrets"
 	"github.com/sandrolain/entitybase/internal/store"
 )
@@ -482,4 +484,22 @@ func TestSecretRoutesHideTrashedRecord(t *testing.T) {
 	f.req(t, f.data, "owner", "DELETE", path, "", "", 204)
 	secretReq(t, f, h, "owner", "GET", path+"/secrets", "", "", 404)
 	secretReq(t, f, h, "owner", "POST", path+"/secrets/note/reveal", "", "", 404)
+}
+
+func TestSecretUsesTheStoredRuleNotTheCachedOne(t *testing.T) {
+	f, h := secretFixture(t)
+	path := f.create(t, "owner", "draft", 201).Header().Get("Location")
+	secretReq(t, f, h, "owner", "PUT", path+"/secrets/note", `{"value":"private"}`, "", 204)
+	// A second catalog publishes, so the data API still has the old definition in memory.
+	other, err := catalog.New(t.Context(), f.db, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publisher := admin.HandlerWithSecrets(f.db, 1<<20, f.verifier, nil, nil, nil, true, other)
+	revoked := strings.Replace(secretDefinition, `"reveal":"owner = $auth.sub"`, `"reveal":"owner = \"nobody\""`, 1)
+	f.req(t, publisher, "admin", "PUT", adminBase+"/orders", revoked, "", 200)
+	w := secretReq(t, f, h, "owner", "POST", path+"/secrets/note/reveal", "", "", 403)
+	if strings.Contains(w.Body.String(), "private") {
+		t.Fatal(w.Body.String())
+	}
 }

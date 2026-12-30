@@ -14,6 +14,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"strings"
@@ -76,14 +77,19 @@ type Sealed struct {
 
 // Load reads the key file, with one base64 key of 32 bytes on each line.
 func Load(path string) (*Keyring, error) {
-	info, err := os.Stat(path)
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("read key file: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
 	if err != nil {
 		return nil, fmt.Errorf("read key file: %w", err)
 	}
 	if info.Mode().Perm()&0044 != 0 {
 		slog.Warn("secret key file is readable by group or others", "path", path)
 	}
-	data, err := os.ReadFile(path)
+	data, err := io.ReadAll(io.LimitReader(file, maxKeyFile+1))
 	if err != nil {
 		return nil, fmt.Errorf("read key file: %w", err)
 	}
