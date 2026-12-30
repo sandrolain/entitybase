@@ -18,9 +18,10 @@ import (
 	"time"
 )
 
-const maxResponseSize = 4 << 20
+const maxResponseSize = 24 << 20 // 50 values of 64 KiB, with every byte escaped in JSON
 
 var validName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
+var oauthError = regexp.MustCompile(`^[a-z_]{1,64}$`)
 
 // TokenSource returns the bearer token of a request. An empty token sends none.
 type TokenSource func(context.Context) (string, error)
@@ -77,7 +78,14 @@ func ClientCredentials(c Credentials, transport http.RoundTripper) (TokenSource,
 			return "", fmt.Errorf("token response: %w", err)
 		}
 		if resp.StatusCode != http.StatusOK {
-			return "", httpError("token request", resp, body, c.ClientSecret)
+			// Only the standard error code: the rest may repeat the request.
+			var data struct {
+				Error string `json:"error"`
+			}
+			if json.Unmarshal(body, &data) != nil || !oauthError.MatchString(data.Error) {
+				data.Error = http.StatusText(resp.StatusCode)
+			}
+			return "", fmt.Errorf("token request failed (%d): %s", resp.StatusCode, data.Error)
 		}
 		var data struct {
 			AccessToken string `json:"access_token"`
@@ -147,7 +155,7 @@ func (c *Client) Reveal(ctx context.Context, entity, field, nameField string, na
 	}
 	items := make([]secretItem, len(names))
 	for i, name := range names {
-		id := ids[name]
+		id := ids[name].id
 		if id == "" {
 			return nil, fmt.Errorf("name %q was not found", name)
 		}
@@ -156,7 +164,7 @@ func (c *Client) Reveal(ctx context.Context, entity, field, nameField string, na
 	var result struct {
 		Items []secretValue `json:"items"`
 	}
-	if err := c.request(ctx, http.MethodPost, c.path(entity, "secrets", "reveal"), map[string]any{"items": items}, &result, "reveal"); err != nil {
+	if err := c.request(ctx, http.MethodPost, c.path(entity, "secrets", "reveal"), map[string]any{"items": items}, &result, "reveal", ""); err != nil {
 		return nil, err
 	}
 	if len(result.Items) != len(items) {
@@ -171,7 +179,10 @@ func (c *Client) Reveal(ctx context.Context, entity, field, nameField string, na
 		if _, ok := out[key]; ok {
 			return nil, errors.New("reveal response: duplicate item")
 		}
-		out[key] = got.Value
+		if got.Value == nil || *got.Value == "" {
+			return nil, errors.New("reveal response: item without a value")
+		}
+		out[key] = *got.Value
 	}
 	values := make(map[string]string, len(names))
 	for i, name := range names {
@@ -194,11 +205,11 @@ func (c *Client) Set(ctx context.Context, entity, field, nameField, name, value 
 	if err != nil {
 		return err
 	}
-	id := ids[name]
-	if id == "" {
+	record := ids[name]
+	if record.id == "" {
 		return fmt.Errorf("name %q was not found", name)
 	}
-	return c.request(ctx, http.MethodPut, c.path(entity, id, "secrets", field), map[string]string{"value": value}, nil, "set", value)
+	return c.request(ctx, http.MethodPut, c.path(entity, record.id, "secrets", field), map[string]string{"value": value}, nil, "set", record.etag, value)
 }
 
 func validateNames(names ...string) error {
@@ -215,22 +226,25 @@ type secretItem struct {
 	Field string `json:"field"`
 }
 type secretValue struct {
-	ID    string `json:"id"`
-	Field string `json:"field"`
-	Value string `json:"value"`
+	ID    string  `json:"id"`
+	Field string  `json:"field"`
+	Value *string `json:"value"`
 }
 
-func (c *Client) find(ctx context.Context, entity, nameField string, names []string) (map[string]string, error) {
-	out := make(map[string]string, len(names))
+type foundRecord struct{ id, etag string }
+
+func (c *Client) find(ctx context.Context, entity, nameField string, names []string) (map[string]foundRecord, error) {
+	out := make(map[string]foundRecord, len(names))
 	for _, name := range names {
 		body := map[string]any{"filter": map[string]any{"field": nameField, "op": "eq", "value": name}, "fields": "id," + nameField, "limit": 2}
 		var result struct {
 			Items []struct {
-				ID   string                     `json:"id"`
-				Data map[string]json.RawMessage `json:"data"`
+				ID       string                     `json:"id"`
+				Revision int                        `json:"revision"`
+				Data     map[string]json.RawMessage `json:"data"`
 			} `json:"items"`
 		}
-		if err := c.request(ctx, http.MethodPost, c.path(entity, "query"), body, &result, "query"); err != nil {
+		if err := c.request(ctx, http.MethodPost, c.path(entity, "query"), body, &result, "query", ""); err != nil {
 			return nil, err
 		}
 		if len(result.Items) > 1 {
@@ -238,10 +252,10 @@ func (c *Client) find(ctx context.Context, entity, nameField string, names []str
 		}
 		if len(result.Items) == 1 {
 			var gotName string
-			if result.Items[0].ID == "" || json.Unmarshal(result.Items[0].Data[nameField], &gotName) != nil || gotName != name {
-				return nil, errors.New("query response: missing or mismatched id or name field")
+			if result.Items[0].ID == "" || result.Items[0].Revision < 1 || json.Unmarshal(result.Items[0].Data[nameField], &gotName) != nil || gotName != name {
+				return nil, errors.New("query response: missing or mismatched id, revision or name field")
 			}
-			out[name] = result.Items[0].ID
+			out[name] = foundRecord{result.Items[0].ID, fmt.Sprintf(`"%d"`, result.Items[0].Revision)}
 		}
 	}
 	return out, nil
@@ -261,7 +275,7 @@ func (c *Client) path(parts ...string) string {
 	return u.String()
 }
 
-func (c *Client) request(ctx context.Context, method, target string, body any, out any, operation string, redact ...string) error {
+func (c *Client) request(ctx context.Context, method, target string, body any, out any, operation, ifMatch string, redact ...string) error {
 	var reader io.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
@@ -276,6 +290,10 @@ func (c *Client) request(ctx context.Context, method, target string, body any, o
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if ifMatch != "" {
+		// The record may have been renamed after the search.
+		req.Header.Set("If-Match", ifMatch)
 	}
 	if c.token != nil {
 		token, err := c.token(ctx)
@@ -317,7 +335,7 @@ func readBody(body io.Reader) ([]byte, error) {
 		return nil, err
 	}
 	if len(data) > maxResponseSize {
-		return nil, errors.New("response exceeds 4 MiB")
+		return nil, errors.New("response is too large")
 	}
 	return data, nil
 }

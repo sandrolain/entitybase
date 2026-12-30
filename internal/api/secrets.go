@@ -9,8 +9,8 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
-	"strings"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -312,12 +312,41 @@ func decodeSecretValue(r *http.Request) (string, error) {
 	if len(object) != 1 || json.Unmarshal(object["value"], &value) != nil || value == nil || *value == "" {
 		return "", invalid
 	}
-	// Go replaces an incomplete \u escape with U+FFFD: refuse it instead of
+	// Go replaces an incomplete surrogate pair with U+FFFD: refuse it instead of
 	// storing a value that differs from the one sent.
-	if strings.ContainsRune(*value, utf8.RuneError) && !bytes.ContainsRune(raw, utf8.RuneError) && !bytes.Contains(bytes.ToLower(raw), []byte(`\ufffd`)) {
+	if !validSurrogates(object["value"]) {
 		return "", invalid
 	}
 	return *value, nil
+}
+
+// validSurrogates reports whether each \uD800-\uDFFF escape of a valid JSON
+// string belongs to a pair.
+func validSurrogates(raw []byte) bool {
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '\\' {
+			continue
+		}
+		i++
+		if raw[i] != 'u' {
+			continue
+		}
+		first := escapedRune(raw[i+1:])
+		i += 4
+		if !utf16.IsSurrogate(first) {
+			continue
+		}
+		if len(raw) < i+7 || raw[i+1] != '\\' || raw[i+2] != 'u' || utf16.DecodeRune(first, escapedRune(raw[i+3:])) == utf8.RuneError {
+			return false
+		}
+		i += 6
+	}
+	return true
+}
+
+func escapedRune(digits []byte) rune {
+	n, _ := strconv.ParseUint(string(digits[:4]), 16, 32)
+	return rune(n)
 }
 
 func decodeRevealItems(r *http.Request) ([]revealRequestItem, error) {

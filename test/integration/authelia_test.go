@@ -156,7 +156,7 @@ func TestAutheliaIntegration(t *testing.T) {
 	request(t, dataClient, http.MethodGet, dataURL+location, serviceToken+"x", "", http.StatusUnauthorized)
 
 	t.Run("service account secrets", func(t *testing.T) {
-		definition := `{"name":"service_secrets","schema":{"type":"object","required":["name","readers"],"properties":{"name":{"type":"string"},"readers":{"type":"array","items":{"type":"string"}}}},"unique":[["name"]],"secrets":{"value":{}},"rules":{"read":"$auth.sub != \"nobody\"","create":"$auth.roles contains \"admin\"","update":"$auth.roles contains \"admin\"","reveal":"readers contains $auth.sub"}}`
+		definition := `{"name":"service_secrets","schema":{"type":"object","required":["name","readers"],"properties":{"name":{"type":"string"},"readers":{"type":"array","items":{"type":"string"}}}},"indexes":["name"],"unique":[["name"]],"secrets":{"value":{}},"rules":{"read":"$auth.sub != \"nobody\"","create":"$auth.roles contains \"admin\"","update":"$auth.roles contains \"admin\"","reveal":"readers contains $auth.sub"}}`
 		request(t, adminClient, http.MethodPost, adminURL+"/_admin/v1/entities", annaToken, definition, http.StatusCreated)
 		request(t, dataClient, http.MethodPost, dataURL+"/api/v1/entities/service_secrets", annaToken, `{"name":"own","readers":["reminders"]}`, http.StatusCreated)
 		request(t, dataClient, http.MethodPost, dataURL+"/api/v1/entities/service_secrets", annaToken, `{"name":"other","readers":["another-service"]}`, http.StatusCreated)

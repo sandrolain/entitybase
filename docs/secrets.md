@@ -86,7 +86,7 @@ Delete a value with `DELETE` on the same path as the `PUT`. The answer is `204` 
 
 ## Use values in a program
 
-The `entitybase secrets` command sets values and runs programs with them. It finds the record by its name, so the name must be unique and the name field needs an index or a unique constraint.
+The `entitybase secrets` command sets values and runs programs with them. It finds the record by its name, so declare the name field in both `indexes` and `unique`. With a tenant claim, the name is unique within the tenant.
 
 `entitybase secrets set <name>` reads the value from standard input. It removes one final newline, so an `Enter` at the end of what you type is not part of the value. Use `--keep-newline` to keep it. Values are limited to 64 KiB.
 
@@ -164,7 +164,7 @@ A backup contains encrypted values but never the key. To restore a backup, the k
 
 - Removing a secret field from a definition fails with `409`, and the answer gives the number of stored values. With `force`, the values are deleted for good.
 - Declaring a secret field fails with `409` when records, also in the trash, already hold a plain value under that name. `force` does not help. Remove the field from the records and purge the trash first.
-- Such a plain value can remain in old backups and in unused space of the database file. Change the value at its provider too.
+- Such a plain value can remain in old backups, in webhook deliveries that are still queued, and in unused space of the database file. Change the value at its provider too.
 - [Validation](api.md#admin-routes) reports both cases before you publish, in `removed_secrets` and `secret_data`.
 
 ## Docker Compose

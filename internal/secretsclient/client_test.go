@@ -41,7 +41,7 @@ func TestRevealEscapesNamesAndMapsRecords(t *testing.T) {
 			}
 			id := steps
 			encoded, _ := json.Marshal(names[steps-1])
-			return response(200, `{"items":[{"id":"`+string(rune('0'+id))+`","data":{"label":`+string(encoded)+`}}]}`), nil
+			return response(200, `{"items":[{"id":"`+string(rune('0'+id))+`","revision":3,"data":{"label":`+string(encoded)+`}}]}`), nil
 		}
 		if steps != len(names)+1 || r.URL.Path != "/api/v1/entities/things/secrets/reveal" {
 			t.Fatalf("reveal request %s", r.URL)
@@ -67,15 +67,15 @@ func TestRevealRejectsDuplicatesMissingAmbiguousAndMismatchedAnswer(t *testing.T
 		calls++
 		switch calls {
 		case 1:
-			return response(200, `{"items":[{"id":"1","data":{"name":"one"}},{"id":"2","data":{"name":"one"}}]}`), nil
+			return response(200, `{"items":[{"id":"1","revision":3,"data":{"name":"one"}},{"id":"2","revision":3,"data":{"name":"one"}}]}`), nil
 		case 2:
 			return response(200, `{"items":[]}`), nil
 		case 3:
-			return response(200, `{"items":[{"id":"1","data":{"name":"one"}}]}`), nil
+			return response(200, `{"items":[{"id":"1","revision":3,"data":{"name":"one"}}]}`), nil
 		case 4:
 			return response(200, `{"items":[{"id":"1","field":"other","value":"secret"}]}`), nil
 		case 5:
-			return response(200, `{"items":[{"id":"1","data":{"name":"one"}}]}`), nil
+			return response(200, `{"items":[{"id":"1","revision":3,"data":{"name":"one"}}]}`), nil
 		default:
 			return response(200, `{"items":[{"id":"1","field":"key","value":"secret"},{"id":"9","field":"key","value":"extra"}]}`), nil
 		}
@@ -103,13 +103,16 @@ func TestSetAndRedactsEchoedSecrets(t *testing.T) {
 	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		step++
 		if step == 1 {
-			return response(200, `{"items":[{"id":"item/1","data":{"name":"alpha"}}]}`), nil
+			return response(200, `{"items":[{"id":"item/1","revision":3,"data":{"name":"alpha"}}]}`), nil
 		}
 		if r.URL.EscapedPath() != "/api/v1/entities/things/item%2F1/secrets/key" {
 			t.Fatalf("path %q", r.URL.EscapedPath())
 		}
 		var body map[string]string
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		if got := r.Header.Get("If-Match"); got != `"3"` {
+			t.Fatalf("If-Match %q", got)
+		}
 		if body["value"] != "sensitive-value" {
 			t.Fatalf("body %v", body)
 		}
@@ -128,7 +131,7 @@ func TestRedirectAndOversize(t *testing.T) {
 		status int
 		body   string
 		want   string
-	}{{"redirect", 302, "", "302"}, {"oversize", 200, strings.Repeat("x", maxResponseSize+1), "4 MiB"}} {
+	}{{"redirect", 302, "", "302"}, {"oversize", 200, strings.Repeat("x", maxResponseSize+1), "too large"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, _ := New("https://example.test", nil, roundTripFunc(func(*http.Request) (*http.Response, error) { return response(tc.status, tc.body), nil }))
 			if err := c.Set(context.Background(), "things", "key", "name", "alpha", "v"); err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -179,5 +182,35 @@ func TestClientCredentialsFormAndBasic(t *testing.T) {
 	}
 	if again, err := source(context.Background()); err != nil || again != "tok" || calls != 1 {
 		t.Fatalf("second token %q after %d requests, err %v", again, calls, err)
+	}
+}
+
+func TestRevealRefusesItemsWithoutValue(t *testing.T) {
+	for _, item := range []string{`{"id":"1","field":"key"}`, `{"id":"1","field":"key","value":null}`, `{"id":"1","field":"key","value":""}`} {
+		c, _ := New("https://example.test", nil, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(r.URL.Path, "/query") {
+				return response(200, `{"items":[{"id":"1","revision":3,"data":{"name":"one"}}]}`), nil
+			}
+			return response(200, `{"items":[`+item+`]}`), nil
+		}))
+		if values, err := c.Reveal(context.Background(), "things", "key", "name", []string{"one"}); err == nil || values != nil {
+			t.Errorf("%s accepted: %v", item, err)
+		}
+	}
+}
+
+func TestTokenErrorShowsOnlyTheErrorCode(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"error":"invalid_client","error_description":"client:private"}`: "invalid_client",
+		`{"error":"Basic Y2xpZW50OnByaXZhdGU="}`:                          "Unauthorized",
+	} {
+		source, err := ClientCredentials(Credentials{TokenURL: "https://idp.test/token", ClientID: "client", ClientSecret: "private"}, roundTripFunc(func(*http.Request) (*http.Response, error) { return response(401, body), nil }))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = source(context.Background())
+		if err == nil || !strings.HasSuffix(err.Error(), ": "+want) {
+			t.Errorf("error %v, want %s", err, want)
+		}
 	}
 }

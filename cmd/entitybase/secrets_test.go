@@ -78,7 +78,7 @@ func TestSecretsSetUsesTransportAndStripsNewline(t *testing.T) {
 	secretTransport = secretRoundTrip(func(r *http.Request) (*http.Response, error) {
 		data, _ := io.ReadAll(r.Body)
 		if strings.HasSuffix(r.URL.Path, "/query") {
-			return secretResponse(200, `{"items":[{"id":"id1","data":{"name":"r"}}]}`), nil
+			return secretResponse(200, `{"items":[{"id":"id1","revision":3,"data":{"name":"r"}}]}`), nil
 		}
 		body = string(data)
 		return secretResponse(204, ""), nil
@@ -124,7 +124,7 @@ func TestSecretsExecSetsEnvironmentAndDoesNotRunOnFailure(t *testing.T) {
 			if bytes.Contains(b, []byte(`"value":"missing"`)) {
 				return secretResponse(200, `{"items":[]}`), nil
 			}
-			return secretResponse(200, `{"items":[{"id":"id1","data":{"name":"same"}}]}`), nil
+			return secretResponse(200, `{"items":[{"id":"id1","revision":3,"data":{"name":"same"}}]}`), nil
 		}
 		return secretResponse(200, `{"items":[{"id":"id1","field":"password","value":"secret-value"}]}`), nil
 	})
@@ -188,7 +188,7 @@ func TestSecretsExecNULNamesVariable(t *testing.T) {
 	t.Cleanup(func() { secretTransport = old })
 	secretTransport = secretRoundTrip(func(r *http.Request) (*http.Response, error) {
 		if strings.HasSuffix(r.URL.Path, "/query") {
-			return secretResponse(200, `{"items":[{"id":"id1","data":{"name":"r"}}]}`), nil
+			return secretResponse(200, `{"items":[{"id":"id1","revision":3,"data":{"name":"r"}}]}`), nil
 		}
 		return secretResponse(200, `{"items":[{"id":"id1","field":"password","value":"bad\u0000value"}]}`), nil
 	})
@@ -205,7 +205,7 @@ func TestSecretsExecProcessExitCode(t *testing.T) {
 	if os.Getenv("ENTITYBASE_SECRET_EXEC_HELPER") == "1" {
 		secretTransport = secretRoundTrip(func(r *http.Request) (*http.Response, error) {
 			if strings.HasSuffix(r.URL.Path, "/query") {
-				return secretResponse(200, `{"items":[{"id":"id1","data":{"name":"r"}}]}`), nil
+				return secretResponse(200, `{"items":[{"id":"id1","revision":3,"data":{"name":"r"}}]}`), nil
 			}
 			return secretResponse(200, `{"items":[{"id":"id1","field":"password","value":"secret"}]}`), nil
 		})
