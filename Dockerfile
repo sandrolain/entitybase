@@ -15,6 +15,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=ui-builder /src/internal/adminui/dist /src/internal/adminui/dist
+COPY --from=ui-builder /src/internal/adminui/dist-app /src/internal/adminui/dist-app
 ENV CGO_ENABLED=0
 RUN mkdir -p /out/data /out/licenses \
     && go run ./tools/release -licenses /out/licenses/THIRD_PARTY_LICENSES.txt \

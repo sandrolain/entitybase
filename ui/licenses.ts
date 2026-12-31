@@ -144,6 +144,7 @@ export function licensesPlugin(): Plugin {
         fileName: "licenses.txt",
         source: formatLicenses(records),
       });
+      this.emitFile({ type: "asset", fileName: ".gitkeep", source: "" });
     },
   };
 }

@@ -1,0 +1,62 @@
+import { QueryClientProvider } from "@tanstack/react-query";
+import { RouterProvider } from "@tanstack/react-router";
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  completeCallbackOnce,
+  createUserManager,
+  hasOidcCallback,
+  registerPageLifecycle,
+  stripCallbackParameters,
+} from "../auth";
+import { loadConfig } from "../config";
+import { createQueryClient } from "../query-client";
+import { initializeTheme } from "../theme";
+import { createAppRouter } from "./router";
+import "../../app/styles.css";
+
+initializeTheme();
+const element = document.getElementById("root");
+if (!element) throw new Error("Root element was not found");
+const root = createRoot(element);
+async function start() {
+  const callbackUrl = new URL(window.location.href);
+  const callback = hasOidcCallback(callbackUrl);
+  if (callback)
+    window.history.replaceState(null, "", stripCallbackParameters(callbackUrl));
+  try {
+    const config = await loadConfig();
+    const manager = config.auth_disabled ? null : createUserManager(config);
+    if (callback && manager) {
+      root.render(<main className="mx-auto max-w-xl p-8">Signing in…</main>);
+      const result = callbackUrl.searchParams.has("state")
+        ? await completeCallbackOnce(manager, callbackUrl.toString(), config)
+        : { loginError: true, returnRoute: null };
+      if (result.loginError)
+        window.history.replaceState(
+          null,
+          "",
+          `${window.location.pathname}${window.location.search}#/login-error`,
+        );
+      else if (result.returnRoute) window.location.hash = result.returnRoute;
+    }
+    const queryClient = createQueryClient();
+    registerPageLifecycle(queryClient, config.auth_disabled);
+    const router = createAppRouter({ config, manager, queryClient });
+    root.render(
+      <StrictMode>
+        <QueryClientProvider client={queryClient}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>
+      </StrictMode>,
+    );
+  } catch {
+    root.render(
+      <main className="mx-auto max-w-xl space-y-3 p-8">
+        <h1 className="text-2xl font-semibold">Dashboard unavailable</h1>
+        <p>Configuration could not be loaded.</p>
+      </main>,
+    );
+  }
+}
+void start();

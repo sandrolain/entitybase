@@ -1,5 +1,5 @@
 import { AlertCircle, Inbox, LoaderCircle } from "lucide-react";
-import { ApiError } from "./api";
+import { ApiError } from "./request";
 
 export function LoadingState({ label = "Loading…" }: { label?: string }) {
   return (
