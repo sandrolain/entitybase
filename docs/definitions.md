@@ -45,7 +45,8 @@ Only the keys below are accepted. Unknown keys make the definition invalid.
 - **`tests`**: rule test cases evaluated whenever a definition is published. A failing test rejects publication even with `force=true`. See [rules.md](rules.md) for the case format.
 - **`trash`**: enables the trash for the entity. `{ "retention": "30d" }` sets the retention; the default is 30 days. Positive Go durations and a `d` day suffix are accepted. See [api.md](api.md) for trash endpoints and [sync.md](sync.md) for tombstone retention.
 - **`files`**: maps file field names to options: `multiple` (default false), `maxSize` (a positive integer followed by `B`, `KB`, `MB`, or `GB`), and `types` (up to 20 MIME types or type wildcards). If `maxSize` is omitted, the global file size limit applies. A file field cannot also be a schema property or relation. See [files.md](files.md).
-- **`secrets`**: up to 10 fields whose values are encrypted and never returned with records. Each one is declared as `{ "maxSize": "16KB" }`, and its name must not be in `schema`. A `reveal` rule is needed to read the values. See [secret fields](secrets.md).
+- **`display`**: optional names and lists for clients. `label` (1 to 100 characters, without control characters) is the name shown for the entity. `title` names a top-level string field. `columns` (up to 10) and `order` (up to 100) name top-level fields. Each field must be declared in `schema`, and cannot be a file or secret field. The [content dashboard](dashboard.md) uses them, and the server returns them with the [metadata](api.md#entities-metadata-and-permissions) of the entity. Unknown keys make `display` invalid.
+- **`secrets`**: up to 10 fields whose values are encrypted and never returned with records. Each one is declared as `{ "maxSize": "16KB" }`, or in client mode with `mode` and `recovery`, and its name must not be in `schema`. A `reveal` rule is needed to read the values. See [secret fields](secrets.md).
 - **`webhooks`**: up to 10 named subscriptions. An event webhook has `name`, `url`, `secretEnv`, and one or more `events` (`create`, `update`, or `delete`). A scheduled webhook uses `schedule` with an indexed date-time `field` and optional rule `filter` instead of `events`. `url` must be an absolute HTTP or HTTPS URL without user information or a fragment. `secretEnv` names the environment variable holding the signing secret. See [webhooks.md](webhooks.md).
 
 ## Common additions
@@ -62,6 +63,26 @@ A value that is encrypted, stored apart from the record, and revealed only to ca
 
 ```json
 "secrets": { "token": { "maxSize": "16KB" } }
+```
+
+A value that the writer encrypts for its readers, so that the server cannot open it. `recovery` is required, and holds the fingerprint of the recovery key, which starts with `hpke:` and has 32 hexadecimal digits:
+
+```json
+"secrets": {
+  "token": {
+    "mode": "client",
+    "recovery": "hpke:<32 hexadecimal digits>",
+    "maxSize": "16KB"
+  }
+}
+```
+
+`mode` is `server` (the default) or `client`. A server-mode field does not accept `recovery`. See [Secrets encrypted by the client](secrets.md#secrets-encrypted-by-the-client).
+
+A label and a few top-level fields for clients:
+
+```json
+"display": { "label": "Notes", "title": "title", "columns": ["title", "owner"] }
 ```
 
 A reference to a record of another entity, deleted together with it:

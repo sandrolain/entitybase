@@ -5,12 +5,13 @@
 - [Getting started](getting-started.md): a quick trial, then users and access rules.
 - [Examples](../examples/README.md): notes, shared tasks, documents, reminders, and multi-tenant data.
 - [Connect an agent](mcp.md): give an AI agent access to your data through MCP.
+- [Content dashboard](dashboard.md): an optional web page for signed-in people, on the data listener.
 
 ## Model your data
 
 - [Entity definitions](definitions.md): schema, indexes, relations and every other key.
 - [Access rules](rules.md): who can read and write each record.
-- [Secret fields](secrets.md): encrypted values, revealed only to callers with the `reveal` rule.
+- [Secret fields](secrets.md): encrypted values, revealed only to callers with the `reveal` rule. The server or the writer can do the encryption.
 
 ## Build a client
 

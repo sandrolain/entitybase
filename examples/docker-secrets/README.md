@@ -113,4 +113,8 @@ docker compose -f examples/docker-secrets/compose.yaml down
 - The busybox image is pinned to a version. Update the tag on purpose.
 - To let `exec` get its own token from the identity provider instead of `ENTITYBASE_TOKEN`, use the client credentials options. See [command line](../../docs/secrets.md#use-values-in-a-program).
 
+## Keep the token unreadable for the server
+
+In this example the server encrypts the token, and it can also open it. With client mode, the token is encrypted on your computer and only the readers' keys open it. The Compose file stays the same: only the definition, and the options of `secrets set` and `secrets exec`, change. See [Secrets encrypted by the client](../../docs/secrets.md#secrets-encrypted-by-the-client).
+
 Next: [Secret fields](../../docs/secrets.md).

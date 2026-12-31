@@ -111,6 +111,38 @@ If somebody else publishes the same entity while you work, your publication is r
 
 Unpublished changes are saved as you type in the session storage of the browser tab, and are offered again after a reload or a new sign-in, only to the same user. Closing the tab or signing out deletes them. A draft can contain the same information as a definition, such as rules and webhook addresses, and it is not encrypted.
 
+## Permissions
+
+The entity page has a **Permissions** section below the definition. It shows the rules of the current version. It has three parts: a table of who is allowed, a test of access for groups, and, when you may publish, a way to change the rules.
+
+### Who is allowed
+
+The table has a row for each operation: Read, Create, Update, Delete, Restore and Reveal. Restore appears only for an entity with trash. Reveal appears only for an entity with secret fields. Each row says one of these:
+
+- **Nobody:** no one may do it.
+- **Everybody without signing in:** the rule is `"public"`. With tenant scoping, a public rule never allows access, and the access test refuses it.
+- **Group names:** members of one of the listed groups may do it.
+- **Special rule:** any other rule. The console shows the rule text. It never rewrites such a rule. Use the [JSON editor](#edit-definitions) to change it.
+
+Restore follows the Delete rule when the definition has no restore rule. The console marks a group name that no rule uses, because it may be misspelled.
+
+### Test access
+
+Add one or more groups, then choose **Test access**. For each operation, the result is **Allowed**, **Refused**, or **Depends on** the record, the user or the tenant. Update, delete, restore and reveal also need permission to read, so their result includes the read rule. A depends result means that the answer needs one of these, which the test does not have.
+
+### Edit permissions
+
+The edit controls appear only when [`ui.writes`](configuration.md) is on and your account may publish. For each operation, choose **Nobody**, **Everybody** or **Groups**. Reveal has no Everybody choice. A group rule allows any of its groups, and it can hold up to 30 groups.
+
+**Save draft and review** turns your choices into a draft of the definition, and opens the draft in **Review**. Nothing is published until you publish it there. The save stops with a message in two cases:
+
+- The entity has a new version since the page was loaded. Reload the page.
+- An unpublished draft of this entity already exists. Open that draft first.
+
+Rules that are not simple group rules keep their text. Choices for other operations stay as they are.
+
+If you keep your definitions in files, make the same change in the files. `entitybase apply` publishes each file as a new version. A file that is older than the console version replaces the change at the next apply. See [Publish a definition](definitions.md#publish-a-definition).
+
 ## Sign-in and security
 
 - The access token stays in the memory of the page. Reloading the page or opening another tab signs in again, usually without asking for the password while the provider session is active.

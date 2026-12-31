@@ -49,8 +49,9 @@ Look elsewhere when you need built-in user accounts, several servers writing to 
 - **Client support:** incremental sync, trash and restore, idempotent creation with client-chosen IDs.
 - **MCP server:** the same data and rules for agents, read-only by default.
 - **Attachments and webhooks:** files stored on disk, signed webhooks through an outbox.
-- **Secret fields:** encrypted values that only the callers you choose can read, for people and for services such as Docker Compose stacks.
+- **Secret fields:** encrypted values that only the callers you choose can read, for people and for services such as Docker Compose stacks. The server can encrypt them, or the writer's computer can, so that the server cannot read them.
 - **Admin console:** an optional web page to inspect definitions, invalid records and webhook deliveries, and to edit and publish definitions when you allow it.
+- **Content dashboard:** an optional web page for signed-in people. They search, edit and restore the records that the rules allow, with files and secrets.
 - **Operations:** one static binary with no CGO, backup and restore, OpenTelemetry traces and metrics.
 
 Entitybase does not manage users, passwords or logins: it verifies the tokens issued by your Identity Provider.

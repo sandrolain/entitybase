@@ -12,6 +12,23 @@ Changes that matter to people who run Entitybase or build on it. Version numbers
 - New setting `secrets.key_file`, needed only by definitions with secret fields.
 - New commands: `entitybase secrets keygen` creates a key, `secrets rewrap` completes a change of key, `secrets set` stores a value from standard input, and `secrets exec` runs a program, such as `docker compose`, with secrets in its environment.
 - A new [example](examples/docker-secrets/README.md) gives a token to a Docker Compose service without a `.env` file.
+- A secret field can use `"mode": "client"` with a `recovery` key. The writer encrypts the value on their own computer, for the public keys of the readers, so the server cannot open it. See [Secrets encrypted by the client](docs/secrets.md#secrets-encrypted-by-the-client).
+- The API takes and returns client-mode values as `sealed` objects. The list of secret fields shows the mode, the stored mode, the recovery key and the readers of each value.
+- New client-mode commands: `secrets keygen --client` and `--sign` create keys, `secrets public-key` prints the public part of a key, `secrets set` and `secrets seal` take `--recipients` and `--sign-key`, `secrets exec` takes `--identity` and `--writers`, `secrets recipients` changes the readers of a value, and `secrets recover-test` checks the recovery key.
+- `validate` reports the stored values whose mode differs from the new mode of their field, as `secret_modes`, and the values that a new recovery key could not open, as `secret_recovery`.
+
+### Content dashboard
+
+- A new optional web page at `/app/` on the data listener, for signed-in people. It is off by default and has its own settings under `dashboard`. People search, filter, create and edit the records that the rules allow them, with their files, secrets and trash. When two people change the same record, the page merges the changes and asks only about the fields that both changed. See [Content dashboard](docs/dashboard.md).
+
+### Definitions and permissions
+
+- A definition can declare `display`, with a label, a title, and lists of top-level fields. The server returns it with the metadata of the entity.
+- New data routes: `GET /api/v1/entities` lists the entities that a caller can use, `GET /api/v1/entities/{entity}/metadata` describes one entity for clients, and `GET /api/v1/entities/{entity}/{id}/permissions` tells what a caller may do with one record. See [Entities, metadata and permissions](docs/api.md#entities-metadata-and-permissions).
+- New admin routes show the permissions of an entity and test them for groups of users.
+- The admin console has a Permissions section on the entity page. It shows who is allowed each operation, tests access for groups, and turns a change into a draft to review and publish. See [Permissions](docs/ui.md#permissions).
+
+- The Docker Compose example includes the dashboard, and its user `luca` is now in the `editors` group.
 
 ### Performance
 
