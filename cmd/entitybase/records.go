@@ -9,8 +9,9 @@ import (
 )
 
 func recordsCommand() *cobra.Command {
-	cmd := &cobra.Command{Use: "records", Short: "Export records", Args: cobra.NoArgs}
+	cmd := &cobra.Command{Use: "records", Short: "Import and export records", Args: cobra.NoArgs}
 	cmd.AddCommand(recordsExportCommand())
+	cmd.AddCommand(recordsImportCommand())
 	return cmd
 }
 
