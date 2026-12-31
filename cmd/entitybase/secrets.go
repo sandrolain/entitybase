@@ -136,7 +136,7 @@ func secretsSetCommand() *cobra.Command {
 	cmd.Flags().BoolVar(&keepNewline, "keep-newline", false, "keep a final newline in the value")
 	cmd.Flags().StringVar(&recipientsFile, "recipients", "", "file containing recipient public keys")
 	cmd.Flags().StringVar(&signKeyFile, "sign-key", "", "file containing signing secret")
-	cmd.Flags().StringVar(&tenant, "tenant", "", "tenant binding")
+	cmd.Flags().StringVar(&tenant, "tenant", "", "tenant of the record, for entities divided by tenant")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		data, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), maxSecretInput+1))
 		if err != nil {
@@ -172,6 +172,9 @@ func secretsSetCommand() *cobra.Command {
 		if record.Info.Mode == "client" {
 			if recipientsFile == "" || signKeyFile == "" {
 				return errors.New("client field requires --recipients and --sign-key")
+			}
+			if err := checkTenant(args[0], record.Tenant, tenant); err != nil {
+				return err
 			}
 			recipients, signer, err := clientKeyFiles(recipientsFile, signKeyFile)
 			if err != nil {
@@ -221,7 +224,7 @@ func secretsExecCommand() *cobra.Command {
 	cmd.Flags().StringArrayVar(&envs, "env", nil, "set VARIABLE from a record name (repeatable)")
 	cmd.Flags().StringVar(&identityFile, "identity", "", "client identity key file")
 	cmd.Flags().StringVar(&writersFile, "writers", "", "trusted writer public keys")
-	cmd.Flags().StringVar(&tenant, "tenant", "", "expected tenant binding")
+	cmd.Flags().StringVar(&tenant, "tenant", "", "tenant of the record, for entities divided by tenant")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if len(envs) == 0 {
 			return errors.New("at least one --env is required")
@@ -286,8 +289,8 @@ func secretsExecCommand() *cobra.Command {
 			}
 			values = make(map[string]string, len(sealedValues))
 			for name, item := range sealedValues {
-				if cmd.Flags().Changed("tenant") && item.Tenant != tenant {
-					return fmt.Errorf("secret %q belongs to another tenant than --tenant", name)
+				if err := checkTenant(name, item.Tenant, tenant); err != nil {
+					return err
 				}
 				plain, err := clientOpen(item.Sealed, clientBinding(item.Tenant, f.entity, item.ID, f.field, name), identities, writers)
 				if err != nil {

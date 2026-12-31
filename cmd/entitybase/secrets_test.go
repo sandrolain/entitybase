@@ -179,7 +179,7 @@ func TestSecretsSetSealedRoundTripAndPrecondition(t *testing.T) {
 			return secretResponse(200, `{"items":[{"id":"id1","revision":7,"data":{"name":"r"}}]}`), nil
 		}
 		if r.Method == http.MethodGet {
-			return secretResponse(200, `{"items":[{"field":"password","mode":"client","recovery":"`+identity.Public().Fingerprint()+`"}]}`), nil
+			return secretResponse(200, `{"items":[{"field":"password","mode":"client","recovery":"`+identity.Public().Fingerprint()+`"}],"tenant":"tenant-a"}`), nil
 		}
 		gotBody, _ = io.ReadAll(r.Body)
 		gotMatch = r.Header.Get("If-Match")
@@ -271,14 +271,15 @@ func TestSecretsExecRejectsHostileAnswersBeforeExec(t *testing.T) {
 		}
 		return sealed
 	}
-	openFlags := " --identity " + identityPath + " --writers " + writersPath
+	openFlags := " --identity " + identityPath + " --tenant tenant-a --writers " + writersPath
 	tests := []struct{ name, item, flags, want string }{
 		{"swapped id", `{"id":"other","field":"password","value":"x"}`, "", "unexpected item"},
 		{"swapped name", `{"id":"id1","field":"password","value":"x"}`, "", "mismatched id"},
 		{"swapped field", `{"id":"id1","field":"other","value":"x"}`, "", "unexpected item"},
 		{"missing item", "", "", "item count"},
 		{"plain instead of sealed", `{"id":"id1","field":"password","value":"plain"}`, openFlags, "plain secret"},
-		{"tenant mismatch", sealedItem("tenant-b", "id1", "password", valid), openFlags, "altered or moved"},
+		{"tenant mismatch", sealedItem("tenant-b", "id1", "password", valid), openFlags, "belongs to tenant"},
+		{"tenant of the server not expected", sealedItem("tenant-a", "id1", "password", valid), " --identity " + identityPath + " --writers " + writersPath, "belongs to tenant"},
 		{"untrusted writer", sealedItem("tenant-a", "id1", "password", badSigner), openFlags, "untrusted writer"},
 		{"altered ciphertext", sealedItem("tenant-a", "id1", "password", tampered), openFlags, "altered or moved"},
 		{"value of another record", sealedItem("tenant-a", "id1", "password", movedTo(func(b *secrets.ClientBinding) { b.Record = "id2" })), openFlags, "altered or moved"},
@@ -345,7 +346,7 @@ func TestSecretsExecTriesEveryIdentityKey(t *testing.T) {
 		}
 		return errors.New("sentinel")
 	}
-	_, err := runSecrets([]string{"secrets", "exec", "--entity", "things", "--field", "password", "--env", "A=r", "--identity", identityPath, "--writers", writersPath, "--", "true"}, "")
+	_, err := runSecrets([]string{"secrets", "exec", "--entity", "things", "--field", "password", "--env", "A=r", "--tenant", "tenant-a", "--identity", identityPath, "--writers", writersPath, "--", "true"}, "")
 	if !called || err == nil || err.Error() != "sentinel" {
 		t.Fatalf("called=%v err=%v", called, err)
 	}
@@ -522,7 +523,7 @@ func TestSecretsRecipientsAddAndRemoveReaders(t *testing.T) {
 		}
 		return secretResponse(500, ""), nil
 	})
-	_, err := runSecrets([]string{"secrets", "recipients", "r", "--entity", "things", "--field", "password", "--identity", identityPath, "--writers", writersPath, "--recipients", recipientsPath}, "")
+	_, err := runSecrets([]string{"secrets", "recipients", "r", "--entity", "things", "--field", "password", "--tenant", "tenant-a", "--identity", identityPath, "--writers", writersPath, "--recipients", recipientsPath}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -556,13 +557,13 @@ func TestSecretsRecipientsAddAndRemoveReaders(t *testing.T) {
 		}
 		return secretResponse(500, ""), nil
 	})
-	_, err = runSecrets([]string{"secrets", "recipients", "r", "--entity", "things", "--field", "password", "--identity", identityPath, "--writers", writersPath, "--recipients", recipientsPath, "--sign-key", filepath.Join(t.TempDir(), "sign")}, "")
+	_, err = runSecrets([]string{"secrets", "recipients", "r", "--entity", "things", "--field", "password", "--tenant", "tenant-a", "--identity", identityPath, "--writers", writersPath, "--recipients", recipientsPath, "--sign-key", filepath.Join(t.TempDir(), "sign")}, "")
 	if err == nil || !strings.Contains(err.Error(), "--sign-key") {
 		t.Fatalf("missing sign key err=%v", err)
 	}
 	signPath := filepath.Join(t.TempDir(), "sign")
 	_ = os.WriteFile(signPath, []byte(signer.Encode()+"\n"), 0600)
-	_, err = runSecrets([]string{"secrets", "recipients", "r", "--entity", "things", "--field", "password", "--identity", identityPath, "--writers", writersPath, "--recipients", recipientsPath, "--sign-key", signPath}, "")
+	_, err = runSecrets([]string{"secrets", "recipients", "r", "--entity", "things", "--field", "password", "--tenant", "tenant-a", "--identity", identityPath, "--writers", writersPath, "--recipients", recipientsPath, "--sign-key", signPath}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -601,7 +602,7 @@ func TestSecretsRecoverTestRequiresRecoveryIdentity(t *testing.T) {
 		}
 		return secretResponse(200, `{"items":[`+sealedItem("tenant-a", "id1", "password", sealed)+`]}`), nil
 	})
-	out, err := runSecrets([]string{"secrets", "recover-test", "r", "--entity", "things", "--field", "password", "--identity", idPath, "--writers", writersPath}, "")
+	out, err := runSecrets([]string{"secrets", "recover-test", "r", "--entity", "things", "--field", "password", "--tenant", "tenant-a", "--identity", idPath, "--writers", writersPath}, "")
 	if err == nil || !strings.Contains(err.Error(), recovery.Public().Fingerprint()) || strings.Contains(out, "opened") {
 		t.Fatalf("out=%q err=%v", out, err)
 	}

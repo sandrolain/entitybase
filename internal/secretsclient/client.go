@@ -257,19 +257,21 @@ type SealedValue struct {
 }
 
 type FieldRecord struct {
-	ID   string
-	ETag string
-	Info FieldInfo
+	ID     string
+	ETag   string
+	Tenant string
+	Info   FieldInfo
 }
 
-func (c *Client) Fields(ctx context.Context, entity, id string) ([]FieldInfo, error) {
+func (c *Client) fields(ctx context.Context, entity, id string) ([]FieldInfo, string, error) {
 	var result struct {
-		Items []FieldInfo `json:"items"`
+		Items  []FieldInfo `json:"items"`
+		Tenant string      `json:"tenant"`
 	}
 	if err := c.request(ctx, http.MethodGet, c.path(entity, id, "secrets"), nil, &result, "secrets", ""); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return result.Items, nil
+	return result.Items, result.Tenant, nil
 }
 
 func (c *Client) FieldForName(ctx context.Context, entity, nameField, name, field string) (FieldRecord, error) {
@@ -281,13 +283,13 @@ func (c *Client) FieldForName(ctx context.Context, entity, nameField, name, fiel
 	if rec.id == "" {
 		return FieldRecord{}, fmt.Errorf("name %q was not found", name)
 	}
-	fields, err := c.Fields(ctx, entity, rec.id)
+	fields, tenant, err := c.fields(ctx, entity, rec.id)
 	if err != nil {
 		return FieldRecord{}, err
 	}
 	for _, info := range fields {
 		if info.Field == field {
-			return FieldRecord{ID: rec.id, ETag: rec.etag, Info: info}, nil
+			return FieldRecord{ID: rec.id, ETag: rec.etag, Tenant: tenant, Info: info}, nil
 		}
 	}
 	return FieldRecord{}, errors.New("secret field was not found")

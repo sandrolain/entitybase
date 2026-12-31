@@ -56,6 +56,7 @@ type revealResponseItem struct {
 
 func (s service) listSecrets(w http.ResponseWriter, r *http.Request, e catalog.Entry) error {
 	var out []secretItem
+	var tenant string
 	err := s.c.Store.ReadSnapshot(r.Context(), func(view store.ReadSnapshot) error {
 		current, err := currentEntry(r, view, e)
 		if err != nil {
@@ -68,13 +69,15 @@ func (s service) listSecrets(w http.ResponseWriter, r *http.Request, e catalog.E
 		if !allowed {
 			return store.ErrNotFound
 		}
-		if _, err = view.GetVisibleRecord(r.Context(), current.Schema, r.PathValue("id"), read); err != nil {
+		rec, err := view.GetVisibleRecord(r.Context(), current.Schema, r.PathValue("id"), read)
+		if err != nil {
 			return err
 		}
 		infos, err := view.ListSecrets(r.Context(), current.Version.Name, r.PathValue("id"))
 		if err != nil {
 			return err
 		}
+		tenant = rec.TenantID
 		set := make(map[string]store.SecretInfo, len(infos))
 		for _, info := range infos {
 			set[info.Field] = info
@@ -98,7 +101,7 @@ func (s service) listSecrets(w http.ResponseWriter, r *http.Request, e catalog.E
 		return nil
 	})
 	if err == nil {
-		httpx.JSON(w, 200, map[string]any{"items": out})
+		httpx.JSON(w, 200, map[string]any{"items": out, "tenant": tenant})
 	}
 	return err
 }

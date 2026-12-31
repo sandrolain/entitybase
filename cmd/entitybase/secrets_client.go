@@ -92,6 +92,15 @@ func clientKeyFiles(recipientsPath, signPath string) ([]secrets.ClientHPKEPublic
 	return recipients.HPKEPublics, signers.SigningSecrets[0], nil
 }
 
+// checkTenant refuses the tenant told by the server unless the user expects it:
+// a value of another tenant can carry the same entity, field and name.
+func checkTenant(name, got, want string) error {
+	if got != want {
+		return fmt.Errorf("secret %q belongs to tenant %q, not to %q: check --tenant", name, got, want)
+	}
+	return nil
+}
+
 func clientBinding(tenant, entity, id, field, label string) secrets.ClientBinding {
 	return secrets.ClientBinding{Binding: secrets.Binding{Tenant: tenant, Entity: entity, Record: id, Field: field}, Label: label}
 }
@@ -161,7 +170,7 @@ func secretsRecipientsCommand() *cobra.Command {
 	cmd.Flags().StringVar(&writersFile, "writers", "", "trusted writer public keys")
 	cmd.Flags().StringVar(&recipientsFile, "recipients", "", "file containing recipient public keys")
 	cmd.Flags().StringVar(&signKeyFile, "sign-key", "", "file containing signing secret")
-	cmd.Flags().StringVar(&tenant, "tenant", "", "tenant binding")
+	cmd.Flags().StringVar(&tenant, "tenant", "", "tenant of the record, for entities divided by tenant")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if identityFile == "" || writersFile == "" || recipientsFile == "" {
 			return errors.New("recipients requires --identity, --writers and --recipients")
@@ -198,8 +207,8 @@ func secretsRecipientsCommand() *cobra.Command {
 		if item.ID != record.ID {
 			return fmt.Errorf("secret %q: the record changed; try again", args[0])
 		}
-		if cmd.Flags().Changed("tenant") && item.Tenant != tenant {
-			return fmt.Errorf("secret %q: altered or moved value", args[0])
+		if err := checkTenant(args[0], item.Tenant, tenant); err != nil {
+			return err
 		}
 		binding := clientBinding(item.Tenant, f.entity, item.ID, f.field, args[0])
 		plain, err := openClientNamed(args[0], item.Sealed, binding, identities, writers)
@@ -300,7 +309,7 @@ func secretsSealCommand() *cobra.Command {
 	bindSecretFlags(cmd, &f)
 	cmd.Flags().StringVar(&recipientsFile, "recipients", "", "file containing recipient public keys")
 	cmd.Flags().StringVar(&signKeyFile, "sign-key", "", "file containing signing secret")
-	cmd.Flags().StringVar(&tenant, "tenant", "", "tenant binding")
+	cmd.Flags().StringVar(&tenant, "tenant", "", "tenant of the record, for entities divided by tenant")
 	cmd.RunE = func(cmd *cobra.Command, names []string) error {
 		if recipientsFile == "" || signKeyFile == "" {
 			return errors.New("seal requires --recipients and --sign-key")
@@ -333,6 +342,9 @@ func secretsSealCommand() *cobra.Command {
 			}
 			if record.Info.Mode != "client" {
 				return fmt.Errorf("secret %q is not in client mode", name)
+			}
+			if err := checkTenant(name, record.Tenant, tenant); err != nil {
+				return err
 			}
 			if record.Info.StoredMode == "client" {
 				skipped = append(skipped, name)
@@ -397,7 +409,7 @@ func secretsRecoverTestCommand() *cobra.Command {
 	bindSecretFlags(cmd, &f)
 	cmd.Flags().StringVar(&identityFile, "identity", "", "client identity key file")
 	cmd.Flags().StringVar(&writersFile, "writers", "", "trusted writer public keys")
-	cmd.Flags().StringVar(&tenant, "tenant", "", "tenant binding")
+	cmd.Flags().StringVar(&tenant, "tenant", "", "tenant of the record, for entities divided by tenant")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if identityFile == "" || writersFile == "" {
 			return errors.New("recover-test requires --identity and --writers")
@@ -421,8 +433,11 @@ func secretsRecoverTestCommand() *cobra.Command {
 			return err
 		}
 		item := items[args[0]]
-		if cmd.Flags().Changed("tenant") && item.Tenant != tenant {
-			return fmt.Errorf("secret %q: altered or moved value", args[0])
+		if item.ID != record.ID {
+			return fmt.Errorf("secret %q: the record changed; try again", args[0])
+		}
+		if err := checkTenant(args[0], item.Tenant, tenant); err != nil {
+			return err
 		}
 		if _, err := secrets.ParseClientSealed(item.Sealed); err != nil {
 			return fmt.Errorf("secret %q: altered or moved value", args[0])
@@ -439,7 +454,7 @@ func secretsRecoverTestCommand() *cobra.Command {
 		if _, err = openClientNamed(args[0], item.Sealed, clientBinding(item.Tenant, f.entity, item.ID, f.field, args[0]), recoveryIdentity, writers); err != nil {
 			return err
 		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Recovery key test succeeded for %s.\n", args[0])
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "Recovery key %s opens %s.\n", record.Info.Recovery, args[0])
 		return err
 	}
 	return cmd
