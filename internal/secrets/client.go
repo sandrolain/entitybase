@@ -303,6 +303,29 @@ func ParseClientSealed(data []byte) (ClientSealed, error) {
 	}
 	return s, nil
 }
+
+// SplitClientSealed stores the signed envelope separately from its wrapped keys.
+func SplitClientSealed(s ClientSealed) ([]byte, []ClientRecipient, error) {
+	if validateClientSealed(s, nil) != nil {
+		return nil, nil, ErrInvalidClient
+	}
+	recipients := append([]ClientRecipient(nil), s.Recipients...)
+	s.Recipients = nil
+	b, err := json.Marshal(s)
+	return b, recipients, err
+}
+
+func JoinClientSealed(ciphertext []byte, recipients []ClientRecipient) (ClientSealed, error) {
+	var s ClientSealed
+	if err := json.Unmarshal(ciphertext, &s); err != nil {
+		return s, ErrInvalidClient
+	}
+	s.Recipients = append([]ClientRecipient(nil), recipients...)
+	if validateClientSealed(s, nil) != nil {
+		return ClientSealed{}, ErrInvalidClient
+	}
+	return s, nil
+}
 func rejectDuplicateJSONMembers(data []byte) error {
 	d := json.NewDecoder(bytes.NewReader(data))
 	if err := scanJSONValue(d); err != nil {

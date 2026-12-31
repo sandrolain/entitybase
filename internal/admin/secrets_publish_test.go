@@ -230,6 +230,8 @@ func TestSecretDefinitionRequiresKeyAndUnchangedApplySucceeds(t *testing.T) {
 	}
 	ready := admin.HandlerWithSecrets(db, 1<<20, v, nil, nil, nil, true, c)
 	noKey := admin.HandlerWithSecrets(db, 1<<20, v, nil, nil, nil, false, c)
+	clientOnly := `{"name":"client_only","schema":{"type":"object","properties":{}},"secrets":{"token":{"mode":"client","recovery":"hpke:0123456789abcdef0123456789abcdef"}}}`
+	expect(t, request(noKey, http.MethodPost, publishBase, clientOnly, "application/json", ""), http.StatusCreated)
 	definition := `{"name":"secured","schema":{"type":"object","properties":{}},"secrets":{"token":{}}}`
 	expect(t, request(noKey, http.MethodPost, publishBase, `{"name":"new_secured","schema":{"type":"object","properties":{}},"secrets":{"token":{}}}`, "application/json", ""), http.StatusUnprocessableEntity)
 	expect(t, request(ready, http.MethodPost, publishBase, definition, "application/json", ""), http.StatusCreated)
@@ -281,4 +283,26 @@ func TestSecretOpenAPIIncludesRoutes(t *testing.T) {
 			t.Errorf("OpenAPI missing %s", fragment)
 		}
 	}
+}
+
+func TestValidateSecretModeChange(t *testing.T) {
+	h, _, db, _ := secretTestSetup(t)
+	initial := `{"name":"mode_secret","schema":{"type":"object","properties":{}},"secrets":{"token":{}}}`
+	expect(t, request(h, "POST", publishBase, initial, "application/json", ""), 201)
+	if err := db.WithTx(context.Background(), func(tx store.Tx) error {
+		for _, id := range []string{"one", "two"} {
+			if err := tx.SetSecret(context.Background(), store.Secret{Entity: "mode_secret", RecordID: id, TenantID: "t", Field: "token", Mode: "server", Version: 1, Ciphertext: []byte("opaque")}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	client := `{"name":"mode_secret","schema":{"type":"object","properties":{}},"secrets":{"token":{"mode":"client","recovery":"hpke:0123456789abcdef0123456789abcdef"}}}`
+	w := request(h, "POST", publishBase+"/mode_secret/validate", client, "application/json", "")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"secret_modes":[{"field":"token","stored_mode":"server","count":2}]`) {
+		t.Fatalf("validate=%d %s", w.Code, w.Body)
+	}
+	expect(t, request(h, "PUT", publishBase+"/mode_secret", client, "application/json", ""), 200)
 }

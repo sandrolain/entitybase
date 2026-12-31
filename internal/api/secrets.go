@@ -31,9 +31,13 @@ var (
 )
 
 type secretItem struct {
-	Field     string     `json:"field"`
-	Set       bool       `json:"set"`
-	UpdatedAt *time.Time `json:"updated_at,omitempty"`
+	Field      string     `json:"field"`
+	Set        bool       `json:"set"`
+	UpdatedAt  *time.Time `json:"updated_at,omitempty"`
+	Mode       string     `json:"mode"`
+	Recovery   string     `json:"recovery,omitempty"`
+	StoredMode string     `json:"stored_mode,omitempty"`
+	Recipients []string   `json:"recipients,omitempty"`
 }
 
 type revealRequestItem struct {
@@ -42,9 +46,12 @@ type revealRequestItem struct {
 }
 
 type revealResponseItem struct {
-	ID    string `json:"id"`
-	Field string `json:"field"`
-	Value string `json:"value"`
+	ID     string                `json:"id"`
+	Field  string                `json:"field"`
+	Value  string                `json:"value,omitempty"`
+	Sealed *secrets.ClientSealed `json:"sealed,omitempty"`
+	Tenant *string               `json:"tenant,omitempty"`
+	Mode   string                `json:"-"`
 }
 
 func (s service) listSecrets(w http.ResponseWriter, r *http.Request, e catalog.Entry) error {
@@ -68,9 +75,9 @@ func (s service) listSecrets(w http.ResponseWriter, r *http.Request, e catalog.E
 		if err != nil {
 			return err
 		}
-		set := make(map[string]time.Time, len(infos))
+		set := make(map[string]store.SecretInfo, len(infos))
 		for _, info := range infos {
-			set[info.Field] = info.UpdatedAt
+			set[info.Field] = info
 		}
 		fields := make([]string, 0, len(current.Entity.Secrets))
 		for field := range current.Entity.Secrets {
@@ -79,10 +86,12 @@ func (s service) listSecrets(w http.ResponseWriter, r *http.Request, e catalog.E
 		sort.Strings(fields)
 		out = make([]secretItem, 0, len(fields))
 		for _, field := range fields {
-			updated, ok := set[field]
-			item := secretItem{Field: field, Set: ok}
+			info, ok := set[field]
+			definition := current.Entity.Secrets[field]
+			item := secretItem{Field: field, Set: ok, Mode: definition.Mode, Recovery: definition.Recovery}
 			if ok {
-				item.UpdatedAt = &updated
+				item.UpdatedAt = &info.UpdatedAt
+				item.StoredMode, item.Recipients = info.Mode, info.Recipients
 			}
 			out = append(out, item)
 		}
@@ -95,11 +104,64 @@ func (s service) listSecrets(w http.ResponseWriter, r *http.Request, e catalog.E
 }
 
 func (s service) putSecret(w http.ResponseWriter, r *http.Request, e catalog.Entry) error {
-	value, err := decodeSecretValue(r)
+	raw, err := readJSONText(r)
 	if err != nil {
 		return err
 	}
 	return s.changeSecret(w, r, e, "set_secret", func(tx store.Tx, current catalog.Entry, rec store.Record, field string) error {
+		mode := current.Entity.Secrets[field].Mode
+		var object map[string]json.RawMessage
+		if err := httpx.Decode(bytes.NewReader(raw), &object); err != nil {
+			return err
+		}
+		member := "value"
+		if mode == registry.SecretClient {
+			member = "sealed"
+		}
+		if len(object) != 1 || object[member] == nil {
+			path := "/value"
+			if mode == registry.SecretClient {
+				path = "/sealed"
+			}
+			return Validation([]registry.Violation{{Path: path, Message: "must be the only member for this secret mode"}})
+		}
+		if mode == registry.SecretClient {
+			sealed, err := secrets.ParseClientSealed(object[member])
+			if err != nil {
+				return Validation([]registry.Violation{{Path: "/sealed", Message: "is invalid"}})
+			}
+			if len(sealed.Label) > 1024 {
+				return Validation([]registry.Violation{{Path: "/sealed/label", Message: "must not exceed 1 KiB"}})
+			}
+			if len(sealed.Ciphertext)-28 < 1 {
+				return Validation([]registry.Violation{{Path: "/sealed/ciphertext", Message: "must contain at least one encrypted byte"}})
+			}
+			if int64(len(sealed.Ciphertext)-28) > current.Entity.Secrets[field].MaxSizeBytes {
+				return httpx.Fail(http.StatusRequestEntityTooLarge, "Request Entity Too Large")
+			}
+			found := false
+			for _, recipient := range sealed.Recipients {
+				if recipient.ID == current.Entity.Secrets[field].Recovery {
+					found = true
+				}
+			}
+			if !found {
+				return Validation([]registry.Violation{{Path: "/sealed/recipients", Message: "must include the recovery recipient"}})
+			}
+			ciphertext, recipients, err := secrets.SplitClientSealed(sealed)
+			if err != nil {
+				return Validation([]registry.Violation{{Path: "/sealed", Message: "is invalid"}})
+			}
+			rows := make([]store.SecretRecipient, 0, len(recipients))
+			for _, recipient := range recipients {
+				rows = append(rows, store.SecretRecipient{ID: recipient.ID, WrappedKey: recipient.Key})
+			}
+			return tx.SetSecret(r.Context(), store.Secret{Entity: current.Version.Name, RecordID: rec.ID, TenantID: rec.TenantID, Field: field, Version: 2, Mode: registry.SecretClient, Ciphertext: ciphertext, UpdatedAt: time.Now().UTC(), Recipients: rows})
+		}
+		value, err := decodeSecretValueRaw(object[member])
+		if err != nil {
+			return err
+		}
 		if int64(len(value)) > current.Entity.Secrets[field].MaxSizeBytes {
 			return httpx.Fail(http.StatusRequestEntityTooLarge, "Request Entity Too Large")
 		}
@@ -189,7 +251,16 @@ func (s service) revealSecret(w http.ResponseWriter, r *http.Request, e catalog.
 		return err
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	httpx.JSON(w, 200, map[string]string{"value": items[0].Value})
+	item := items[0]
+	if item.Sealed != nil {
+		tenant := ""
+		if item.Tenant != nil {
+			tenant = *item.Tenant
+		}
+		httpx.JSON(w, 200, map[string]any{"sealed": item.Sealed, "tenant": tenant})
+	} else {
+		httpx.JSON(w, 200, map[string]string{"value": item.Value})
+	}
 	return nil
 }
 
@@ -236,8 +307,8 @@ func (s service) reveal(r *http.Request, e catalog.Entry, items []revealRequestI
 			if err != nil {
 				return err
 			}
-			out = append(out, revealResponseItem{ID: item.ID, Field: item.Field, Value: value})
-			if err := appendSecretAudit(r, tx, "reveal_secret", current, rec, item.Field); err != nil {
+			out = append(out, value)
+			if err := appendSecretAuditMode(r, tx, "reveal_secret", current, rec, item.Field, value.Mode); err != nil {
 				return err
 			}
 		}
@@ -249,16 +320,29 @@ func (s service) reveal(r *http.Request, e catalog.Entry, items []revealRequestI
 	return out, nil
 }
 
-func (s service) openSecret(r *http.Request, tx store.Tx, e catalog.Entry, rec store.Record, field string) (string, error) {
+func (s service) openSecret(r *http.Request, tx store.Tx, e catalog.Entry, rec store.Record, field string) (revealResponseItem, error) {
 	secret, err := tx.GetSecret(r.Context(), e.Version.Name, rec.ID, field)
 	if errors.Is(err, store.ErrNotFound) {
-		return "", errSecretNotSet
+		return revealResponseItem{}, errSecretNotSet
 	}
 	if err != nil {
-		return "", err
+		return revealResponseItem{}, err
+	}
+	if secret.Mode == registry.SecretClient {
+		recipients := make([]secrets.ClientRecipient, 0, len(secret.Recipients))
+		for _, recipient := range secret.Recipients {
+			recipients = append(recipients, secrets.ClientRecipient{ID: recipient.ID, Key: recipient.WrappedKey})
+		}
+		sealed, err := secrets.JoinClientSealed(secret.Ciphertext, recipients)
+		if err != nil {
+			slog.ErrorContext(r.Context(), "secret cannot be read", "entity", e.Version.Name, "record", rec.ID, "field", field)
+			return revealResponseItem{}, httpx.Fail(http.StatusInternalServerError, "Internal Server Error")
+		}
+		tenant := rec.TenantID
+		return revealResponseItem{ID: rec.ID, Field: field, Sealed: &sealed, Tenant: &tenant, Mode: secret.Mode}, nil
 	}
 	if s.keys == nil {
-		return "", errSecretKey
+		return revealResponseItem{}, errSecretKey
 	}
 	// The binding comes from the record that the caller can see, so a value
 	// moved to another record in the database does not open.
@@ -268,13 +352,13 @@ func (s service) openSecret(r *http.Request, tx store.Tx, e catalog.Entry, rec s
 		value, err = s.keys.Open(secretBinding(rec, e, field), secrets.Sealed{Version: secret.Version, Mode: secret.Mode, Ciphertext: secret.Ciphertext, Recipient: secret.Recipients[0].ID, WrappedKey: secret.Recipients[0].WrappedKey})
 	}
 	if errors.Is(err, secrets.ErrKeyUnavailable) {
-		return "", errSecretKey
+		return revealResponseItem{}, errSecretKey
 	}
 	if err != nil {
 		slog.ErrorContext(r.Context(), "secret cannot be decrypted", "entity", e.Version.Name, "record", rec.ID, "field", field)
-		return "", httpx.Fail(http.StatusInternalServerError, "Internal Server Error")
+		return revealResponseItem{}, httpx.Fail(http.StatusInternalServerError, "Internal Server Error")
 	}
-	return string(value), nil
+	return revealResponseItem{ID: rec.ID, Field: field, Value: string(value), Mode: secret.Mode}, nil
 }
 
 func secretAccessDenied(r *http.Request) error {
@@ -289,32 +373,28 @@ func secretBinding(rec store.Record, e catalog.Entry, field string) secrets.Bind
 }
 
 func appendSecretAudit(r *http.Request, tx store.Tx, action string, e catalog.Entry, rec store.Record, field string) error {
+	return appendSecretAuditMode(r, tx, action, e, rec, field, e.Entity.Secrets[field].Mode)
+}
+
+func appendSecretAuditMode(r *http.Request, tx store.Tx, action string, e catalog.Entry, rec store.Record, field, mode string) error {
 	id, _ := auth.FromContext(r.Context())
 	actor := "anonymous"
 	if id.Subject != "" {
 		actor = id.Subject
 	}
-	details, _ := json.Marshal(map[string]string{"field": field})
+	details, _ := json.Marshal(map[string]string{"field": field, "mode": mode})
 	return tx.AppendAudit(r.Context(), store.AuditEntry{ID: uuid.NewString(), Action: action, Entity: e.Version.Name, EntityID: rec.ID, Actor: actor, OccurredAt: time.Now().UTC(), Details: string(details)})
 }
 
-func decodeSecretValue(r *http.Request) (string, error) {
-	raw, err := readJSONText(r)
-	if err != nil {
-		return "", err
-	}
-	var object map[string]json.RawMessage
-	if err := httpx.Decode(bytes.NewReader(raw), &object); err != nil {
-		return "", err
-	}
+func decodeSecretValueRaw(raw json.RawMessage) (string, error) {
 	invalid := Validation([]registry.Violation{{Path: "/value", Message: "must be the only member and a non-empty string"}})
 	var value *string
-	if len(object) != 1 || json.Unmarshal(object["value"], &value) != nil || value == nil || *value == "" {
+	if json.Unmarshal(raw, &value) != nil || value == nil || *value == "" {
 		return "", invalid
 	}
 	// Go replaces an incomplete surrogate pair with U+FFFD: refuse it instead of
 	// storing a value that differs from the one sent.
-	if !validSurrogates(object["value"]) {
+	if !validSurrogates(raw) {
 		return "", invalid
 	}
 	return *value, nil

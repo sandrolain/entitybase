@@ -19,11 +19,11 @@ func secretsRewrapCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			changed, err := app.RewrapSecrets(cmd.Context(), c)
+			changed, skipped, err := app.RewrapSecrets(cmd.Context(), c)
 			if err != nil {
 				return err
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Changed %d secret keys. Keys may be removed from the key file only when no backup needs them.\n", changed)
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Changed %d secret keys; skipped %d client values. Keys may be removed from the key file only when no backup needs them.\n", changed, skipped)
 			return err
 		},
 	}

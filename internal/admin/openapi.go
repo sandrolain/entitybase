@@ -118,6 +118,14 @@ func register(m *http.ServeMux, st store.Store, c *catalog.Catalog, verifier *au
 		if route.id == "getCaller" {
 			op.Responses[code].Content = map[string]*huma.MediaType{"application/json": {Schema: &huma.Schema{Type: "object", Required: []string{"subject", "can_publish"}, Properties: map[string]*huma.Schema{"subject": {Type: "string"}, "can_publish": {Type: "boolean"}}}}}
 		}
+		if route.id == "validateEntity" {
+			modeItem := &huma.Schema{Type: "object", Required: []string{"field", "stored_mode", "count"}, Properties: map[string]*huma.Schema{
+				"field": {Type: "string"}, "stored_mode": {Type: "string", Enum: []any{"server", "client"}}, "count": {Type: "integer"},
+			}}
+			op.Responses[code].Content = map[string]*huma.MediaType{"application/json": {Schema: &huma.Schema{Type: "object", Properties: map[string]*huma.Schema{
+				"secret_modes": {Type: "array", Items: modeItem},
+			}}}}
+		}
 		if route.id == "getEntity" || route.id == "createEntity" {
 			op.Responses[code].Headers = map[string]*huma.Param{"ETag": {Schema: &huma.Schema{Type: "string"}}}
 		}
@@ -425,7 +433,7 @@ func register(m *http.ServeMux, st store.Store, c *catalog.Catalog, verifier *au
 					responses := map[string]any{"401": map[string]any{"description": "Unauthorized"}, "403": map[string]any{"description": "Forbidden"}}
 					op := map[string]any{"responses": responses, "security": []any{map[string]any{"BearerAuth": []any{}}}, "parameters": []any{map[string]any{"name": "id", "in": "path", "required": true, "schema": map[string]any{"type": "string"}}}}
 					if route.method == "get" {
-						meta := map[string]any{"type": "object", "required": []string{"field", "set"}, "properties": map[string]any{"field": map[string]any{"type": "string"}, "set": map[string]any{"type": "boolean"}, "updated_at": map[string]any{"type": "string", "format": "date-time"}}}
+						meta := map[string]any{"type": "object", "required": []string{"field", "set", "mode"}, "properties": map[string]any{"field": map[string]any{"type": "string"}, "set": map[string]any{"type": "boolean"}, "updated_at": map[string]any{"type": "string", "format": "date-time"}, "mode": map[string]any{"type": "string", "enum": []string{"server", "client"}}, "stored_mode": map[string]any{"type": "string", "enum": []string{"server", "client"}}, "recovery": map[string]any{"type": "string"}, "recipients": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}}}
 						responses["200"] = map[string]any{"description": "Secret metadata", "content": map[string]any{"application/json": map[string]any{"schema": map[string]any{"type": "object", "required": []string{"items"}, "properties": map[string]any{"items": map[string]any{"type": "array", "items": meta}}}}}}
 						responses["404"] = map[string]any{"description": "Record or entity unavailable"}
 					} else {
@@ -441,7 +449,7 @@ func register(m *http.ServeMux, st store.Store, c *catalog.Catalog, verifier *au
 							responses["422"] = map[string]any{"description": "Secret value is invalid"}
 							responses["503"] = map[string]any{"description": "Secret service unavailable"}
 							op["parameters"] = append(op["parameters"].([]any), map[string]any{"name": "If-Match", "in": "header", "schema": map[string]any{"type": "string"}})
-							body := map[string]any{"type": "object", "required": []string{"value"}, "properties": map[string]any{"value": map[string]any{"type": "string"}}}
+							body := map[string]any{"oneOf": []any{map[string]any{"type": "object", "required": []string{"value"}, "properties": map[string]any{"value": map[string]any{"type": "string"}}}, map[string]any{"type": "object", "required": []string{"sealed"}, "properties": map[string]any{"sealed": clientSealedSchema()}}}}
 							op["requestBody"] = map[string]any{"required": true, "content": map[string]any{"application/json": map[string]any{"schema": body}}}
 						case "delete":
 							responses["204"] = map[string]any{"description": "Secret removed", "headers": map[string]any{"ETag": map[string]any{"schema": map[string]any{"type": "string"}}}}
@@ -450,7 +458,7 @@ func register(m *http.ServeMux, st store.Store, c *catalog.Catalog, verifier *au
 							responses["412"] = map[string]any{"description": "If-Match precondition failed"}
 							op["parameters"] = append(op["parameters"].([]any), map[string]any{"name": "If-Match", "in": "header", "schema": map[string]any{"type": "string"}})
 						case "post":
-							value := map[string]any{"type": "object", "required": []string{"value"}, "properties": map[string]any{"value": map[string]any{"type": "string"}}}
+							value := map[string]any{"oneOf": []any{map[string]any{"type": "object", "required": []string{"value"}, "properties": map[string]any{"value": map[string]any{"type": "string"}}}, map[string]any{"type": "object", "required": []string{"sealed", "tenant"}, "properties": map[string]any{"sealed": clientSealedSchema(), "tenant": map[string]any{"type": "string"}}}}}
 							responses["200"] = map[string]any{"description": "Revealed secret", "content": map[string]any{"application/json": map[string]any{"schema": value}}}
 							responses["404"] = map[string]any{"description": "Record or secret unavailable"}
 							responses["409"] = map[string]any{"description": "Entity disabled"}
@@ -469,7 +477,7 @@ func register(m *http.ServeMux, st store.Store, c *catalog.Catalog, verifier *au
 func bulkSecretRevealOperation() map[string]any {
 	item := map[string]any{"type": "object", "required": []string{"id", "field"}, "properties": map[string]any{"id": map[string]any{"type": "string"}, "field": map[string]any{"type": "string"}}}
 	request := map[string]any{"type": "object", "required": []string{"items"}, "properties": map[string]any{"items": map[string]any{"type": "array", "minItems": 1, "maxItems": 50, "uniqueItems": true, "items": item}}}
-	answerItem := map[string]any{"type": "object", "required": []string{"id", "field", "value"}, "properties": map[string]any{"id": map[string]any{"type": "string"}, "field": map[string]any{"type": "string"}, "value": map[string]any{"type": "string"}}}
+	answerItem := map[string]any{"type": "object", "required": []string{"id", "field"}, "properties": map[string]any{"id": map[string]any{"type": "string"}, "field": map[string]any{"type": "string"}, "value": map[string]any{"type": "string"}, "sealed": map[string]any{"type": "object"}, "tenant": map[string]any{"type": "string"}}}
 	answer := map[string]any{"type": "object", "required": []string{"items"}, "properties": map[string]any{"items": map[string]any{"type": "array", "items": answerItem}}}
 	responses := map[string]any{}
 	for code, description := range map[string]string{"401": "Unauthorized", "403": "Forbidden", "404": "Record or secret unavailable", "409": "Entity disabled", "415": "Unsupported media type", "422": "Invalid request", "503": "Secret service unavailable"} {
@@ -477,6 +485,10 @@ func bulkSecretRevealOperation() map[string]any {
 	}
 	responses["200"] = map[string]any{"description": "Revealed secrets", "content": map[string]any{"application/json": map[string]any{"schema": answer}}}
 	return map[string]any{"post": map[string]any{"security": []any{map[string]any{"BearerAuth": []any{}}}, "responses": responses, "requestBody": map[string]any{"required": true, "content": map[string]any{"application/json": map[string]any{"schema": request}}}}}
+}
+
+func clientSealedSchema() map[string]any {
+	return map[string]any{"type": "object", "required": []string{"version", "suite", "label", "ciphertext", "key_commitment", "signer", "signature", "recipients"}, "properties": map[string]any{"version": map[string]any{"type": "integer"}, "suite": map[string]any{"type": "string"}, "label": map[string]any{"type": "string"}, "ciphertext": map[string]any{"type": "string", "format": "byte"}, "key_commitment": map[string]any{"type": "string", "format": "byte"}, "signer": map[string]any{"type": "string"}, "signature": map[string]any{"type": "string", "format": "byte"}, "recipients": map[string]any{"type": "array", "items": map[string]any{"type": "object", "required": []string{"id", "key"}, "properties": map[string]any{"id": map[string]any{"type": "string"}, "key": map[string]any{"type": "string", "format": "byte"}}}}}}
 }
 
 func describeTrash(op, response map[string]any, method string) {

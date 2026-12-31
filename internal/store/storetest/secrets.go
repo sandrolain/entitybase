@@ -27,7 +27,10 @@ func secretTests(t *testing.T, f Factory) {
 				return err
 			}
 		}
-		return tx.SetSecret(ctx, store.Secret{Entity: schema.Name, RecordID: "a", TenantID: "one", Field: "z", Mode: "sealed", Version: 1, Ciphertext: []byte{1, 2}, UpdatedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), Recipients: []store.SecretRecipient{{ID: "bob", WrappedKey: []byte{7}}, {ID: "alice", WrappedKey: []byte{8}}}})
+		if err := tx.SetSecret(ctx, store.Secret{Entity: schema.Name, RecordID: "a", TenantID: "one", Field: "z", Mode: "server", Version: 1, Ciphertext: []byte{1, 2}, UpdatedAt: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), Recipients: []store.SecretRecipient{{ID: "bob", WrappedKey: []byte{7}}, {ID: "alice", WrappedKey: []byte{8}}}}); err != nil {
+			return err
+		}
+		return tx.SetSecret(ctx, store.Secret{Entity: schema.Name, RecordID: "b", TenantID: "two", Field: "client", Mode: "client", Version: 2, Ciphertext: []byte{9}, Recipients: []store.SecretRecipient{{ID: "hpke:client", WrappedKey: []byte{10}}}})
 	}); err != nil {
 		t.Fatalf("setup: %v", err)
 	}
@@ -52,6 +55,15 @@ func secretTests(t *testing.T, f Factory) {
 	ids, err := db.SecretRecipients(ctx)
 	if err != nil || len(ids) != 2 || ids[0] != "alice" || ids[1] != "bob" {
 		t.Fatalf("recipients: %v %v", ids, err)
+	}
+	if err := db.WithTx(ctx, func(tx store.Tx) error {
+		clients, err := tx.CountSecretsByMode(ctx, schema.Name, "client", "client")
+		if err != nil || clients != 1 {
+			t.Fatalf("count client mode: %d %v", clients, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 	err = db.WithTx(ctx, func(tx store.Tx) error {
 		got, err := tx.GetSecret(ctx, schema.Name, "a", "z")
@@ -86,7 +98,7 @@ func secretTests(t *testing.T, f Factory) {
 		}); err != nil {
 			return err
 		}
-		if scanned != 2 {
+		if scanned != 3 {
 			t.Fatalf("scanned %d secrets", scanned)
 		}
 		n, err := tx.RemoveSecretField(ctx, schema.Name, "z")

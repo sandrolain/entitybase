@@ -17,38 +17,45 @@ import (
 
 // RewrapSecrets encrypts the key of every stored secret with the first key of
 // the key file. The values do not change. The server must be stopped.
-func RewrapSecrets(ctx context.Context, c config.Config) (changed int, err error) {
-	if c.Secrets.KeyFile == "" {
-		return 0, errors.New("secrets.key_file is required")
-	}
-	keys, err := secrets.Load(c.Secrets.KeyFile)
-	if err != nil {
-		return 0, fmt.Errorf("secrets.key_file: %w", err)
+func RewrapSecrets(ctx context.Context, c config.Config) (changed, skipped int, err error) {
+	var keys *secrets.Keyring
+	if c.Secrets.KeyFile != "" {
+		keys, err = secrets.Load(c.Secrets.KeyFile)
+		if err != nil {
+			return 0, 0, fmt.Errorf("secrets.key_file: %w", err)
+		}
 	}
 	dbPath := databasePath(c.DataDir)
 	info, err := os.Stat(dbPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return 0, fmt.Errorf("database does not exist: %s", dbPath)
+			return 0, 0, fmt.Errorf("database does not exist: %s", dbPath)
 		}
-		return 0, err
+		return 0, 0, err
 	}
 	if !info.Mode().IsRegular() {
-		return 0, fmt.Errorf("database is not a regular file: %s", dbPath)
+		return 0, 0, fmt.Errorf("database is not a regular file: %s", dbPath)
 	}
 	lock, err := lockDataDir(c.DataDir)
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer func() { err = errors.Join(err, lock.Close()) }()
 	db, err := sqlite.Open(ctx, dbPath, sqlite.Options{BusyTimeout: c.BusyTimeout, Synchronous: c.Synchronous, ReadPoolSize: c.ReadPoolSize})
 	if err != nil {
-		return 0, fmt.Errorf("open store: %w", err)
+		return 0, 0, fmt.Errorf("open store: %w", err)
 	}
 	defer func() { err = errors.Join(err, db.Close()) }()
 	var count int
 	err = db.WithTx(ctx, func(tx store.Tx) error {
 		scanErr := tx.ScanSecrets(ctx, func(s store.Secret) error {
+			if s.Mode == "client" {
+				skipped++
+				return nil
+			}
+			if keys == nil {
+				return errors.New("secrets.key_file is required for server secrets")
+			}
 			binding := secrets.Binding{Tenant: s.TenantID, Entity: s.Entity, Record: s.RecordID, Field: s.Field}
 			for _, recipient := range s.Recipients {
 				if recipient.ID == keys.PrimaryRecipient() {
@@ -78,9 +85,9 @@ func RewrapSecrets(ctx context.Context, c config.Config) (changed int, err error
 		return tx.AppendAudit(ctx, store.AuditEntry{ID: uuid.NewString(), Action: "rewrap_secrets", Actor: "cli", OccurredAt: time.Now().UTC(), Details: fmt.Sprintf(`{"changed":%d}`, count)})
 	})
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	return count, nil
+	return count, skipped, nil
 }
 
 func missingSecretRecipients(ctx context.Context, s interface {

@@ -188,8 +188,10 @@ type Secret struct {
 
 // SecretInfo tells that a secret is set, without its value.
 type SecretInfo struct {
-	Field     string
-	UpdatedAt time.Time
+	Field      string
+	UpdatedAt  time.Time
+	Mode       string
+	Recipients []string
 }
 
 type Store interface {
@@ -205,7 +207,7 @@ type Store interface {
 	PurgeDeliveries(context.Context, time.Time) error
 	ListFiles(context.Context, string, string) ([]File, error)
 	ListSecrets(context.Context, string, string) ([]SecretInfo, error)
-	// SecretRecipients returns the distinct recipients of every stored secret.
+	// SecretRecipients returns recipients used by server-encrypted secrets.
 	SecretRecipients(context.Context) ([]string, error)
 	GetFile(context.Context, string, string, string) (File, error)
 	ExistingFiles(context.Context, []string) (map[string]bool, error)
@@ -258,6 +260,7 @@ type Tx interface {
 	RemoveSecret(context.Context, string, string, string) error
 	// CountSecrets counts the values of an entity field, trash included. A nil tenant includes all tenants.
 	CountSecrets(context.Context, string, string, *string) (int, error)
+	CountSecretsByMode(context.Context, string, string, string) (int, error)
 	RemoveSecretField(context.Context, string, string) (int, error)
 	// ScanSecrets visits every secret without its Ciphertext, in bounded batches. The callback may write.
 	ScanSecrets(context.Context, func(Secret) error) error

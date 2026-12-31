@@ -38,7 +38,7 @@ func ReadSecretRecipients(ctx context.Context, path string) ([]string, error) {
 	if !exists {
 		return nil, nil
 	}
-	rows, err := db.QueryContext(ctx, "SELECT DISTINCT recipient FROM record_secret_recipients ORDER BY recipient")
+	rows, err := db.QueryContext(ctx, "SELECT DISTINCT r.recipient FROM record_secret_recipients r JOIN record_secrets s USING(entity,record_id,field) WHERE s.mode='server' ORDER BY r.recipient")
 	if err != nil {
 		return nil, fmt.Errorf("read secret recipients: %w", err)
 	}
@@ -106,7 +106,7 @@ func secretRecipients(ctx context.Context, db secretQuerier, entity, recordID, f
 }
 
 func listSecrets(ctx context.Context, db secretQuerier, entity, recordID string) ([]store.SecretInfo, error) {
-	rows, err := db.QueryContext(ctx, "SELECT field,updated_at FROM record_secrets WHERE entity=? AND record_id=? ORDER BY field", entity, recordID)
+	rows, err := db.QueryContext(ctx, "SELECT field,updated_at,mode FROM record_secrets WHERE entity=? AND record_id=? ORDER BY field", entity, recordID)
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -115,7 +115,7 @@ func listSecrets(ctx context.Context, db secretQuerier, entity, recordID string)
 	for rows.Next() {
 		var info store.SecretInfo
 		var updated string
-		if err := rows.Scan(&info.Field, &updated); err != nil {
+		if err := rows.Scan(&info.Field, &updated, &info.Mode); err != nil {
 			return nil, mapError(err)
 		}
 		info.UpdatedAt, err = time.Parse(time.RFC3339Nano, updated)
@@ -124,7 +124,19 @@ func listSecrets(ctx context.Context, db secretQuerier, entity, recordID string)
 		}
 		out = append(out, info)
 	}
-	return out, mapError(rows.Err())
+	if err := mapError(rows.Err()); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		recipients, err := secretRecipients(ctx, db, entity, recordID, out[i].Field)
+		if err != nil {
+			return nil, err
+		}
+		for _, recipient := range recipients {
+			out[i].Recipients = append(out[i].Recipients, recipient.ID)
+		}
+	}
+	return out, nil
 }
 
 func getSecret(ctx context.Context, db secretQuerier, entity, recordID, field string) (store.Secret, error) {
@@ -150,7 +162,7 @@ func (t *transaction) ListSecrets(ctx context.Context, entity, recordID string) 
 }
 
 func (d *DB) SecretRecipients(ctx context.Context) ([]string, error) {
-	rows, err := d.reader.QueryContext(ctx, "SELECT DISTINCT recipient FROM record_secret_recipients ORDER BY recipient")
+	rows, err := d.reader.QueryContext(ctx, "SELECT DISTINCT r.recipient FROM record_secret_recipients r JOIN record_secrets s USING(entity,record_id,field) WHERE s.mode='server' ORDER BY r.recipient")
 	if err != nil {
 		return nil, mapError(err)
 	}
@@ -202,6 +214,12 @@ func (t *transaction) CountSecrets(ctx context.Context, entity, field string, te
 	}
 	var count int
 	err := t.conn.QueryRowContext(ctx, query, args...).Scan(&count)
+	return count, mapError(err)
+}
+
+func (t *transaction) CountSecretsByMode(ctx context.Context, entity, field, mode string) (int, error) {
+	var count int
+	err := t.conn.QueryRowContext(ctx, "SELECT count(*) FROM record_secrets WHERE entity=? AND field=? AND mode=?", entity, field, mode).Scan(&count)
 	return count, mapError(err)
 }
 

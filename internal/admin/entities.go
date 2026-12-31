@@ -65,6 +65,7 @@ type result struct {
 	Duplicates       []store.DuplicateGroup `json:"duplicates,omitempty"`
 	HiddenDuplicates bool                   `json:"hidden_duplicates,omitempty"`
 	RemovedSecrets   []secretCount          `json:"removed_secrets,omitempty"`
+	SecretModes      []secretModeCount      `json:"secret_modes,omitempty"`
 	SecretData       *secretDataResult      `json:"secret_data,omitempty"`
 }
 
@@ -72,6 +73,53 @@ type secretCount struct {
 	Field string `json:"field"`
 	Count int    `json:"count"`
 }
+type secretModeCount struct {
+	Field      string `json:"field"`
+	StoredMode string `json:"stored_mode"`
+	Count      int    `json:"count"`
+}
+
+func needsServerKey(e *registry.Entity) bool {
+	for _, field := range e.Secrets {
+		if field.Mode != registry.SecretClient {
+			return true
+		}
+	}
+	return false
+}
+
+func changedSecretModes(ctx context.Context, tx store.Tx, entity string, old, next *registry.Entity) ([]secretModeCount, error) {
+	var out []secretModeCount
+	for field, definition := range next.Secrets {
+		if _, ok := old.Secrets[field]; !ok {
+			continue
+		}
+		newMode := definition.Mode
+		if newMode == "" {
+			newMode = registry.SecretServer
+		}
+		for _, storedMode := range []string{registry.SecretServer, registry.SecretClient} {
+			if storedMode == newMode {
+				continue
+			}
+			count, err := tx.CountSecretsByMode(ctx, entity, field, storedMode)
+			if err != nil {
+				return nil, err
+			}
+			if count > 0 {
+				out = append(out, secretModeCount{Field: field, StoredMode: storedMode, Count: count})
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b secretModeCount) int {
+		if n := strings.Compare(a.Field, b.Field); n != 0 {
+			return n
+		}
+		return strings.Compare(a.StoredMode, b.StoredMode)
+	})
+	return out, nil
+}
+
 type secretDataResult struct {
 	Count    int             `json:"count"`
 	Examples []invalidRecord `json:"examples"`
@@ -328,7 +376,7 @@ func (s service) publish(w http.ResponseWriter, r *http.Request) error {
 				versions = append(versions, map[string]any{"name": e.Name, "version": old.Version})
 				continue
 			}
-			if len(e.Secrets) > 0 && !s.secretsReady {
+			if needsServerKey(e) && !s.secretsReady {
 				return httpx.Fail(422, "Secret fields need secrets.key_file")
 			}
 			removed := []secretCount{}
@@ -574,7 +622,7 @@ func (s service) validate(w http.ResponseWriter, r *http.Request) error {
 	if e.Name != r.PathValue("name") {
 		return httpx.Fail(400, "Entity name mismatch")
 	}
-	if len(e.Secrets) > 0 && !s.secretsReady {
+	if needsServerKey(e) && !s.secretsReady {
 		return httpx.Fail(422, "Secret fields need secrets.key_file")
 	}
 	testDefinitions := make([]*registry.Entity, 0, len(s.c.Entries()))
@@ -621,6 +669,10 @@ func (s service) validate(w http.ResponseWriter, r *http.Request) error {
 				return err
 			}
 			out.RemovedSecrets, err = removedSecrets(r.Context(), tx, e.Name, oldEntity, e)
+			if err != nil {
+				return err
+			}
+			out.SecretModes, err = changedSecretModes(r.Context(), tx, e.Name, oldEntity, e)
 			if err != nil {
 				return err
 			}

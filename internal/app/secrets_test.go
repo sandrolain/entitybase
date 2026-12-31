@@ -45,7 +45,7 @@ func TestRewrapSecrets(t *testing.T) {
 				return err
 			}
 		}
-		return nil
+		return tx.SetSecret(ctx, store.Secret{Entity: "items", RecordID: "client", TenantID: "tenant", Field: "token", Mode: "client", Version: 2, Ciphertext: []byte(`{"opaque":true}`), Recipients: []store.SecretRecipient{{ID: "hpke:0123456789abcdef0123456789abcdef", WrappedKey: []byte("client-wrap")}}})
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -55,8 +55,8 @@ func TestRewrapSecrets(t *testing.T) {
 	keyFile := filepath.Join(dataDir, "keys")
 	writeKeys(t, keyFile, newKey+"\n"+oldKey)
 	c := config.Config{DataDir: dataDir, Secrets: config.SecretsConfig{KeyFile: keyFile}}
-	changed, err := RewrapSecrets(ctx, c)
-	if err != nil || changed != total {
+	changed, skipped, err := RewrapSecrets(ctx, c)
+	if err != nil || changed != total || skipped != 1 {
 		t.Fatalf("RewrapSecrets() = %d, %v; want %d, nil", changed, err, total)
 	}
 	writeKeys(t, keyFile, newKey)
@@ -86,8 +86,20 @@ func TestRewrapSecrets(t *testing.T) {
 			t.Fatalf("open record %s = %q, %v", id, value, err)
 		}
 	}
-	changed, err = RewrapSecrets(ctx, c)
-	if err != nil || changed != 0 {
+	if err := db.WithTx(ctx, func(tx store.Tx) error {
+		got, err := tx.GetSecret(ctx, "items", "client", "token")
+		if err != nil {
+			return err
+		}
+		if got.Mode != "client" || string(got.Ciphertext) != `{"opaque":true}` || len(got.Recipients) != 1 || got.Recipients[0].ID != "hpke:0123456789abcdef0123456789abcdef" || string(got.Recipients[0].WrappedKey) != "client-wrap" {
+			t.Fatalf("rewrap changed client secret: %+v", got)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	changed, skipped, err = RewrapSecrets(ctx, c)
+	if err != nil || changed != 0 || skipped != 1 {
 		t.Fatalf("second RewrapSecrets() = %d, %v; want 0, nil", changed, err)
 	}
 	audit, err := db.ListAudit(ctx, 10)
@@ -125,7 +137,7 @@ func TestRestoreBeforeRotationKeepsOldRecipient(t *testing.T) {
 	keyFile := filepath.Join(dataDir, "keys")
 	writeKeys(t, keyFile, newKey+"\n"+oldKey)
 	c := config.Config{DataDir: dataDir, Secrets: config.SecretsConfig{KeyFile: keyFile}}
-	if _, err := RewrapSecrets(ctx, c); err != nil {
+	if _, _, err := RewrapSecrets(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	if err := Restore(ctx, c, backup); err != nil {
@@ -203,7 +215,7 @@ func TestRewrapSecretsFailuresLeaveRowsUntouched(t *testing.T) {
 				values = newKey
 			}
 			writeKeys(t, keyFile, values)
-			changed, err := RewrapSecrets(ctx, config.Config{DataDir: dataDir, Secrets: config.SecretsConfig{KeyFile: keyFile}})
+			changed, _, err := RewrapSecrets(ctx, config.Config{DataDir: dataDir, Secrets: config.SecretsConfig{KeyFile: keyFile}})
 			if err == nil || changed != 0 {
 				t.Fatalf("RewrapSecrets() = %d, %v; want error and no changes", changed, err)
 			}
@@ -242,7 +254,7 @@ func TestRewrapSecretsFailsWhileDataDirLocked(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = lock.Close() }()
-	if _, err := RewrapSecrets(context.Background(), config.Config{DataDir: dataDir, Secrets: config.SecretsConfig{KeyFile: keyFile}}); err == nil {
+	if _, _, err := RewrapSecrets(context.Background(), config.Config{DataDir: dataDir, Secrets: config.SecretsConfig{KeyFile: keyFile}}); err == nil {
 		t.Fatal("RewrapSecrets succeeded while data directory was locked")
 	}
 }
@@ -275,7 +287,7 @@ func TestRewrapSecretsCancelledDuringScanRollsBack(t *testing.T) {
 	keyFile := filepath.Join(dataDir, "keys")
 	writeKeys(t, keyFile, newKey+"\n"+oldKey)
 	cancel := &cancelAfterDone{Context: context.Background(), done: make(chan struct{}), after: 100}
-	if changed, err := RewrapSecrets(cancel, config.Config{DataDir: dataDir, Secrets: config.SecretsConfig{KeyFile: keyFile}}); err == nil || changed != 0 {
+	if changed, _, err := RewrapSecrets(cancel, config.Config{DataDir: dataDir, Secrets: config.SecretsConfig{KeyFile: keyFile}}); err == nil || changed != 0 {
 		t.Fatalf("RewrapSecrets() = %d, %v; want cancellation and no changes", changed, err)
 	}
 	db, err = sqlite.Open(ctx, databasePath(dataDir), sqlite.Options{})
@@ -338,6 +350,57 @@ func writeKeys(t *testing.T, path, values string) {
 		t.Fatalf("invalid test key: %v", err)
 	}
 	if err := os.WriteFile(path, []byte(values), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBackupRestoreMixedSecretModesWithoutClientKey(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := sqlite.Open(ctx, databasePath(dir), sqlite.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := store.Secret{Entity: "items", RecordID: "server", TenantID: "t", Field: "value", Mode: "server", Version: 2, Ciphertext: []byte("server-ciphertext"), Recipients: []store.SecretRecipient{{ID: "server:key", WrappedKey: []byte("server-wrap")}}}
+	client := store.Secret{Entity: "items", RecordID: "client", TenantID: "t", Field: "value", Mode: "client", Version: 2, Ciphertext: []byte(`{"sealed":true}`), Recipients: []store.SecretRecipient{{ID: "hpke:0123456789abcdef0123456789abcdef", WrappedKey: []byte("client-wrap")}}}
+	if err := db.WithTx(ctx, func(tx store.Tx) error {
+		if err := tx.SetSecret(ctx, server); err != nil {
+			return err
+		}
+		return tx.SetSecret(ctx, client)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	backup := filepath.Join(dir, "backup.db")
+	if err := Backup(ctx, config.Config{DataDir: dir}, backup); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(databasePath(dir)); err != nil {
+		t.Fatal(err)
+	}
+	if err := Restore(ctx, config.Config{DataDir: dir}, backup); err != nil {
+		t.Fatal(err)
+	}
+	db, err = sqlite.Open(ctx, databasePath(dir), sqlite.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	if err := db.WithTx(ctx, func(tx store.Tx) error {
+		for _, want := range []store.Secret{server, client} {
+			got, err := tx.GetSecret(ctx, want.Entity, want.RecordID, want.Field)
+			if err != nil {
+				return err
+			}
+			if got.Mode != want.Mode || string(got.Ciphertext) != string(want.Ciphertext) || len(got.Recipients) != 1 || got.Recipients[0].ID != want.Recipients[0].ID || string(got.Recipients[0].WrappedKey) != string(want.Recipients[0].WrappedKey) {
+				t.Fatalf("restored %s secret = %+v", want.Mode, got)
+			}
+		}
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 }
