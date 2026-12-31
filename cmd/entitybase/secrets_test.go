@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -11,6 +12,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/sandrolain/entitybase/internal/secrets"
 )
 
 type secretRoundTrip func(*http.Request) (*http.Response, error)
@@ -53,6 +56,58 @@ func TestSecretsKeygen(t *testing.T) {
 	}
 }
 
+func TestSecretsClientKeygenAndPublicKey(t *testing.T) {
+	for _, flag := range []string{"--client", "--sign"} {
+		path := filepath.Join(t.TempDir(), "key")
+		out, err := runSecrets([]string{"secrets", "keygen", flag, path}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		keyData, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(keyData) == 0 || strings.Contains(out, strings.TrimSpace(string(keyData))) || !strings.Contains(out, "fingerprint") && strings.Count(out, "\n") < 2 {
+			t.Fatalf("unsafe or incomplete keygen output %q", out)
+		}
+		for _, stream := range []string{out, errString(err)} {
+			if strings.Contains(stream, strings.TrimSpace(string(keyData))) {
+				t.Fatal("private key leaked")
+			}
+		}
+		pubOut, err := runSecrets([]string{"secrets", "public-key", path}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(pubOut, strings.TrimSpace(string(keyData))) {
+			t.Fatal("public-key leaked private key")
+		}
+	}
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
+func TestSecretsClientPublicKeyPrintsAllPrivateEntries(t *testing.T) {
+	h, _ := secrets.GenerateClientHPKESecret()
+	s, _ := secrets.GenerateClientSigningSecret()
+	path := filepath.Join(t.TempDir(), "mixed.keys")
+	if err := os.WriteFile(path, []byte(h.Encode()+"\n"+s.Encode()+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runSecrets([]string{"secrets", "public-key", path}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, h.Public().Encode()) || !strings.Contains(out, s.Public().Encode()) || strings.Contains(out, h.Encode()) || strings.Contains(out, s.Encode()) {
+		t.Fatalf("unexpected public-key output %q", out)
+	}
+}
+
 func TestSecretsSetInputRefusals(t *testing.T) {
 	for _, tc := range []struct{ name, input, flag, want string }{
 		{"empty", "", "", "empty"}, {"invalid utf8", string([]byte{0xff}), "", "UTF-8"},
@@ -76,10 +131,13 @@ func TestSecretsSetUsesTransportAndStripsNewline(t *testing.T) {
 	t.Cleanup(func() { secretTransport = old })
 	var body string
 	secretTransport = secretRoundTrip(func(r *http.Request) (*http.Response, error) {
-		data, _ := io.ReadAll(r.Body)
 		if strings.HasSuffix(r.URL.Path, "/query") {
 			return secretResponse(200, `{"items":[{"id":"id1","revision":3,"data":{"name":"r"}}]}`), nil
 		}
+		if r.Method == http.MethodGet {
+			return secretResponse(200, `{"items":[{"field":"password","mode":"server","stored_mode":"server"}]}`), nil
+		}
+		data, _ := io.ReadAll(r.Body)
 		body = string(data)
 		return secretResponse(204, ""), nil
 	})
@@ -90,6 +148,199 @@ func TestSecretsSetUsesTransportAndStripsNewline(t *testing.T) {
 	if out != "" || body != `{"value":"private-value"}` {
 		t.Fatalf("output %q body %q", out, body)
 	}
+}
+
+func TestSecretsSetSealedRoundTripAndPrecondition(t *testing.T) {
+	identity, err := secrets.GenerateClientHPKESecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := secrets.GenerateClientSigningSecret()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := secrets.SealClient(secrets.ClientBinding{Binding: secrets.Binding{Tenant: "tenant-a", Entity: "things", Record: "id1", Field: "password"}, Label: "r"}, []byte("opened"), []secrets.ClientHPKEPublic{identity.Public()}, signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	open, err := secrets.OpenClient(secrets.ClientBinding{Binding: secrets.Binding{Tenant: "tenant-a", Entity: "things", Record: "id1", Field: "password"}, Label: "r"}, sealed, identity, []secrets.ClientSigningPublic{signer.Public()})
+	if err != nil || string(open) != "opened" {
+		t.Fatalf("OpenClient = %q, %v", open, err)
+	}
+
+	old := secretTransport
+	t.Cleanup(func() { secretTransport = old })
+	queries := 0
+	var gotBody []byte
+	var gotMatch string
+	secretTransport = secretRoundTrip(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/query") {
+			queries++
+			return secretResponse(200, `{"items":[{"id":"id1","revision":7,"data":{"name":"r"}}]}`), nil
+		}
+		if r.Method == http.MethodGet {
+			return secretResponse(200, `{"items":[{"field":"password","mode":"client","recovery":"`+identity.Public().Fingerprint()+`"}]}`), nil
+		}
+		gotBody, _ = io.ReadAll(r.Body)
+		gotMatch = r.Header.Get("If-Match")
+		return secretResponse(http.StatusNoContent, ""), nil
+	})
+	recipientsPath := filepath.Join(t.TempDir(), "recipients")
+	signPath := filepath.Join(t.TempDir(), "signer")
+	_ = os.WriteFile(recipientsPath, []byte(identity.Public().Encode()+"\n"), 0600)
+	_ = os.WriteFile(signPath, []byte(signer.Encode()+"\n"), 0600)
+	_, err = runSecrets([]string{"secrets", "set", "r", "--entity", "things", "--field", "password", "--tenant", "tenant-a", "--recipients", recipientsPath, "--sign-key", signPath}, "ignored")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if queries != 1 || gotMatch != `"7"` {
+		t.Fatalf("queries=%d If-Match=%q", queries, gotMatch)
+	}
+	var body map[string]json.RawMessage
+	if json.Unmarshal(gotBody, &body) != nil || len(body) != 1 || len(body["sealed"]) == 0 {
+		t.Fatalf("body = %s", gotBody)
+	}
+
+	secretTransport = secretRoundTrip(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/query") {
+			return secretResponse(200, `{"items":[{"id":"id1","revision":7,"data":{"name":"r"}}]}`), nil
+		}
+		if r.Method == http.MethodGet {
+			return secretResponse(200, `{"items":[{"field":"password","mode":"server"}]}`), nil
+		}
+		return secretResponse(http.StatusPreconditionFailed, `{"title":"stale"}`), nil
+	})
+	_, err = runSecrets([]string{"secrets", "set", "r", "--entity", "things", "--field", "password"}, "plain")
+	if err == nil || !strings.Contains(err.Error(), "412") {
+		t.Fatalf("412 error = %v", err)
+	}
+}
+
+func TestSecretsSetRejectsClientOptionsForServerFieldAndMissingRecovery(t *testing.T) {
+	identity, _ := secrets.GenerateClientHPKESecret()
+	signer, _ := secrets.GenerateClientSigningSecret()
+	recipientsPath := filepath.Join(t.TempDir(), "recipients")
+	signPath := filepath.Join(t.TempDir(), "signer")
+	_ = os.WriteFile(recipientsPath, []byte(identity.Public().Encode()+"\n"), 0600)
+	_ = os.WriteFile(signPath, []byte(signer.Encode()+"\n"), 0600)
+	old := secretTransport
+	t.Cleanup(func() { secretTransport = old })
+	secretTransport = secretRoundTrip(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/query") {
+			return secretResponse(200, `{"items":[{"id":"id1","revision":1,"data":{"name":"r"}}]}`), nil
+		}
+		return secretResponse(200, `{"items":[{"field":"password","mode":"server"}]}`), nil
+	})
+	_, err := runSecrets([]string{"secrets", "set", "r", "--entity", "things", "--field", "password", "--recipients", recipientsPath, "--sign-key", signPath}, "value")
+	if err == nil || !strings.Contains(err.Error(), "require a client field") {
+		t.Fatalf("server field error = %v", err)
+	}
+
+	secretTransport = secretRoundTrip(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/query") {
+			return secretResponse(200, `{"items":[{"id":"id1","revision":1,"data":{"name":"r"}}]}`), nil
+		}
+		return secretResponse(200, `{"items":[{"field":"password","mode":"client","recovery":"not-present"}]}`), nil
+	})
+	_, err = runSecrets([]string{"secrets", "set", "r", "--entity", "things", "--field", "password", "--recipients", recipientsPath, "--sign-key", signPath}, "value")
+	if err == nil || !strings.Contains(err.Error(), "recovery key fingerprint is missing") {
+		t.Fatalf("missing recovery error = %v", err)
+	}
+}
+
+func TestSecretsExecRejectsHostileAnswersBeforeExec(t *testing.T) {
+	identity, _ := secrets.GenerateClientHPKESecret()
+	signer, _ := secrets.GenerateClientSigningSecret()
+	otherSigner, _ := secrets.GenerateClientSigningSecret()
+	identityPath := filepath.Join(t.TempDir(), "identity")
+	writersPath := filepath.Join(t.TempDir(), "writers")
+	_ = os.WriteFile(identityPath, []byte(identity.Encode()+"\n"), 0600)
+	_ = os.WriteFile(writersPath, []byte(signer.Public().Encode()+"\n"), 0600)
+	binding := secrets.ClientBinding{Binding: secrets.Binding{Tenant: "tenant-a", Entity: "things", Record: "id1", Field: "password"}, Label: "r"}
+	valid, _ := secrets.SealClient(binding, []byte("clear"), []secrets.ClientHPKEPublic{identity.Public()}, signer)
+	tampered := valid
+	tampered.Ciphertext = append([]byte(nil), valid.Ciphertext...)
+	tampered.Ciphertext[0] ^= 0x80
+	badSigner, _ := secrets.SealClient(binding, []byte("clear"), []secrets.ClientHPKEPublic{identity.Public()}, otherSigner)
+	openFlags := " --identity " + identityPath + " --writers " + writersPath
+	tests := []struct{ name, item, flags, want string }{
+		{"swapped id", `{"id":"other","field":"password","value":"x"}`, "", "unexpected item"},
+		{"swapped name", `{"id":"id1","field":"password","value":"x"}`, "", "mismatched id"},
+		{"swapped field", `{"id":"id1","field":"other","value":"x"}`, "", "unexpected item"},
+		{"missing item", "", "", "item count"},
+		{"plain instead of sealed", `{"id":"id1","field":"password","value":"plain"}`, openFlags, "plain secret"},
+		{"tenant mismatch", sealedItem("tenant-b", "id1", "password", valid), openFlags, "could not open"},
+		{"untrusted writer", sealedItem("tenant-a", "id1", "password", badSigner), openFlags, "could not open"},
+		{"altered ciphertext", sealedItem("tenant-a", "id1", "password", tampered), openFlags, "could not open"},
+		{"sealed without identity", sealedItem("tenant-a", "id1", "password", valid), "", "--identity and --writers"},
+	}
+	oldTransport, oldExec := secretTransport, secretExec
+	t.Cleanup(func() { secretTransport, secretExec = oldTransport, oldExec })
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			secretExec = func(string, []string, []string) error { called = true; return nil }
+			secretTransport = secretRoundTrip(func(r *http.Request) (*http.Response, error) {
+				if strings.HasSuffix(r.URL.Path, "/query") && tc.name == "swapped name" {
+					return secretResponse(200, `{"items":[{"id":"id1","revision":1,"data":{"name":"other"}}]}`), nil
+				}
+				if strings.HasSuffix(r.URL.Path, "/query") {
+					return secretResponse(200, `{"items":[{"id":"id1","revision":1,"data":{"name":"r"}}]}`), nil
+				}
+				if strings.HasSuffix(r.URL.Path, "/reveal") {
+					return secretResponse(200, `{"items":[`+tc.item+`]}`), nil
+				}
+				return secretResponse(500, ""), nil
+			})
+			args := []string{"secrets", "exec", "--entity", "things", "--field", "password", "--env", "A=r"}
+			if tc.flags != "" {
+				args = append(args, strings.Fields(tc.flags)...)
+			}
+			args = append(args, "--", "true")
+			_, err := runSecrets(args, "")
+			if err == nil || called || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("called=%v err=%v", called, err)
+			}
+		})
+	}
+}
+
+func TestSecretsExecTriesEveryIdentityKey(t *testing.T) {
+	wrong, _ := secrets.GenerateClientHPKESecret()
+	identity, _ := secrets.GenerateClientHPKESecret()
+	signer, _ := secrets.GenerateClientSigningSecret()
+	identityPath := filepath.Join(t.TempDir(), "identity")
+	writersPath := filepath.Join(t.TempDir(), "writers")
+	_ = os.WriteFile(identityPath, []byte(wrong.Encode()+"\n"+identity.Encode()+"\n"), 0600)
+	_ = os.WriteFile(writersPath, []byte(signer.Public().Encode()+"\n"), 0600)
+	binding := secrets.ClientBinding{Binding: secrets.Binding{Tenant: "tenant-a", Entity: "things", Record: "id1", Field: "password"}, Label: "r"}
+	sealed, _ := secrets.SealClient(binding, []byte("opened"), []secrets.ClientHPKEPublic{identity.Public()}, signer)
+	oldTransport, oldExec := secretTransport, secretExec
+	t.Cleanup(func() { secretTransport, secretExec = oldTransport, oldExec })
+	secretTransport = secretRoundTrip(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/query") {
+			return secretResponse(200, `{"items":[{"id":"id1","revision":1,"data":{"name":"r"}}]}`), nil
+		}
+		b, _ := json.Marshal(sealed)
+		return secretResponse(200, `{"items":[{"id":"id1","field":"password","tenant":"tenant-a","sealed":`+string(b)+`}]}`), nil
+	})
+	called := false
+	secretExec = func(_ string, _ []string, env []string) error {
+		called = true
+		if envValue(env, "A") != "opened" {
+			t.Fatalf("env value %q", envValue(env, "A"))
+		}
+		return errors.New("sentinel")
+	}
+	_, err := runSecrets([]string{"secrets", "exec", "--entity", "things", "--field", "password", "--env", "A=r", "--identity", identityPath, "--writers", writersPath, "--", "true"}, "")
+	if !called || err == nil || err.Error() != "sentinel" {
+		t.Fatalf("called=%v err=%v", called, err)
+	}
+}
+
+func sealedItem(tenant, id, field string, sealed secrets.ClientSealed) string {
+	b, _ := json.Marshal(sealed)
+	return `{"id":"` + id + `","field":"` + field + `","tenant":"` + tenant + `","sealed":` + string(b) + `}`
 }
 
 func TestSecretsExecValidation(t *testing.T) {
@@ -222,5 +473,193 @@ func TestSecretsExecProcessExitCode(t *testing.T) {
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 7 {
 		t.Fatalf("child error = %v", err)
+	}
+}
+
+func TestSecretsRecipientsAddAndRemoveReaders(t *testing.T) {
+	reader, _ := secrets.GenerateClientHPKESecret()
+	added, _ := secrets.GenerateClientHPKESecret()
+	signer, _ := secrets.GenerateClientSigningSecret()
+	binding := clientBinding("tenant-a", "things", "id1", "password", "r")
+	initial, _ := secrets.SealClient(binding, []byte("opened"), []secrets.ClientHPKEPublic{reader.Public()}, signer)
+	identityPath, writersPath := writeClientTestFiles(t, reader.Encode()+"\n", signer.Public().Encode()+"\n")
+	recipientsPath := filepath.Join(t.TempDir(), "recipients")
+	_ = os.WriteFile(recipientsPath, []byte(reader.Public().Encode()+"\n"+added.Public().Encode()+"\n"), 0600)
+	old := secretTransport
+	t.Cleanup(func() { secretTransport = old })
+	var saved secrets.ClientSealed
+	secretTransport = secretRoundTrip(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/query") {
+			return secretResponse(200, `{"items":[{"id":"id1","revision":4,"data":{"name":"r"}}]}`), nil
+		}
+		if r.Method == http.MethodGet {
+			return secretResponse(200, `{"items":[{"field":"password","mode":"client","stored_mode":"client","recovery":"`+reader.Public().Fingerprint()+`"}]}`), nil
+		}
+		if strings.HasSuffix(r.URL.Path, "/reveal") {
+			return secretResponse(200, `{"items":[`+sealedItem("tenant-a", "id1", "password", initial)+`]}`), nil
+		}
+		if r.Method == http.MethodPut {
+			b, _ := io.ReadAll(r.Body)
+			var v struct {
+				Sealed secrets.ClientSealed `json:"sealed"`
+			}
+			_ = json.Unmarshal(b, &v)
+			saved = v.Sealed
+			return secretResponse(204, ""), nil
+		}
+		return secretResponse(500, ""), nil
+	})
+	_, err := runSecrets([]string{"secrets", "recipients", "r", "--entity", "things", "--field", "password", "--identity", identityPath, "--writers", writersPath, "--recipients", recipientsPath}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []secrets.ClientHPKESecret{reader, added} {
+		if got, e := secrets.OpenClient(binding, saved, id, []secrets.ClientSigningPublic{signer.Public()}); e != nil || string(got) != "opened" {
+			t.Fatalf("added reader open: %q, %v", got, e)
+		}
+	}
+	recipientsPath = filepath.Join(t.TempDir(), "recipients2")
+	_ = os.WriteFile(recipientsPath, []byte(added.Public().Encode()+"\n"), 0600)
+	identityPath, writersPath = writeClientTestFiles(t, added.Encode()+"\n", signer.Public().Encode()+"\n")
+	oldSealed := saved
+	secretTransport = secretRoundTrip(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/query") {
+			return secretResponse(200, `{"items":[{"id":"id1","revision":5,"data":{"name":"r"}}]}`), nil
+		}
+		if r.Method == http.MethodGet {
+			return secretResponse(200, `{"items":[{"field":"password","mode":"client","stored_mode":"client","recovery":"`+added.Public().Fingerprint()+`"}]}`), nil
+		}
+		if strings.HasSuffix(r.URL.Path, "/reveal") {
+			return secretResponse(200, `{"items":[`+sealedItem("tenant-a", "id1", "password", oldSealed)+`]}`), nil
+		}
+		if r.Method == http.MethodPut {
+			b, _ := io.ReadAll(r.Body)
+			var v struct {
+				Sealed secrets.ClientSealed `json:"sealed"`
+			}
+			_ = json.Unmarshal(b, &v)
+			saved = v.Sealed
+			return secretResponse(204, ""), nil
+		}
+		return secretResponse(500, ""), nil
+	})
+	_, err = runSecrets([]string{"secrets", "recipients", "r", "--entity", "things", "--field", "password", "--identity", identityPath, "--writers", writersPath, "--recipients", recipientsPath, "--sign-key", filepath.Join(t.TempDir(), "sign")}, "")
+	if err == nil || !strings.Contains(err.Error(), "--sign-key") {
+		t.Fatalf("missing sign key err=%v", err)
+	}
+	signPath := filepath.Join(t.TempDir(), "sign")
+	_ = os.WriteFile(signPath, []byte(signer.Encode()+"\n"), 0600)
+	_, err = runSecrets([]string{"secrets", "recipients", "r", "--entity", "things", "--field", "password", "--identity", identityPath, "--writers", writersPath, "--recipients", recipientsPath, "--sign-key", signPath}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, e := secrets.OpenClient(binding, saved, reader, []secrets.ClientSigningPublic{signer.Public()}); !errors.Is(e, secrets.ErrNoIdentityKey) {
+		t.Fatalf("removed reader still opens: %v", e)
+	}
+}
+
+func writeClientTestFiles(t *testing.T, identity, writers string) (string, string) {
+	t.Helper()
+	idPath, writersPath := filepath.Join(t.TempDir(), "identity"), filepath.Join(t.TempDir(), "writers")
+	if err := os.WriteFile(idPath, []byte(identity), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(writersPath, []byte(writers), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return idPath, writersPath
+}
+
+func TestSecretsRecoverTestRequiresRecoveryIdentity(t *testing.T) {
+	reader, _ := secrets.GenerateClientHPKESecret()
+	recovery, _ := secrets.GenerateClientHPKESecret()
+	signer, _ := secrets.GenerateClientSigningSecret()
+	binding := clientBinding("tenant-a", "things", "id1", "password", "r")
+	sealed, _ := secrets.SealClient(binding, []byte("opened"), []secrets.ClientHPKEPublic{reader.Public(), recovery.Public()}, signer)
+	idPath, writersPath := writeClientTestFiles(t, reader.Encode()+"\n", signer.Public().Encode()+"\n")
+	old := secretTransport
+	t.Cleanup(func() { secretTransport = old })
+	secretTransport = secretRoundTrip(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/query") {
+			return secretResponse(200, `{"items":[{"id":"id1","revision":1,"data":{"name":"r"}}]}`), nil
+		}
+		if r.Method == http.MethodGet {
+			return secretResponse(200, `{"items":[{"field":"password","mode":"client","stored_mode":"client","recovery":"`+recovery.Public().Fingerprint()+`"}]}`), nil
+		}
+		return secretResponse(200, `{"items":[`+sealedItem("tenant-a", "id1", "password", sealed)+`]}`), nil
+	})
+	out, err := runSecrets([]string{"secrets", "recover-test", "r", "--entity", "things", "--field", "password", "--identity", idPath, "--writers", writersPath}, "")
+	if err == nil || !strings.Contains(err.Error(), recovery.Public().Fingerprint()) || strings.Contains(out, "opened") {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+}
+
+func TestSecretsSealMidBatch412ReportsCompletedNames(t *testing.T) {
+	recovery, _ := secrets.GenerateClientHPKESecret()
+	signer, _ := secrets.GenerateClientSigningSecret()
+	recipientsPath, signPath := filepath.Join(t.TempDir(), "recipients"), filepath.Join(t.TempDir(), "sign")
+	_ = os.WriteFile(recipientsPath, []byte(recovery.Public().Encode()+"\n"), 0600)
+	_ = os.WriteFile(signPath, []byte(signer.Encode()+"\n"), 0600)
+	sets := 0
+	old := secretTransport
+	t.Cleanup(func() { secretTransport = old })
+	secretTransport = secretRoundTrip(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/query") {
+			b, _ := io.ReadAll(r.Body)
+			name := "a"
+			if bytes.Contains(b, []byte(`"b"`)) {
+				name = "b"
+			}
+			id := "id" + name
+			return secretResponse(200, `{"items":[{"id":"`+id+`","revision":2,"data":{"name":"`+name+`"}}]}`), nil
+		}
+		if r.Method == http.MethodGet {
+			return secretResponse(200, `{"items":[{"field":"password","mode":"client","stored_mode":"server","recovery":"`+recovery.Public().Fingerprint()+`"}]}`), nil
+		}
+		if strings.HasSuffix(r.URL.Path, "/reveal") {
+			return secretResponse(200, `{"items":[{"id":"ida","field":"password","value":"secret-a"},{"id":"idb","field":"password","value":"secret-b"}]}`), nil
+		}
+		sets++
+		if sets == 2 {
+			return secretResponse(412, `{"title":"stale"}`), nil
+		}
+		return secretResponse(204, ""), nil
+	})
+	_, err := runSecrets([]string{"secrets", "seal", "a", "b", "--entity", "things", "--field", "password", "--recipients", recipientsPath, "--sign-key", signPath}, "")
+	if err == nil || !strings.Contains(err.Error(), "1 of 2 done") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestSecretsSealRejectsSealedValueAndMissingRecovery(t *testing.T) {
+	recovery, _ := secrets.GenerateClientHPKESecret()
+	signer, _ := secrets.GenerateClientSigningSecret()
+	recipientsPath, signPath := filepath.Join(t.TempDir(), "recipients"), filepath.Join(t.TempDir(), "sign")
+	_ = os.WriteFile(recipientsPath, []byte(recovery.Public().Encode()+"\n"), 0600)
+	_ = os.WriteFile(signPath, []byte(signer.Encode()+"\n"), 0600)
+	old := secretTransport
+	t.Cleanup(func() { secretTransport = old })
+	secretTransport = secretRoundTrip(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/query") {
+			return secretResponse(200, `{"items":[{"id":"id1","revision":1,"data":{"name":"r"}}]}`), nil
+		}
+		if r.Method == http.MethodGet {
+			return secretResponse(200, `{"items":[{"field":"password","mode":"client","stored_mode":"server","recovery":"`+recovery.Public().Fingerprint()+`"}]}`), nil
+		}
+		return secretResponse(200, `{"items":[{"id":"id1","field":"password","sealed":{}}]}`), nil
+	})
+	_, err := runSecrets([]string{"secrets", "seal", "r", "--entity", "things", "--field", "password", "--recipients", recipientsPath, "--sign-key", signPath}, "")
+	if err == nil || !strings.Contains(err.Error(), "sealed secret requires") {
+		t.Fatalf("sealed reveal err=%v", err)
+	}
+	secretTransport = secretRoundTrip(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/query") {
+			return secretResponse(200, `{"items":[{"id":"id1","revision":1,"data":{"name":"r"}}]}`), nil
+		}
+		return secretResponse(200, `{"items":[{"field":"password","mode":"client","stored_mode":"server","recovery":"absent"}]}`), nil
+	})
+	_, err = runSecrets([]string{"secrets", "seal", "r", "--entity", "things", "--field", "password", "--recipients", recipientsPath, "--sign-key", signPath}, "")
+	if err == nil || !strings.Contains(err.Error(), "recovery key fingerprint absent") {
+		t.Fatalf("missing recovery err=%v", err)
 	}
 }

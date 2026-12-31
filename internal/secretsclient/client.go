@@ -179,6 +179,9 @@ func (c *Client) Reveal(ctx context.Context, entity, field, nameField string, na
 		if _, ok := out[key]; ok {
 			return nil, errors.New("reveal response: duplicate item")
 		}
+		if len(got.Sealed) != 0 {
+			return nil, errors.New("sealed secret requires --identity and --writers")
+		}
 		if got.Value == nil || *got.Value == "" {
 			return nil, errors.New("reveal response: item without a value")
 		}
@@ -212,6 +215,10 @@ func (c *Client) Set(ctx context.Context, entity, field, nameField, name, value 
 	return c.request(ctx, http.MethodPut, c.path(entity, record.id, "secrets", field), map[string]string{"value": value}, nil, "set", record.etag, value)
 }
 
+func (c *Client) SetRecord(ctx context.Context, entity, field string, record FieldRecord, value string) error {
+	return c.request(ctx, http.MethodPut, c.path(entity, record.ID, "secrets", field), map[string]string{"value": value}, nil, "set", record.ETag, value)
+}
+
 func validateNames(names ...string) error {
 	for _, name := range names {
 		if !validName.MatchString(name) {
@@ -226,9 +233,114 @@ type secretItem struct {
 	Field string `json:"field"`
 }
 type secretValue struct {
-	ID    string  `json:"id"`
-	Field string  `json:"field"`
-	Value *string `json:"value"`
+	ID     string          `json:"id"`
+	Field  string          `json:"field"`
+	Value  *string         `json:"value"`
+	Sealed json.RawMessage `json:"sealed"`
+}
+
+type FieldInfo struct {
+	Field      string   `json:"field"`
+	Set        bool     `json:"set"`
+	Mode       string   `json:"mode"`
+	StoredMode string   `json:"stored_mode"`
+	Recovery   string   `json:"recovery"`
+	Recipients []string `json:"recipients"`
+}
+
+type SealedValue struct {
+	ID     string          `json:"id"`
+	Field  string          `json:"field"`
+	Sealed json.RawMessage `json:"sealed"`
+	Tenant string          `json:"tenant"`
+	Value  *string         `json:"value"`
+}
+
+type FieldRecord struct {
+	ID   string
+	ETag string
+	Info FieldInfo
+}
+
+func (c *Client) Fields(ctx context.Context, entity, id string) ([]FieldInfo, error) {
+	var result struct {
+		Items []FieldInfo `json:"items"`
+	}
+	if err := c.request(ctx, http.MethodGet, c.path(entity, id, "secrets"), nil, &result, "secrets", ""); err != nil {
+		return nil, err
+	}
+	return result.Items, nil
+}
+
+func (c *Client) FieldForName(ctx context.Context, entity, nameField, name, field string) (FieldRecord, error) {
+	ids, err := c.find(ctx, entity, nameField, []string{name})
+	if err != nil {
+		return FieldRecord{}, err
+	}
+	rec := ids[name]
+	if rec.id == "" {
+		return FieldRecord{}, fmt.Errorf("name %q was not found", name)
+	}
+	fields, err := c.Fields(ctx, entity, rec.id)
+	if err != nil {
+		return FieldRecord{}, err
+	}
+	for _, info := range fields {
+		if info.Field == field {
+			return FieldRecord{ID: rec.id, ETag: rec.etag, Info: info}, nil
+		}
+	}
+	return FieldRecord{}, errors.New("secret field was not found")
+}
+
+func (c *Client) RevealSealed(ctx context.Context, entity, field, nameField string, names []string) (map[string]SealedValue, error) {
+	if err := validateNames(entity, field, nameField); err != nil {
+		return nil, err
+	}
+	ids, err := c.find(ctx, entity, nameField, names)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]secretItem, len(names))
+	byID := make(map[string]string, len(names))
+	for i, name := range names {
+		rec := ids[name]
+		if rec.id == "" {
+			return nil, fmt.Errorf("name %q was not found", name)
+		}
+		items[i] = secretItem{rec.id, field}
+		byID[rec.id] = name
+	}
+	var result struct {
+		Items []SealedValue `json:"items"`
+	}
+	if err := c.request(ctx, http.MethodPost, c.path(entity, "secrets", "reveal"), map[string]any{"items": items}, &result, "reveal", ""); err != nil {
+		return nil, err
+	}
+	if len(result.Items) != len(items) {
+		return nil, errors.New("reveal response: item count does not match request")
+	}
+	out := make(map[string]SealedValue, len(items))
+	seen := map[string]bool{}
+	for _, item := range result.Items {
+		name, ok := byID[item.ID]
+		if ok && item.Field == field && len(item.Sealed) == 0 && item.Value != nil {
+			return nil, errors.New("plain secret cannot be opened with --identity")
+		}
+		if !ok || item.Field != field || item.Value != nil || seen[item.ID] {
+			return nil, errors.New("reveal response: invalid item")
+		}
+		if len(item.Sealed) == 0 {
+			return nil, errors.New("plain secret cannot be opened with --identity")
+		}
+		seen[item.ID] = true
+		out[name] = item
+	}
+	return out, nil
+}
+
+func (c *Client) SetSealed(ctx context.Context, entity, field string, record FieldRecord, sealed json.RawMessage) error {
+	return c.request(ctx, http.MethodPut, c.path(entity, record.ID, "secrets", field), map[string]any{"sealed": json.RawMessage(sealed)}, nil, "set", record.ETag)
 }
 
 type foundRecord struct{ id, etag string }
@@ -345,13 +457,18 @@ func httpError(operation string, resp *http.Response, data []byte, secrets ...st
 		Title string `json:"title"`
 	}
 	_ = json.Unmarshal(data, &p)
-	title := p.Title
+	if operation == "reveal" {
+		p.Title = ""
+	}
 	for _, secret := range secrets {
 		if secret != "" {
-			title = strings.ReplaceAll(title, secret, "[redacted]")
+			p.Title = strings.ReplaceAll(p.Title, secret, "[redacted]")
 		}
 	}
-	return fmt.Errorf("%s failed (%d %s): %s", operation, resp.StatusCode, http.StatusText(resp.StatusCode), title)
+	if p.Title == "" {
+		return fmt.Errorf("%s failed (%d %s)", operation, resp.StatusCode, http.StatusText(resp.StatusCode))
+	}
+	return fmt.Errorf("%s failed (%d %s): %s", operation, resp.StatusCode, http.StatusText(resp.StatusCode), p.Title)
 }
 
 func containsSecretItem(items []secretItem, id, field string) bool {

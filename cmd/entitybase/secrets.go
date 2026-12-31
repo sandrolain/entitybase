@@ -31,14 +31,21 @@ var (
 
 func secretsCommand() *cobra.Command {
 	cmd := &cobra.Command{Use: "secrets", Short: "Manage secret fields", Args: cobra.NoArgs}
-	cmd.AddCommand(secretsKeygenCommand(), secretsRewrapCommand(), secretsSetCommand(), secretsExecCommand())
+	cmd.AddCommand(secretsKeygenCommand(), secretsRewrapCommand(), secretsSetCommand(), secretsExecCommand(), secretsPublicKeyCommand(), secretsRecipientsCommand(), secretsSealCommand(), secretsRecoverTestCommand())
 	return cmd
 }
 
 func secretsKeygenCommand() *cobra.Command {
-	return &cobra.Command{
+	var clientKey, signKey bool
+	cmd := &cobra.Command{
 		Use: "keygen <file>", Short: "Create a server key file", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if clientKey && signKey {
+				return errors.New("choose either --client or --sign")
+			}
+			if clientKey || signKey {
+				return writeClientKey(cmd, args[0], signKey)
+			}
 			f, err := os.OpenFile(args[0], os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 			if err != nil {
 				return fmt.Errorf("create key file: %w", err)
@@ -61,6 +68,9 @@ func secretsKeygenCommand() *cobra.Command {
 			return err
 		},
 	}
+	cmd.Flags().BoolVar(&clientKey, "client", false, "create a client identity key")
+	cmd.Flags().BoolVar(&signKey, "sign", false, "create a signing key")
+	return cmd
 }
 
 type secretFlags struct {
@@ -120,9 +130,13 @@ func (f secretFlags) client(cmd *cobra.Command) (*secretsclient.Client, error) {
 func secretsSetCommand() *cobra.Command {
 	f := secretFlags{}
 	var keepNewline bool
+	var recipientsFile, signKeyFile, tenant string
 	cmd := &cobra.Command{Use: "set <name>", Short: "Set a secret field", Args: cobra.ExactArgs(1)}
 	bindSecretFlags(cmd, &f)
 	cmd.Flags().BoolVar(&keepNewline, "keep-newline", false, "keep a final newline in the value")
+	cmd.Flags().StringVar(&recipientsFile, "recipients", "", "file containing recipient public keys")
+	cmd.Flags().StringVar(&signKeyFile, "sign-key", "", "file containing signing secret")
+	cmd.Flags().StringVar(&tenant, "tenant", "", "tenant binding")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		data, err := io.ReadAll(io.LimitReader(cmd.InOrStdin(), maxSecretInput+1))
 		if err != nil {
@@ -151,26 +165,63 @@ func secretsSetCommand() *cobra.Command {
 		}
 		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		if err := client.Set(ctx, f.entity, f.field, f.nameField, args[0], string(data)); err != nil {
-			// A proxy may repeat the request in its answer.
-			if strings.Contains(err.Error(), string(data)) {
-				return errors.New("set secret failed; the answer is hidden because it contains the value")
+		record, err := client.FieldForName(ctx, f.entity, f.nameField, args[0], f.field)
+		if err != nil {
+			return redactSecretError(err, data)
+		}
+		if record.Info.Mode == "client" {
+			if recipientsFile == "" || signKeyFile == "" {
+				return errors.New("client field requires --recipients and --sign-key")
 			}
-			return err
+			recipients, signer, err := clientKeyFiles(recipientsFile, signKeyFile)
+			if err != nil {
+				return err
+			}
+			found := false
+			for _, recipient := range recipients {
+				if recipient.Fingerprint() == record.Info.Recovery {
+					found = true
+				}
+			}
+			if !found {
+				return errors.New("recovery key fingerprint is missing from --recipients")
+			}
+			sealed, err := clientSeal(data, clientBinding(tenant, f.entity, record.ID, f.field, args[0]), recipients, signer)
+			if err != nil {
+				return err
+			}
+			return redactSecretError(client.SetSealed(ctx, f.entity, f.field, record, sealed), data)
+		}
+		if recipientsFile != "" || signKeyFile != "" {
+			return errors.New("--recipients and --sign-key require a client field")
+		}
+		if err := client.SetRecord(ctx, f.entity, f.field, record, string(data)); err != nil {
+			return redactSecretError(err, data)
 		}
 		return nil
 	}
 	return cmd
 }
 
+func redactSecretError(err error, secret []byte) error {
+	if err != nil && len(secret) != 0 && strings.Contains(err.Error(), string(secret)) {
+		return errors.New("set secret failed; the answer is hidden because it contains the value")
+	}
+	return err
+}
+
 func secretsExecCommand() *cobra.Command {
 	f := secretFlags{}
 	var envs []string
+	var identityFile, writersFile, tenant string
 	cmd := &cobra.Command{DisableFlagsInUseLine: true, Use: "exec [flags] --env VARIABLE=name -- command [args...]", Short: "Run a command with secret fields in its environment", Args: cobra.MinimumNArgs(1)}
 	bindSecretFlags(cmd, &f)
 	// Flags after the command belong to it, also without "--".
 	cmd.Flags().SetInterspersed(false)
 	cmd.Flags().StringArrayVar(&envs, "env", nil, "set VARIABLE from a record name (repeatable)")
+	cmd.Flags().StringVar(&identityFile, "identity", "", "client identity key file")
+	cmd.Flags().StringVar(&writersFile, "writers", "", "trusted writer public keys")
+	cmd.Flags().StringVar(&tenant, "tenant", "", "expected tenant binding")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if len(envs) == 0 {
 			return errors.New("at least one --env is required")
@@ -200,6 +251,19 @@ func secretsExecCommand() *cobra.Command {
 		if err != nil {
 			return fmt.Errorf("find command: %w", err)
 		}
+		var identities []secrets.ClientHPKESecret
+		var writers []secrets.ClientSigningPublic
+		if identityFile != "" {
+			if writersFile == "" {
+				return errors.New("sealed secrets require --identity and --writers")
+			}
+			identities, writers, err = loadClientOpenKeys(identityFile, writersFile)
+			if err != nil {
+				return err
+			}
+		} else if writersFile != "" {
+			return errors.New("--writers requires --identity")
+		}
 		client, err := f.client(cmd)
 		if err != nil {
 			return err
@@ -214,7 +278,29 @@ func secretsExecCommand() *cobra.Command {
 				uniqueNames = append(uniqueNames, name)
 			}
 		}
-		values, err := client.Reveal(ctx, f.entity, f.field, f.nameField, uniqueNames)
+		var values map[string]string
+		if identityFile != "" {
+			sealedValues, err := client.RevealSealed(ctx, f.entity, f.field, f.nameField, uniqueNames)
+			if err != nil {
+				return err
+			}
+			values = make(map[string]string, len(sealedValues))
+			for name, item := range sealedValues {
+				if cmd.Flags().Changed("tenant") && item.Tenant != tenant {
+					return errors.New("sealed secret tenant does not match --tenant")
+				}
+				plain, err := clientOpen(item.Sealed, clientBinding(item.Tenant, f.entity, item.ID, f.field, name), identities, writers)
+				if err != nil {
+					return errors.New("could not open sealed secret")
+				}
+				values[name] = string(plain)
+			}
+		} else {
+			values, err = client.Reveal(ctx, f.entity, f.field, f.nameField, uniqueNames)
+			if err == nil && values == nil {
+				return errors.New("sealed secret requires --identity and --writers")
+			}
+		}
 		if err != nil {
 			return err
 		}
