@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -31,6 +32,10 @@ type batchResult struct {
 
 const maxBatchOperations = 100
 
+// maxBatchData limits the stored data that the updates of a batch read and
+// write, since a short patch can address a large record.
+const maxBatchData = 32 << 20
+
 // batchFailure adds the position of the refused operation to its error.
 type batchFailure struct {
 	error
@@ -46,13 +51,22 @@ func (s service) batch(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, r, err)
 		return
 	}
+	// Refuse what the permissions of the entities exclude without taking the
+	// only writer. The transaction checks them again.
+	for i, op := range ops {
+		if err := s.batchAllowed(w, r, s.c.Store, op); err != nil {
+			s.batchError(w, r, &batchFailure{err, i, op})
+			return
+		}
+	}
 	results := make([]batchResult, 0, len(ops))
 	r = withReferenceBudget(r.WithContext(store.WithDeleteBudget(r.Context())))
 	err = s.c.Store.WithTx(r.Context(), func(tx store.Tx) error {
 		// Definitions read here cannot change before the commit.
 		entries := make(map[string]catalog.Entry)
+		data := 0
 		for i, op := range ops {
-			result, err := s.batchOperation(w, r, tx, entries, op)
+			result, err := s.batchOperation(w, r, tx, entries, op, &data)
 			if err != nil {
 				return &batchFailure{err, i, op}
 			}
@@ -60,21 +74,51 @@ func (s service) batch(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
-	var failure *batchFailure
-	if errors.As(err, &failure) {
-		op := failure.op
-		s.auditDenial(r, err, op.entity, op.op, op.id != "")
-		httpx.ErrorWith(w, r, err, map[string]any{"index": failure.index, "entity": op.entity})
-		return
-	}
 	if err != nil {
-		httpx.Error(w, r, err)
+		s.batchError(w, r, err)
 		return
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"results": results})
 }
 
-func (s service) batchOperation(w http.ResponseWriter, r *http.Request, tx store.Tx, entries map[string]catalog.Entry, op batchOperation) (batchResult, error) {
+func (s service) batchError(w http.ResponseWriter, r *http.Request, err error) {
+	var failure *batchFailure
+	if !errors.As(err, &failure) {
+		httpx.Error(w, r, err)
+		return
+	}
+	op := failure.op
+	s.auditDenial(r, err, op.entity, op.op, op.id != "")
+	httpx.ErrorWith(w, r, err, map[string]any{"index": failure.index, "entity": op.entity})
+}
+
+type visibleRecords interface {
+	GetVisibleRecord(context.Context, store.EntitySchema, string, *store.Access) (store.Record, error)
+}
+
+func (s service) batchAllowed(w http.ResponseWriter, r *http.Request, source visibleRecords, op batchOperation) error {
+	e, ok := s.c.Get(op.entity)
+	if !ok || e.Version.Status != "active" {
+		return nil // the transaction reports it
+	}
+	return s.batchAccess(w, r, source, e, op)
+}
+
+func (s service) batchAccess(w http.ResponseWriter, r *http.Request, source visibleRecords, e catalog.Entry, op batchOperation) error {
+	if _, allowed := access(r, e, op.op); allowed {
+		return nil
+	}
+	if op.op != "create" {
+		// A hidden record stays hidden, as in a single request.
+		read, _ := access(r, e, "read")
+		if _, err := source.GetVisibleRecord(r.Context(), e.Schema, op.id, read); err != nil {
+			return err
+		}
+	}
+	return deniedOn(w, r, s.sink, deniedPath(r, op.entity, op.op), op.entity, op.op)
+}
+
+func (s service) batchOperation(w http.ResponseWriter, r *http.Request, tx store.Tx, entries map[string]catalog.Entry, op batchOperation, data *int) (batchResult, error) {
 	result := batchResult{Op: op.op, Entity: op.entity, ID: op.id}
 	e, ok := entries[op.entity]
 	if !ok {
@@ -88,24 +132,20 @@ func (s service) batchOperation(w http.ResponseWriter, r *http.Request, tx store
 		}
 		entries[op.entity] = e
 	}
-	if _, allowed := access(r, e, op.op); !allowed {
-		if op.op != "create" {
-			// A hidden record stays hidden, as in a single request.
-			read, _ := access(r, e, "read")
-			if _, err := tx.GetVisibleRecord(r.Context(), e.Schema, op.id, read); err != nil {
-				return result, err
-			}
-		}
-		return result, deniedOn(w, r, s.sink, deniedPath(r, op.entity, op.op), op.entity, op.op)
+	if err := s.batchAccess(w, r, tx, e, op); err != nil {
+		return result, err
 	}
-	var precondition func(int) error
-	if op.ifMatch != 0 {
-		precondition = func(revision int) error {
-			if revision != op.ifMatch {
-				return httpx.Fail(http.StatusPreconditionFailed, "Precondition Failed")
-			}
-			return nil
+	precondition := func(current store.Record) error {
+		if op.ifMatch != 0 && current.Revision != op.ifMatch {
+			return httpx.Fail(http.StatusPreconditionFailed, "Precondition Failed")
 		}
+		if op.op == "update" {
+			*data += len(current.Data)
+		}
+		if *data > maxBatchData {
+			return httpx.Fail(http.StatusRequestEntityTooLarge, "The records of the batch are too large")
+		}
+		return nil
 	}
 	var rec store.Record
 	var err error
@@ -127,6 +167,7 @@ func (s service) batchOperation(w http.ResponseWriter, r *http.Request, tx store
 		}
 	case "update":
 		rec, _, err = updateMutation(r, tx, e, op.id, precondition, op.patch, false)
+		*data += len(rec.Data)
 		result.Status = http.StatusOK
 	case "delete":
 		result.Status = http.StatusNoContent

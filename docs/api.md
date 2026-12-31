@@ -123,7 +123,7 @@ The status is `201` for a created record, `200` for an updated record or for a c
 
 If one operation is refused, nothing is saved. The answer is the problem of the refused operation, as for a single request, with two more fields: `index`, the position of the operation counted from 0, and `entity`. A wrong `if_match` returns `412`. A malformed request returns `400`.
 
-A batch follows the same access rules, validation, webhooks and trash as single requests. Files and secrets are not part of a batch; use their routes for them. A batch may check at most 1000 references and delete at most 10000 records, including the records that cascades remove. The request body has the normal size limit. A batch counts as one request for the rate limit.
+A batch follows the same access rules, validation, webhooks and trash as single requests. Files and secrets are not part of a batch; use their routes for them. A batch may check at most 1000 references and delete at most 10000 records, including the records that cascades remove. The records that it updates can hold at most 32 MiB in total, counted before and after the change; a larger batch returns `413`. The request body has the normal size limit. A batch counts as one request for the rate limit.
 
 ### Partial updates with JSON Patch
 

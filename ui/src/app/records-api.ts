@@ -39,6 +39,13 @@ export type BatchOperation =
       if_match: number;
       merge: Record<string, unknown>;
     }
+  | {
+      op: "update";
+      entity: string;
+      id: string;
+      if_match: number;
+      json_patch: PatchOperation[];
+    }
   | { op: "delete"; entity: string; id: string; if_match: number };
 
 const PREFIX = "/api/v1/";

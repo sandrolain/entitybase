@@ -106,7 +106,14 @@ export function mergeConflict<T extends Record<string, unknown>>(
           hasR,
           hasL,
         );
-        if (value !== undefined) out[key] = value;
+        // Plain assignment would lose a key named __proto__.
+        if (value !== undefined)
+          Object.defineProperty(out, key, {
+            value,
+            configurable: true,
+            enumerable: true,
+            writable: true,
+          });
       }
       return out;
     }

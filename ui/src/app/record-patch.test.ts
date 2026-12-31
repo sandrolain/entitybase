@@ -83,4 +83,16 @@ describe("record patches", () => {
     expect(JSON.stringify(result.merged)).toContain("9007199254740994");
     expect(result.merged.details).toMatchObject({ safe: "local" });
   });
+  it("keeps a property named __proto__", () => {
+    const parse = (text: string) => JSON.parse(text) as Record<string, unknown>;
+    const result = mergeConflict(
+      parse('{"meta":{"__proto__":{"a":1},"x":1,"y":1}}'),
+      parse('{"meta":{"__proto__":{"a":1},"x":2,"y":1}}'),
+      parse('{"meta":{"__proto__":{"a":1},"x":1,"y":2}}'),
+    );
+    expect(result.conflicts).toEqual([]);
+    expect(JSON.stringify(result.merged)).toBe(
+      '{"meta":{"__proto__":{"a":1},"x":2,"y":2}}',
+    );
+  });
 });

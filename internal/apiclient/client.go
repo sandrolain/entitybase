@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // DefaultResponseLimit fits 50 secrets of 64 KiB, with every byte escaped in JSON.
@@ -308,7 +309,13 @@ func parseHTTPError(status int, data []byte, redact []string) error {
 				s = strings.ReplaceAll(s, v, "[redacted]")
 			}
 		}
-		return s
+		// Errors end in a terminal.
+		return strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return ' '
+			}
+			return r
+		}, s)
 	}
 	p.Title = clean(p.Title)
 	p.Index = scrub(p.Index, clean)

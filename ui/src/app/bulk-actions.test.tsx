@@ -199,4 +199,69 @@ describe("bulk actions", () => {
     ).toBe(true);
     finish(new Response(JSON.stringify({ results: [] })));
   });
+
+  it("sets a checkbox to no without touching it", async () => {
+    const bodies: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        bodies.push(String(init.body));
+        return new Response(JSON.stringify({ results: [] }), {
+          headers: { "Content-Type": "application/json" },
+        });
+      }),
+    );
+    vi.stubGlobal(
+      "confirm",
+      vi.fn(() => true),
+    );
+    const schema = {
+      type: "object",
+      properties: { featured: { type: "boolean" } },
+    };
+    render(
+      <BulkActions {...defaults({ metadata: { ...metadata, schema } })} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Set a field" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).toContain('"merge":{"featured":false}');
+  });
+
+  it("tells a null value from a removed one", async () => {
+    const bodies: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        bodies.push(String(init.body));
+        return new Response(JSON.stringify({ results: [] }), {
+          headers: { "Content-Type": "application/json" },
+        });
+      }),
+    );
+    vi.stubGlobal(
+      "confirm",
+      vi.fn(() => true),
+    );
+    const schema = {
+      type: "object",
+      properties: { level: { enum: ["low", null] } },
+    };
+    render(
+      <BulkActions {...defaults({ metadata: { ...metadata, schema } })} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Set a field" }));
+    const choice = screen.getByLabelText("level") as HTMLSelectElement;
+    const empty = [...choice.options].find((item) => item.text === "null");
+    fireEvent.change(choice, { target: { value: empty?.value } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).toContain(
+      '"json_patch":[{"op":"add","path":"/level","value":null}]',
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Clear the value" }));
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() => expect(bodies).toHaveLength(2));
+    expect(bodies[1]).toContain('"merge":{"level":null}');
+  });
 });

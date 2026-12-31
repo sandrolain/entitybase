@@ -77,11 +77,20 @@ export function BulkActions({
 }) {
   const [field, setField] = useState("");
   const [draft, setDraft] = useState<Record<string, unknown>>({});
+  const [cleared, setCleared] = useState(false);
   const [busy, setBusy] = useState(false);
   const [valid, setValid] = useState(true);
   const running = useRef(false);
   const [failure, setFailure] = useState("");
   const fields = bulkFields(metadata);
+  const choose = (next: string) => {
+    const schema = fields.find((item) => item.name === next)?.schema;
+    setField(next);
+    // An empty checkbox already shows a value: "no".
+    setDraft(schema?.type === "boolean" ? { [next]: false } : {});
+    setCleared(false);
+    setValid(true);
+  };
   const chosen = fields.find((item) => item.name === field);
   const tooMany = selected.length > 100;
   const byId = new Map(records.map((record) => [record.id, record]));
@@ -109,7 +118,14 @@ export function BulkActions({
               entity,
               id,
               if_match: record.revision,
-              merge: { [field]: draft[field] ?? null },
+              // In a merge patch null means "remove": a null value needs an operation.
+              ...(draft[field] === null && !cleared
+                ? {
+                    json_patch: [
+                      { op: "add" as const, path: `/${field}`, value: null },
+                    ],
+                  }
+                : { merge: { [field]: draft[field] ?? null } }),
             },
       );
     }
@@ -181,7 +197,7 @@ export function BulkActions({
             disabled={busy || tooMany || !fields.length}
             onClick={() => {
               setFailure("");
-              setField(field || fields[0]?.name || "");
+              if (!field) choose(fields[0]?.name ?? "");
             }}
           >
             Set a field
@@ -217,11 +233,7 @@ export function BulkActions({
             label="Field"
             value={field}
             options={fields.map((item) => item.name)}
-            onChange={(next) => {
-              setField(next);
-              setDraft({});
-              setValid(true);
-            }}
+            onChange={choose}
           />
           <RecordForm
             metadata={{
@@ -233,27 +245,35 @@ export function BulkActions({
               },
             }}
             value={draft}
-            onChange={setDraft}
+            onChange={(next) => {
+              setCleared(false);
+              setDraft(next);
+            }}
             onValidity={setValid}
             authDisabled={authDisabled}
           />
-          {!chosen.required && (
+          <div className="flex flex-wrap gap-2">
+            {!chosen.required && (
+              <button
+                type="button"
+                className={buttonStyle}
+                onClick={() => {
+                  setCleared(true);
+                  setDraft({ [field]: null });
+                }}
+              >
+                Clear the value
+              </button>
+            )}
             <button
               type="button"
               className={buttonStyle}
-              onClick={() => setDraft({ [field]: null })}
+              disabled={busy || tooMany || !valid || draft[field] === undefined}
+              onClick={() => void send("update")}
             >
-              Clear the value
+              {busy ? "Applying…" : "Apply"}
             </button>
-          )}
-          <button
-            type="button"
-            className={buttonStyle}
-            disabled={busy || tooMany || !valid || draft[field] === undefined}
-            onClick={() => void send("update")}
-          >
-            {busy ? "Applying…" : "Apply"}
-          </button>
+          </div>
         </div>
       )}
       {failure && (

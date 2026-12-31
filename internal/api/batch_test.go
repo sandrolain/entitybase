@@ -136,3 +136,15 @@ func TestBatchStrictDecode(t *testing.T) {
 		f.req(t, f.data, "owner", "POST", "/api/v1/batch", body, "", 400)
 	}
 }
+
+func TestBatchLimitsTheDataOfUpdates(t *testing.T) {
+	f := setup(t, true)
+	f.publish(t, definition, 201)
+	location := f.req(t, f.data, "owner", "POST", "/api/v1/entities/orders", `{"state":"draft","note":"`+strings.Repeat("x", 900_000)+`"}`, "", 201).Header().Get("Location")
+	op := `{"op":"update","entity":"orders","id":"` + location[strings.LastIndex(location, "/")+1:] + `","merge":{}}`
+	batch := func(n int) string {
+		return `{"operations":[` + strings.TrimSuffix(strings.Repeat(op+",", n), ",") + `]}`
+	}
+	f.req(t, f.data, "owner", "POST", "/api/v1/batch", batch(5), "", 200)
+	f.req(t, f.data, "owner", "POST", "/api/v1/batch", batch(100), "", 413)
+}

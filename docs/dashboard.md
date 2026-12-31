@@ -89,6 +89,7 @@ The change is all or nothing. If a record was changed in the meantime, or if you
 
 ## What it does not do
 
+- It does not edit records in browsers released before 2023 for Chrome, or before 2025 for Firefox and Safari, because they could change long numbers. They can still show records.
 - It does not manage users or groups. Your identity provider does that. Entitybase has no user accounts.
 - It does not keep draft versions of records.
 - It does not show anonymous visitors only the published items. A `read` rule of `"public"` opens the whole entity to everyone, with every field. For a list of published items, use a service account with a token and a read rule such as `status = "published"`.

@@ -61,9 +61,9 @@ func TestMutationsShareTransactionAndRollback(t *testing.T) {
 		if err != nil || secondUpdated.Revision != 2 {
 			return errors.New("second update failed")
 		}
-		err = deleteMutation(r, tx, e, second.ID, func(revision int) error {
-			if revision != secondUpdated.Revision {
-				t.Errorf("revision=%d, want %d", revision, secondUpdated.Revision)
+		err = deleteMutation(r, tx, e, second.ID, func(current store.Record) error {
+			if current.Revision != secondUpdated.Revision {
+				t.Errorf("revision=%d, want %d", current.Revision, secondUpdated.Revision)
 			}
 			return nil
 		})

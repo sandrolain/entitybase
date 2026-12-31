@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useBlocker, useNavigate } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 import { buttonStyle } from "../form-controls";
+import { keepsNumbers, OLD_BROWSER } from "../json";
 import { ApiError } from "../request";
 import { ErrorState, LoadingState } from "../states";
 import { getEntityMetadata, getRecordPermissions } from "./data-api";
@@ -110,9 +111,11 @@ export function RecordPage({
   });
   const record = recordQuery.data;
   const metadata = metadataQuery.data;
-  const canEdit = isNew
-    ? metadata?.operations.includes("create")
-    : permissionsQuery.data?.operations.update;
+  const canEdit =
+    keepsNumbers &&
+    (isNew
+      ? metadata?.operations.includes("create")
+      : permissionsQuery.data?.operations.update);
   const [draft, setDraft] = useState<Record<string, unknown> | null>(null);
   const [base, setBase] = useState<Record<string, unknown> | null>(null);
   const [revision, setRevision] = useState<number | null>(null);
@@ -435,6 +438,7 @@ export function RecordPage({
           }}
         />
       )}
+      {!keepsNumbers && <p className="text-sm">{OLD_BROWSER}</p>}
       <div className="flex gap-2">
         {canEdit && (
           <button

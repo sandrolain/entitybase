@@ -33,7 +33,7 @@ The file holds one record per line, after a first line that names the format. Se
 - The command prints the number of records of each entity. It warns when files or secrets were left out, and when records do not match the current schema.
 - The command keeps one entity in memory at a time.
 
-The copy of one entity is consistent. Several entities are read one after the other. If records of different entities must match exactly, stop the writes while you export.
+The copy of one entity shows its records at one moment. If they change all the time, the command says that it could not get such a copy. Several entities are read one after the other. If records of different entities must match exactly, stop the writes while you export.
 
 ## File format
 

@@ -32,8 +32,10 @@ func TestExportTwoPassKeepsNumbersAndAppliesChanges(t *testing.T) {
 		feed++
 		switch feed {
 		case 1:
-			return response(200, `{"cursor":"c1","more":false,"changes":[{"op":"upsert","key":"a","record":{"id":"00000000-0000-7000-8000-000000000001","data":{"n":123456789012345678901234567890}}},{"op":"upsert","key":"b","record":{"id":"00000000-0000-7000-8000-000000000002","data":{"old":true}}}]}`), nil
+			return response(200, `{"cursor":"c0","more":true,"changes":[]}`), nil
 		case 2:
+			return response(200, `{"cursor":"c1","more":false,"changes":[{"op":"upsert","key":"a","record":{"id":"00000000-0000-7000-8000-000000000001","data":{"n":123456789012345678901234567890}}},{"op":"upsert","key":"b","record":{"id":"00000000-0000-7000-8000-000000000002","data":{"old":true}}}]}`), nil
+		case 3:
 			if r.URL.Query().Get("since") != "c1" {
 				t.Fatalf("incremental since = %q", r.URL.Query().Get("since"))
 			}
@@ -131,7 +133,7 @@ func TestExportRetries429ThenSucceeds(t *testing.T) {
 	if _, _, err := collectEntity(context.Background(), client, "tasks"); err != nil {
 		t.Fatal(err)
 	}
-	if feeds != 3 {
+	if feeds != 2 {
 		t.Fatalf("feed requests = %d", feeds)
 	}
 }
@@ -152,6 +154,27 @@ func TestExportRecordRemovedAndRestoredIsWrittenOnce(t *testing.T) {
 	data, err := os.ReadFile(path)
 	if err != nil || strings.Count(string(data), "\n") != 2 || !strings.Contains(string(data), `"list":[]`) {
 		t.Fatalf("err=%v export=%s", err, data)
+	}
+}
+
+func TestExportWarnsWhenRecordsKeepChanging(t *testing.T) {
+	feeds := 0
+	transport := recordsTransport(func(r *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(r.URL.Path, "/metadata") {
+			return response(200, `{}`), nil
+		}
+		feeds++
+		return response(200, fmt.Sprintf(`{"cursor":"c%d","more":%t,"changes":[]}`, feeds, feeds%2 == 1)), nil
+	})
+	client, _ := newRecordsAPIClient("http://127.0.0.1:8080", apiclient.StaticToken(""), transport)
+	var stderr strings.Builder
+	cmd := testCommand()
+	cmd.SetErr(&stderr)
+	if err := exportRecords(context.Background(), cmd, client, filepath.Join(t.TempDir(), "out"), []string{"tasks"}); err != nil {
+		t.Fatal(err)
+	}
+	if feeds != 2*maxExportPasses || !strings.Contains(stderr.String(), "kept changing") {
+		t.Fatalf("feeds=%d output=%s", feeds, stderr.String())
 	}
 }
 

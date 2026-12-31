@@ -33,6 +33,7 @@ func newRecordsAPIClient(server string, token apiclient.TokenSource, transport h
 type exportMetadata struct {
 	Files   []json.RawMessage `json:"files"`
 	Secrets []json.RawMessage `json:"secrets"`
+	moving  bool              // records still changed during the last pass
 }
 
 type exportRecord struct {
@@ -96,6 +97,8 @@ func (c *recordsAPIClient) page(ctx context.Context, entity, since string) (expo
 	return result, err
 }
 
+const maxExportPasses = 10
+
 // exportState is the copy of one entity built from its change feed.
 type exportState struct {
 	cursor  string
@@ -111,11 +114,15 @@ func collectEntity(ctx context.Context, c *recordsAPIClient, entity string) (exp
 			return exportMetadata{}, nil, err
 		}
 		state := exportState{seen: map[string]bool{}, records: map[string]savedExportRecord{}}
-		// The second pass adds what changed while the first one was reading.
-		for range 2 {
-			if err = c.readChanges(ctx, entity, &state); err != nil {
+		// Each answer shows the entity at one moment, so the copy is consistent
+		// when one answer holds all the changes since the previous pass.
+		meta.moving = true
+		for pass := 0; pass < maxExportPasses && meta.moving; pass++ {
+			var pages int
+			if pages, err = c.readChanges(ctx, entity, &state); err != nil {
 				break
 			}
+			meta.moving = pages > 1
 		}
 		if isGone(err) && !restarted {
 			continue
@@ -136,26 +143,26 @@ func collectEntity(ctx context.Context, c *recordsAPIClient, entity string) (exp
 	}
 }
 
-// readChanges applies the pages from the cursor to the last one.
-func (c *recordsAPIClient) readChanges(ctx context.Context, entity string, state *exportState) error {
-	for {
+// readChanges applies the pages from the cursor to the last one, and counts them.
+func (c *recordsAPIClient) readChanges(ctx context.Context, entity string, state *exportState) (int, error) {
+	for pages := 1; ; pages++ {
 		page, err := c.page(ctx, entity, state.cursor)
 		if err != nil {
-			return err
+			return pages, err
 		}
 		if page.Cursor == "" || page.More && page.Cursor == state.cursor {
-			return errors.New("changes cursor did not advance")
+			return pages, errors.New("changes cursor did not advance")
 		}
 		for _, change := range page.Changes {
 			switch {
 			case change.Key == "":
-				return errors.New("changes response has an empty key")
+				return pages, errors.New("changes response has an empty key")
 			case change.Op == "remove":
 				delete(state.records, change.Key)
 			case change.Op != "upsert":
-				return errors.New("invalid operation in changes response")
+				return pages, errors.New("invalid operation in changes response")
 			case change.Record.Data == nil || change.Record.ID == "":
-				return errors.New("invalid record data in changes response")
+				return pages, errors.New("invalid record data in changes response")
 			default:
 				if !state.seen[change.Key] {
 					state.seen[change.Key] = true
@@ -166,7 +173,7 @@ func (c *recordsAPIClient) readChanges(ctx context.Context, entity string, state
 		}
 		state.cursor = page.Cursor
 		if !page.More {
-			return nil
+			return pages, nil
 		}
 	}
 }
@@ -223,6 +230,9 @@ func exportEntity(ctx context.Context, messages io.Writer, client *recordsAPICli
 		}
 	}
 	_, _ = fmt.Fprintf(messages, "%s: %d records written\n", entity, len(records))
+	if meta.moving {
+		_, _ = fmt.Fprintf(messages, "%s: warning: records kept changing during the export, so the file can mix different moments\n", entity)
+	}
 	if len(meta.Files) > 0 {
 		_, _ = fmt.Fprintf(messages, "%s: warning: files are not included\n", entity)
 	}

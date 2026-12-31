@@ -254,7 +254,7 @@ func TestImportGroupLimitsOperations(t *testing.T) {
 		results := strings.TrimSuffix(strings.Repeat(`{"status":201},`, len(body.Operations)), ",")
 		return response(200, `{"results":[`+results+`]}`), nil
 	})
-	if err := sendImport(context.Background(), testCommand(), client, states, "fail"); err != nil {
+	if err := sendImport(context.Background(), testCommand(), client, states, nil, "fail"); err != nil {
 		t.Fatal(err)
 	}
 	if len(batches) != 2 || batches[0] != 100 || batches[1] != 1 {
@@ -326,5 +326,39 @@ func TestImportStopsAfterTheCurrentGroup(t *testing.T) {
 	err := importRecords(ctx, cmd, client, writeImportFile(t, records), 1<<20, "", "fail", false)
 	if err == nil || batches != 1 || !strings.Contains(stderr.String(), "created 100, already present 0, skipped 0, not sent 1") {
 		t.Fatalf("err=%v batches=%d output=%s", err, batches, stderr.String())
+	}
+}
+
+func TestImportGroupLimitsReferences(t *testing.T) {
+	links := make([]any, 11)
+	for i := range links {
+		links[i] = "00000000-0000-7000-8000-000000000001"
+	}
+	records := make([]recordfile.Record, 100)
+	for i := range records {
+		records[i] = recordfile.Record{Entity: "tasks", ID: fmt.Sprintf("00000000-0000-7000-8000-%012d", i+2), Data: map[string]any{"links": links}}
+	}
+	sizes := []int{}
+	client := importClient(t, func(r *http.Request) (*http.Response, error) {
+		var body struct {
+			Operations []json.RawMessage `json:"operations"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		sizes = append(sizes, len(body.Operations))
+		return response(200, `{"results":[`+strings.TrimSuffix(strings.Repeat(`{"status":201},`, len(body.Operations)), ",")+`]}`), nil
+	})
+	relations := map[string][]recordfile.Relation{"tasks": {{Field: "links", TargetEntity: "people", Many: true}}}
+	if err := sendImport(context.Background(), testCommand(), client, records, relations, "fail"); err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(sizes) != "[90 10]" {
+		t.Fatalf("groups=%v", sizes)
+	}
+}
+
+func TestDeleteImportPathKeepsTheEmptyObject(t *testing.T) {
+	data := map[string]any{"profile": map[string]any{"internal": 1}}
+	if !deleteImportPath(data, "profile.internal") || fmt.Sprint(data) != "map[profile:map[]]" || deleteImportPath(data, "profile.internal") {
+		t.Fatalf("data=%v", data)
 	}
 }

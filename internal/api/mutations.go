@@ -87,8 +87,8 @@ func createMutation(r *http.Request, tx store.Tx, e catalog.Entry, input map[str
 }
 
 // updateMutation applies a patch to the stored record. Precondition, when set,
-// receives the revision of a record that the caller can read.
-func updateMutation(r *http.Request, tx store.Tx, e catalog.Entry, id string, precondition func(int) error, patch *recordPatch, admin bool) (store.Record, bool, error) {
+// receives the current record, which the caller can read.
+func updateMutation(r *http.Request, tx store.Tx, e catalog.Entry, id string, precondition func(store.Record) error, patch *recordPatch, admin bool) (store.Record, bool, error) {
 	var restriction *store.Access
 	var old store.Record
 	var err error
@@ -106,7 +106,7 @@ func updateMutation(r *http.Request, tx store.Tx, e catalog.Entry, id string, pr
 		return store.Record{}, false, err
 	}
 	if precondition != nil {
-		if err := precondition(old.Revision); err != nil {
+		if err := precondition(old); err != nil {
 			return store.Record{}, false, err
 		}
 	}
@@ -188,7 +188,7 @@ func updateMutation(r *http.Request, tx store.Tx, e catalog.Entry, id string, pr
 }
 
 // deleteMutation removes a record; the store applies onDelete afterwards.
-func deleteMutation(r *http.Request, tx store.Tx, e catalog.Entry, id string, precondition func(int) error) error {
+func deleteMutation(r *http.Request, tx store.Tx, e catalog.Entry, id string, precondition func(store.Record) error) error {
 	read, _ := access(r, e, "read")
 	rec, err := tx.GetVisibleRecord(r.Context(), e.Schema, id, read)
 	if err != nil {
@@ -199,7 +199,7 @@ func deleteMutation(r *http.Request, tx store.Tx, e catalog.Entry, id string, pr
 		return err
 	}
 	if precondition != nil {
-		if err := precondition(rec.Revision); err != nil {
+		if err := precondition(rec); err != nil {
 			return err
 		}
 	}

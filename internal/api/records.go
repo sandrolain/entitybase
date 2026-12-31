@@ -268,8 +268,8 @@ func Patch(c *catalog.Catalog, w http.ResponseWriter, r *http.Request, e catalog
 			if err := checkVersion(r, tx, e); err != nil {
 				return err
 			}
-			unchanged := func(revision int) error {
-				if revision != rec.Revision {
+			unchanged := func(current store.Record) error {
+				if current.Revision != rec.Revision {
 					return errRetry
 				}
 				return nil
@@ -451,7 +451,7 @@ func (s service) remove(w http.ResponseWriter, r *http.Request, e catalog.Entry)
 			}
 			return s.denied(w, r)
 		}
-		return deleteMutation(r, tx, e, r.PathValue("id"), func(revision int) error { return match(r, revision) })
+		return deleteMutation(r, tx, e, r.PathValue("id"), func(current store.Record) error { return match(r, current.Revision) })
 	})
 	if err == nil {
 		w.WriteHeader(204)

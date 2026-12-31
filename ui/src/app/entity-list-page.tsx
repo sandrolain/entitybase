@@ -7,7 +7,7 @@ import {
   SelectField,
   TextField,
 } from "../form-controls";
-import { parseJson } from "../json";
+import { keepsNumbers, parseJson } from "../json";
 import { EmptyState, ErrorState, LoadingState } from "../states";
 import { BulkActions, titleOf } from "./bulk-actions";
 import { getEntityMetadata, object } from "./data-api";
@@ -323,10 +323,17 @@ export function EntityListPage({
       setLoadingMore(false);
     }
   };
-  const visibleRecords = [
+  // A record that changes while the pages load can appear in two of them.
+  const newest = new Map<string, AppRecord>();
+  for (const record of [
     ...(page?.items ?? []),
     ...(extraPages?.key === listKey ? extraPages.items : []),
-  ];
+  ]) {
+    const prior = newest.get(record.id);
+    if (!prior || prior.revision <= record.revision)
+      newest.set(record.id, record);
+  }
+  const visibleRecords = [...newest.values()];
   const canBulk =
     metadata.operations.includes("update") ||
     metadata.operations.includes("delete");
@@ -503,7 +510,7 @@ export function EntityListPage({
             setExtraPages(null);
             void recordsQuery.refetch();
           }}
-          canUpdate={metadata.operations.includes("update")}
+          canUpdate={keepsNumbers && metadata.operations.includes("update")}
           canDelete={metadata.operations.includes("delete")}
           onSuccess={async (message) => {
             // The pages loaded by hand hold the old revisions.

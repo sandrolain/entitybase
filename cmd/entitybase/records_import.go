@@ -28,6 +28,7 @@ import (
 const defaultImportMaxSize int64 = 256 << 20
 const importBatchRecords = 100
 const importBatchBytes = 1 << 20
+const importBatchReferences = 1000 // limit of the server
 
 type importMetadata struct {
 	Schema    json.RawMessage `json:"schema"`
@@ -187,7 +188,7 @@ func importRecords(ctx context.Context, cmd *cobra.Command, client *recordsAPICl
 	for i, index := range order {
 		ordered[i] = records[index]
 	}
-	return sendImport(ctx, cmd, client, ordered, onExisting)
+	return sendImport(ctx, cmd, client, ordered, relations, onExisting)
 }
 
 func readImportFile(path string, maxSize int64) ([]recordfile.Record, error) {
@@ -293,29 +294,20 @@ func assignedPath(assigned []string, pointer string) bool {
 	return false
 }
 
-func deleteImportPath(root map[string]any, path string) bool {
+// deleteImportPath keeps an object left empty: without it, the server could add
+// the default of the whole object.
+func deleteImportPath(current map[string]any, path string) bool {
 	parts := strings.Split(path, ".")
-	var remove func(map[string]any, []string) (bool, bool)
-	remove = func(current map[string]any, rest []string) (bool, bool) {
-		value, ok := current[rest[0]]
+	for _, part := range parts[:len(parts)-1] {
+		child, ok := current[part].(map[string]any)
 		if !ok {
-			return false, false
+			return false
 		}
-		if len(rest) == 1 {
-			delete(current, rest[0])
-			return true, len(current) == 0
-		}
-		child, ok := value.(map[string]any)
-		if !ok {
-			return false, false
-		}
-		found, empty := remove(child, rest[1:])
-		if found && empty {
-			delete(current, rest[0])
-		}
-		return found, len(current) == 0
+		current = child
 	}
-	found, _ := remove(root, parts)
+	last := parts[len(parts)-1]
+	_, found := current[last]
+	delete(current, last)
 	return found
 }
 
@@ -354,20 +346,21 @@ func writeAssignedCopy(path string, records []recordfile.Record) error {
 	return nil
 }
 
-func sendImport(ctx context.Context, cmd *cobra.Command, client *recordsAPIClient, records []recordfile.Record, onExisting string) error {
+func sendImport(ctx context.Context, cmd *cobra.Command, client *recordsAPIClient, records []recordfile.Record, relations map[string][]recordfile.Relation, onExisting string) error {
 	summary := importSummary{unsent: len(records)}
 	defer func() {
 		_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "created %d, already present %d, skipped %d, not sent %d\n", summary.created, summary.present, summary.skipped, summary.unsent)
 	}()
 	for len(records) > 0 {
-		size, end := 0, 0
+		size, references, end := 0, 0, 0
 		for end < len(records) && end < importBatchRecords {
 			raw, err := json.Marshal(records[end].Data)
 			if err != nil {
 				return err
 			}
 			size += len(raw)
-			if end > 0 && size > importBatchBytes {
+			references += countReferences(records[end], relations)
+			if end > 0 && (size > importBatchBytes || references > importBatchReferences) {
 				break
 			}
 			end++
@@ -381,6 +374,19 @@ func sendImport(ctx context.Context, cmd *cobra.Command, client *recordsAPIClien
 		}
 	}
 	return nil
+}
+
+func countReferences(rec recordfile.Record, relations map[string][]recordfile.Relation) int {
+	count := 0
+	for _, relation := range relations[rec.Entity] {
+		switch value := rec.Data[relation.Field].(type) {
+		case string:
+			count++
+		case []any:
+			count += len(value)
+		}
+	}
+	return count
 }
 
 // sendImportGroup saves the records together, without those that it may skip.
