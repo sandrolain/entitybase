@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sandrolain/entitybase/internal/api"
 	"github.com/sandrolain/entitybase/internal/auth"
+	"github.com/sandrolain/entitybase/internal/config"
 	"github.com/sandrolain/entitybase/internal/httpx"
 	"github.com/sandrolain/entitybase/internal/store"
 )
@@ -130,19 +131,74 @@ func TestTrashAPIAuthorizationPaginationRestoreAndPurge(t *testing.T) {
 	}
 }
 
+func TestTrashTitlesFollowReadAccess(t *testing.T) {
+	f := setup(t, true)
+	definitionWithTitle := `{"name":"orders","trash":{},"display":{"title":"owner"},"schema":{"type":"object","required":["owner"],"properties":{"owner":{"type":"string"}}},"rules":{"read":"owner = $auth.sub","create":"owner = $auth.sub","delete":"owner = $auth.sub","restore":"$auth.roles contains \"writer\""}}`
+	f.publish(t, definitionWithTitle, 201)
+	location := f.req(t, f.data, "owner", "POST", base, `{"owner":"alice"}`, "", 201).Header().Get("Location")
+	f.req(t, f.data, "owner", "DELETE", location, "", "", 204)
+	var page struct {
+		Items []struct {
+			Title string `json:"title"`
+		} `json:"items"`
+	}
+	read := func(user string) string {
+		t.Helper()
+		page = struct {
+			Items []struct {
+				Title string `json:"title"`
+			} `json:"items"`
+		}{}
+		w := f.req(t, f.data, user, "GET", trashPath, "", "", 200)
+		if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil || len(page.Items) != 1 {
+			t.Fatalf("trash response: %s (%v)", w.Body, err)
+		}
+		return page.Items[0].Title
+	}
+	if got := read("other"); got != "" {
+		t.Fatalf("restore-only caller received title %q", got)
+	}
+	if got := read("owner"); got != "alice" {
+		t.Fatalf("readable caller got title %q", got)
+	}
+	if got := f.req(t, f.data, "otherTenant", "GET", trashPath, "", "", 200).Body.String(); !strings.Contains(got, `"items":[]`) {
+		t.Fatalf("other tenant received a trash item: %s", got)
+	}
+	cfg := config.DefaultAuthConfig()
+	cfg.Disabled = true
+	verifier, err := auth.New(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disabled := api.Handler(1<<20, verifier, f.catalog)
+	w := f.req(t, disabled, "", "GET", trashPath, "", "", 200)
+	if !strings.Contains(w.Body.String(), `"title":"alice"`) {
+		t.Fatalf("disabled authentication title: %s", w.Body)
+	}
+
+	// A removed display declaration must stop exposing historical title data.
+	f.req(t, f.admin, "admin", "PUT", adminBase+"/orders", strings.Replace(definitionWithTitle, `,"display":{"title":"owner"}`, "", 1), "", 200)
+	if got := read("owner"); got != "" {
+		t.Fatalf("title remained after display.title was removed: %q", got)
+	}
+}
+
 func TestTrashCascadeAndRelatedRestoreRule(t *testing.T) {
 	f := setup(t, true)
-	orders := strings.Replace(relatedOrders, `"rules":{`, `"trash":{},"rules":{"restore":"customer.owner = $auth.sub",`, 1)
+	orders := strings.Replace(relatedOrders, `"rules":{`, `"trash":{},"display":{"title":"note"},"rules":{"restore":"customer.owner = $auth.sub",`, 1)
 	f.req(t, f.admin, "admin", "POST", "/_admin/v1/apply", "["+orders+","+customerDefinition+"]", "", 200)
 	const child = "/api/v1/entities/invoices"
 	f.publish(t, `{"name":"invoices","trash":{},"schema":{"type":"object","properties":{"order":{"type":"string"}}},"relations":{"order":{"entity":"orders","kind":"one","onDelete":"cascade"}},"rules":{"read":"order != null","create":"order != null","restore":"$auth.sub = \"bob\""}}`, 201)
 	customer := f.req(t, f.data, "owner", "POST", customers, "{}", "", 201).Header().Get("Location")
-	order := f.req(t, f.data, "owner", "POST", base, fmt.Sprintf(`{"customer":%q}`, strings.TrimPrefix(customer, customers+"/")), "", 201).Header().Get("Location")
+	order := f.req(t, f.data, "owner", "POST", base, fmt.Sprintf(`{"customer":%q,"note":"related title"}`, strings.TrimPrefix(customer, customers+"/")), "", 201).Header().Get("Location")
 	invoice := f.req(t, f.data, "owner", "POST", child, fmt.Sprintf(`{"order":%q}`, strings.TrimPrefix(order, base+"/")), "", 201).Header().Get("Location")
 	f.req(t, f.data, "owner", "DELETE", order, "", "", 204)
 	f.req(t, f.data, "owner", "GET", invoice, "", "", 404)
 
 	group, _ := trashPage(t, f, "owner", "", order)
+	if got := f.req(t, f.data, "owner", "GET", trashPath, "", "", 200).Body.String(); !strings.Contains(got, `"title":"related title"`) {
+		t.Fatalf("related live record did not allow title: %s", got)
+	}
 	trashPage(t, f, "other", "")
 	trashPage(t, f, "otherTenant", "")
 	root := trashPath + "/" + group
@@ -158,6 +214,9 @@ func TestTrashCascadeAndRelatedRestoreRule(t *testing.T) {
 	// Change the related operand after deletion. Authorization follows the current target.
 	replaceExpandData(t, f, "customers", strings.TrimPrefix(customer, customers+"/"), `{"owner":"bob"}`, 0)
 	f.req(t, f.data, "owner", "POST", root+"/restore", "", "", 404)
+	if got, _ := trashPage(t, f, "other", "", order); got != group {
+		t.Fatalf("related live record did not expose the title to its new reader")
+	}
 	f.req(t, f.data, "other", "POST", root+"/restore", "", "", 200)
 	f.req(t, f.data, "other", "GET", invoice, "", "", 200)
 }

@@ -73,6 +73,16 @@ func trashListSQL(q store.TrashQuery, now time.Time) (string, []any, error) {
 	if err != nil {
 		return "", nil, err
 	}
+	readable := ""
+	var readArgs []any
+	if q.ReadEnabled {
+		read, values, err := (compiler{}).compileScopedAccess(q.Schema, q.Read, nil, true, false)
+		if err != nil {
+			return "", nil, err
+		}
+		readable = ",CASE WHEN trash_expires_at>? AND (" + read + ") THEN 1 ELSE 0 END"
+		readArgs = append([]any{stamp(now)}, values...)
+	}
 
 	// Bound the index walk before testing expiry or any authorization rule.
 	// The root marker excludes cascade members and sync-only tombstones.
@@ -95,11 +105,13 @@ func trashListSQL(q store.TrashQuery, now time.Time) (string, []any, error) {
 	}
 	stmt := "WITH candidates AS MATERIALIZED (" + candidates + " ORDER BY deleted_at,trash_root_group LIMIT ?)" +
 		" SELECT record_id,revision,schema_version,CASE WHEN trash_expires_at>? AND (" + access + ") THEN data END," +
-		" created_at,updated_at,invalid_since,tenant_id,seq,deleted_at,trash_expires_at,group_id FROM (" +
+		" created_at,updated_at,invalid_since,tenant_id,seq,deleted_at,trash_expires_at,group_id" + readable + " FROM (" +
 		" SELECT " + trashRecordColumns + ",deleted_at,trash_expires_at,group_id FROM candidates" +
 		" CROSS JOIN tombstones ON tombstones.seq=candidates.seq CROSS JOIN trash_records ON trash_records.seq=candidates.seq" +
 		") AS " + tbl + " ORDER BY deleted_at,group_id"
-	return stmt, append(append(params, trashScanLimit, stamp(now)), args...), nil
+	values := append(append(params, trashScanLimit, stamp(now)), args...)
+	values = append(values, readArgs...)
+	return stmt, values, nil
 }
 
 func (t *transaction) ListTrash(ctx context.Context, q store.TrashQuery) (store.TrashPage, error) {
@@ -132,10 +144,16 @@ func listTrash(ctx context.Context, db querier, q store.TrashQuery) (store.Trash
 	size, scanned := 0, 0
 	var last string
 	for rows.Next() {
-		r, err := scanTrashRoot(rows)
+		var readable bool
+		var extra []any
+		if q.ReadEnabled {
+			extra = []any{&readable}
+		}
+		r, err := scanTrashRoot(rows, extra...)
 		if err != nil {
 			return page, err
 		}
+		r.Readable = readable
 		if r.Data != nil {
 			if len(page.Roots) == q.Limit || (size > 0 && size+len(r.Data) > pageDataLimit) {
 				page.Next = last
@@ -153,9 +171,9 @@ func listTrash(ctx context.Context, db querier, q store.TrashQuery) (store.Trash
 	return page, mapError(rows.Err())
 }
 
-func scanTrashRoot(row scanner) (root store.TrashRoot, err error) {
+func scanTrashRoot(row scanner, extra ...any) (root store.TrashRoot, err error) {
 	var deleted, expires string
-	root.Record, err = recordScan(row, &deleted, &expires, &root.GroupID)
+	root.Record, err = recordScan(row, append([]any{&deleted, &expires, &root.GroupID}, extra...)...)
 	if err != nil {
 		return root, err
 	}

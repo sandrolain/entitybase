@@ -522,6 +522,7 @@ func describeTrash(op, response map[string]any, method string) {
 	stamp := map[string]any{"type": "string", "format": "date-time"}
 	item := map[string]any{"type": "object", "required": []string{"id", "record_id", "deleted_at", "expires_at"}, "properties": map[string]any{
 		"id": groupID, "record_id": map[string]any{"type": "string", "format": "uuid"}, "deleted_at": stamp, "expires_at": stamp,
+		"title": map[string]any{"type": "string", "description": "Display title when the caller may read the deleted record."},
 	}}
 	response["content"] = map[string]any{"application/json": map[string]any{"schema": map[string]any{
 		"type": "object", "required": []string{"items", "next_cursor"}, "properties": map[string]any{
