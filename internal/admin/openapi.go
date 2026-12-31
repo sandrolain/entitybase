@@ -48,6 +48,8 @@ func register(m *http.ServeMux, st store.Store, c *catalog.Catalog, verifier *au
 		{"POST", base + "/{name}/validate", "validateEntity", s.validate},
 		{"GET", base + "/{name}/invalid", "listInvalid", s.invalid},
 		{"GET", base + "/{name}/explain", "explainQuery", s.explain},
+		{"GET", base + "/{name}/permissions", "describePermissions", s.permissions},
+		{"POST", base + "/{name}/permissions/test", "testPermissions", s.testPermissions},
 		{"PATCH", base + "/{name}/records/{id}", "correctRecord", s.patch},
 		{"POST", "/_admin/v1/apply", "applyEntities", s.publish},
 	}
@@ -80,6 +82,10 @@ func register(m *http.ServeMux, st store.Store, c *catalog.Catalog, verifier *au
 					}
 				}
 			}
+		}
+		if route.id == "testPermissions" {
+			maxItems, maxLength, minLength := 50, 200, 1
+			op.RequestBody = &huma.RequestBody{Required: true, Content: map[string]*huma.MediaType{"application/json": {Schema: &huma.Schema{Type: "object", Required: []string{"roles"}, Properties: map[string]*huma.Schema{"roles": {Type: "array", MaxItems: &maxItems, Items: &huma.Schema{Type: "string", MinLength: &minLength, MaxLength: &maxLength}}}}}}}
 		}
 		if route.id == "applyEntities" || route.id == "publishEntity" {
 			op.Parameters = append(op.Parameters, &huma.Param{Name: "force", In: "query", Schema: &huma.Schema{Type: "boolean"}})
