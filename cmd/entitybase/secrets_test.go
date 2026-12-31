@@ -262,6 +262,15 @@ func TestSecretsExecRejectsHostileAnswersBeforeExec(t *testing.T) {
 	tampered.Ciphertext = append([]byte(nil), valid.Ciphertext...)
 	tampered.Ciphertext[0] ^= 0x80
 	badSigner, _ := secrets.SealClient(binding, []byte("clear"), []secrets.ClientHPKEPublic{identity.Public()}, otherSigner)
+	movedTo := func(change func(*secrets.ClientBinding)) secrets.ClientSealed {
+		b := binding
+		change(&b)
+		sealed, err := secrets.SealClient(b, []byte("clear"), []secrets.ClientHPKEPublic{identity.Public()}, signer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sealed
+	}
 	openFlags := " --identity " + identityPath + " --writers " + writersPath
 	tests := []struct{ name, item, flags, want string }{
 		{"swapped id", `{"id":"other","field":"password","value":"x"}`, "", "unexpected item"},
@@ -269,9 +278,13 @@ func TestSecretsExecRejectsHostileAnswersBeforeExec(t *testing.T) {
 		{"swapped field", `{"id":"id1","field":"other","value":"x"}`, "", "unexpected item"},
 		{"missing item", "", "", "item count"},
 		{"plain instead of sealed", `{"id":"id1","field":"password","value":"plain"}`, openFlags, "plain secret"},
-		{"tenant mismatch", sealedItem("tenant-b", "id1", "password", valid), openFlags, "could not open"},
-		{"untrusted writer", sealedItem("tenant-a", "id1", "password", badSigner), openFlags, "could not open"},
-		{"altered ciphertext", sealedItem("tenant-a", "id1", "password", tampered), openFlags, "could not open"},
+		{"tenant mismatch", sealedItem("tenant-b", "id1", "password", valid), openFlags, "altered or moved"},
+		{"untrusted writer", sealedItem("tenant-a", "id1", "password", badSigner), openFlags, "untrusted writer"},
+		{"altered ciphertext", sealedItem("tenant-a", "id1", "password", tampered), openFlags, "altered or moved"},
+		{"value of another record", sealedItem("tenant-a", "id1", "password", movedTo(func(b *secrets.ClientBinding) { b.Record = "id2" })), openFlags, "altered or moved"},
+		{"value of another name", sealedItem("tenant-a", "id1", "password", movedTo(func(b *secrets.ClientBinding) { b.Label = "other" })), openFlags, "altered or moved"},
+		{"value of another field", sealedItem("tenant-a", "id1", "password", movedTo(func(b *secrets.ClientBinding) { b.Field = "other" })), openFlags, "altered or moved"},
+		{"value of another entity", sealedItem("tenant-a", "id1", "password", movedTo(func(b *secrets.ClientBinding) { b.Entity = "other" })), openFlags, "altered or moved"},
 		{"sealed without identity", sealedItem("tenant-a", "id1", "password", valid), "", "--identity and --writers"},
 	}
 	oldTransport, oldExec := secretTransport, secretExec

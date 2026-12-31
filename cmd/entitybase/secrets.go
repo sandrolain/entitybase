@@ -287,11 +287,11 @@ func secretsExecCommand() *cobra.Command {
 			values = make(map[string]string, len(sealedValues))
 			for name, item := range sealedValues {
 				if cmd.Flags().Changed("tenant") && item.Tenant != tenant {
-					return errors.New("sealed secret tenant does not match --tenant")
+					return fmt.Errorf("secret %q belongs to another tenant than --tenant", name)
 				}
 				plain, err := clientOpen(item.Sealed, clientBinding(item.Tenant, f.entity, item.ID, f.field, name), identities, writers)
 				if err != nil {
-					return errors.New("could not open sealed secret")
+					return err
 				}
 				values[name] = string(plain)
 			}
