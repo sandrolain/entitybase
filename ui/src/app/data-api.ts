@@ -36,6 +36,7 @@ export interface EntityMetadata {
   unindexed: boolean;
   trash: boolean;
   operations: string[];
+  assigned?: string[];
 }
 export interface RecordPermissions {
   operations: {
@@ -128,7 +129,8 @@ export function validateMetadata(value: unknown): EntityMetadata {
     ) ||
     typeof value.unindexed !== "boolean" ||
     typeof value.trash !== "boolean" ||
-    !strings(value.operations)
+    !strings(value.operations) ||
+    (value.assigned !== undefined && !strings(value.assigned))
   )
     throw new Error("Invalid entity metadata response");
   return value as unknown as EntityMetadata;

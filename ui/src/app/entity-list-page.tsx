@@ -1,4 +1,4 @@
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -9,6 +9,7 @@ import {
 } from "../form-controls";
 import { parseJson } from "../json";
 import { EmptyState, ErrorState, LoadingState } from "../states";
+import { BulkActions, titleOf } from "./bulk-actions";
 import { getEntityMetadata, object } from "./data-api";
 import {
   columnsFor,
@@ -188,6 +189,9 @@ export function EntityListPage({
       getEntityMetadata(entity, { signal, authDisabled }),
   });
   const metadata = metadataQuery.data;
+  const queryClient = useQueryClient();
+  const [selected, setSelected] = useState<string[]>([]);
+  const [announcement, setAnnouncement] = useState("");
   const relatedMetadata = useQueries({
     queries: (metadata?.relations ?? [])
       .filter((relation) => relation.accessible)
@@ -229,6 +233,18 @@ export function EntityListPage({
     enabled: Boolean(metadata?.operations.includes("read")),
   });
   const page = recordsQuery.data;
+  const loadedIds = [
+    ...(page?.items ?? []),
+    ...(extraPages?.key === listKey ? extraPages.items : []),
+  ].map((record) => record.id);
+  const loadedIdentity = JSON.stringify(loadedIds);
+  useEffect(() => {
+    setSelected((prior) => (listKey ? [] : prior));
+  }, [listKey]);
+  useEffect(() => {
+    const ids = new Set(JSON.parse(loadedIdentity) as string[]);
+    setSelected((prior) => prior.filter((id) => ids.has(id)));
+  }, [loadedIdentity]);
 
   if (metadataQuery.isPending) return <LoadingState label="Loading entity…" />;
   if (metadataQuery.error)
@@ -311,6 +327,15 @@ export function EntityListPage({
     ...(page?.items ?? []),
     ...(extraPages?.key === listKey ? extraPages.items : []),
   ];
+  const canBulk =
+    metadata.operations.includes("update") ||
+    metadata.operations.includes("delete");
+  const allSelected =
+    visibleRecords.length > 0 &&
+    visibleRecords.every((record) => selected.includes(record.id));
+  const someSelected = selected.length > 0 && !allSelected;
+  const toggleAll = (checked: boolean) =>
+    setSelected(checked ? visibleRecords.map((record) => record.id) : []);
   const relationByField = new Map(
     metadata.relations.map((relation) => [relation.field, relation]),
   );
@@ -466,6 +491,37 @@ export function EntityListPage({
           />
         )}
       </div>
+      {canBulk && selected.length > 0 && (
+        <BulkActions
+          entity={entity}
+          metadata={metadata}
+          records={visibleRecords}
+          selected={selected}
+          onClear={() => setSelected([])}
+          authDisabled={authDisabled}
+          reload={() => {
+            setExtraPages(null);
+            void recordsQuery.refetch();
+          }}
+          canUpdate={metadata.operations.includes("update")}
+          canDelete={metadata.operations.includes("delete")}
+          onSuccess={async (message) => {
+            // The pages loaded by hand hold the old revisions.
+            setExtraPages(null);
+            void queryClient.invalidateQueries({
+              queryKey: ["app", "record", entity],
+            });
+            await queryClient.invalidateQueries({
+              queryKey: ["app", "records", entity],
+            });
+            setSelected([]);
+            setAnnouncement(message);
+          }}
+        />
+      )}
+      <div className="sr-only" role="status" aria-live="polite">
+        {announcement}
+      </div>
       {recordsQuery.isPending ? (
         <LoadingState label="Loading records…" />
       ) : recordsQuery.error ? (
@@ -491,6 +547,19 @@ export function EntityListPage({
             <table className="w-full min-w-[36rem] border-collapse text-left text-sm">
               <thead className="bg-muted/50">
                 <tr>
+                  {canBulk && (
+                    <th scope="col" className="px-3 py-2">
+                      <input
+                        type="checkbox"
+                        aria-label="Select all loaded records"
+                        checked={allSelected}
+                        ref={(node) => {
+                          if (node) node.indeterminate = someSelected;
+                        }}
+                        onChange={(event) => toggleAll(event.target.checked)}
+                      />
+                    </th>
+                  )}
                   {columns.map((column) => (
                     <th
                       key={column}
@@ -505,6 +574,22 @@ export function EntityListPage({
               <tbody>
                 {visibleRecords.map((record) => (
                   <tr key={record.id} className="border-t">
+                    {canBulk && (
+                      <td className="px-3 py-2">
+                        <input
+                          type="checkbox"
+                          aria-label={`Select ${titleOf(record, metadata)}`}
+                          checked={selected.includes(record.id)}
+                          onChange={(event) =>
+                            setSelected((prior) =>
+                              event.target.checked
+                                ? [...prior, record.id]
+                                : prior.filter((id) => id !== record.id),
+                            )
+                          }
+                        />
+                      </td>
+                    )}
                     {columns.map((column, i) => {
                       const fieldSchema = fields.find(
                         (field) => field.name === column,

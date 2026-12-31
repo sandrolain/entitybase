@@ -148,6 +148,92 @@ describe("entity list helpers", () => {
 });
 
 describe("entity list page", () => {
+  it("selects loaded rows by title and shows a mixed header checkbox", async () => {
+    const permitted = { ...metadata, operations: ["read", "update", "delete"] };
+    const fetcher = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === "/api/v1/entities")
+        return new Response(
+          JSON.stringify({
+            items: [{ name: "tasks", label: "Tasks", operations: ["read"] }],
+          }),
+        );
+      if (path.endsWith("/metadata"))
+        return new Response(JSON.stringify(permitted));
+      const request = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(
+        JSON.stringify({
+          ...(request.search
+            ? { items: [], next_cursor: "", total: 0 }
+            : {
+                items: [
+                  {
+                    id: "1",
+                    revision: 1,
+                    schema_version: 1,
+                    created_at: "",
+                    updated_at: "",
+                    data: { title: "First" },
+                  },
+                  {
+                    id: "2",
+                    revision: 2,
+                    schema_version: 1,
+                    created_at: "",
+                    updated_at: "",
+                    data: { title: "Second" },
+                  },
+                ],
+                next_cursor: "",
+                total: 2,
+              }),
+        }),
+      );
+    });
+    vi.stubGlobal("fetch", fetcher);
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const router = createAppRouter(
+      {
+        config: { auth_disabled: true } as never,
+        manager: null,
+        queryClient: client,
+      },
+      createMemoryHistory({ initialEntries: ["/e/tasks"] }),
+    );
+    render(
+      <QueryClientProvider client={client}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+    const first = await screen.findByRole("checkbox", { name: "Select First" });
+    expect(
+      screen.getByRole("checkbox", { name: "Select all loaded records" }),
+    ).toBeTruthy();
+    fireEvent.click(first);
+    const all = screen.getByRole("checkbox", {
+      name: "Select all loaded records",
+    }) as HTMLInputElement;
+    expect(all.indeterminate).toBe(true);
+    expect(screen.getByText("1 selected")).toBeTruthy();
+    fireEvent.click(all);
+    expect(screen.getByText("2 selected")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Clear" }));
+    expect(screen.queryByText("2 selected")).toBeNull();
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Select all loaded records" }),
+    );
+    fireEvent.change(
+      screen.getByRole("searchbox", { name: "Search records" }),
+      { target: { value: "gone" } },
+    );
+    expect(
+      await screen.findByRole("heading", { name: "No matching records" }),
+    ).toBeTruthy();
+    expect(screen.queryByText("2 selected")).toBeNull();
+    client.clear();
+  });
+
   it("loads readable records, sends count and expand, and shows authorized commands", async () => {
     expect(() => validateMetadata(metadata)).not.toThrow();
     const fetcher = vi.fn(async (path: string, init?: RequestInit) => {

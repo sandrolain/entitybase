@@ -31,6 +31,15 @@ export interface PatchOperation {
   path: string;
   value?: unknown;
 }
+export type BatchOperation =
+  | {
+      op: "update";
+      entity: string;
+      id: string;
+      if_match: number;
+      merge: Record<string, unknown>;
+    }
+  | { op: "delete"; entity: string; id: string; if_match: number };
 
 const PREFIX = "/api/v1/";
 
@@ -133,6 +142,23 @@ export function deleteRecord(
     recordPath(entity, id),
     PREFIX,
     { method: "DELETE", ifMatch: revision },
+    options,
+  );
+}
+
+export function batchRecords(
+  operations: BatchOperation[],
+  options: ApiOptions = {},
+): Promise<{ results: unknown[] }> {
+  if (!operations.length || operations.length > 100)
+    throw new Error("A batch must contain between 1 and 100 operations");
+  return apiWrite(
+    "/api/v1/batch",
+    PREFIX,
+    {
+      method: "POST",
+      json: JSON.stringify({ operations }),
+    },
     options,
   );
 }
