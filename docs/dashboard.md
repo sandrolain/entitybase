@@ -66,7 +66,7 @@ The dashboard shows only what the account may use.
 - **Entities:** the sidebar lists each active entity that allows at least one operation to the account: read, create, update, delete, restore or reveal. An entity without any allowed operation is not listed. The sidebar shows the label of the entity, as set in [`display`](definitions.md#top-level-keys).
 - **Records:** a table with the columns and the title of `display`. Related records show their title when the account may read them.
 - **Search, filters and order:** search appears when the entity declares [`search`](definitions.md). Filters and order use the first field of each index, the relations and the dates, as [the API does](api.md#list-parameters). They are part of the page address, so you can save or share it.
-- **Trash:** a link next to the title, for accounts that may restore records. It lists the IDs of the deleted records until they expire. **Restore** brings a record back. **Delete forever** removes it for good, after a confirmation.
+- **Trash:** a link next to the title, for accounts that may restore records. It lists the deleted records until they expire. Each one is shown by its title when you may read it, and by its ID otherwise. **Restore** brings a record back. **Delete forever** removes it for good, after a confirmation.
 
 ## Edit a record
 
@@ -76,6 +76,16 @@ The form follows the schema of the entity. Each field has a control for its type
 - **When someone else changed the record**, your changes are merged with theirs. If both changed the same field, the page shows the two values and asks which one to keep. Nothing is overwritten without your choice.
 - **Files:** upload, download and delete the files of the record. A field for one file replaces the file it has. These actions take effect at once, without **Save changes**.
 - **Secrets:** set, replace or remove a value. **Show** needs the `reveal` rule, and the value disappears after a short time or when you leave the page. A field in [client mode](secrets.md#secrets-encrypted-by-the-client) shows only its readers.
+
+## Change several records
+
+People with the update or the delete permission can work on several records of a list at once.
+
+- **Select** records in the list. You can select at most 100 of the records that are loaded on the page.
+- **Set a field** on all the selected records. Fields with simple values, choices and single links can be set. Files, secrets, lists and nested objects cannot.
+- **Delete** all the selected records. Deleting works as **Delete record** does, so the records go to the trash when the entity has one.
+
+The change is all or nothing. If a record was changed in the meantime, or if you may not change it, nothing changes. The page names that record and keeps the selection, so you can fix the problem and try again.
 
 ## What it does not do
 

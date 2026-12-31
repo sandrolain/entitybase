@@ -30,6 +30,7 @@ The data API checks record rules. The admin API requires the configured admin ro
 | `PUT /api/v1/entities/{entity}/{id}` | create | Create with a client chosen canonical UUIDv7; `201`, or `200` for an identical retry. |
 | `PATCH /api/v1/entities/{entity}/{id}` | update and read | Apply a JSON Merge Patch or a JSON Patch; `200` and new `ETag`. See [Partial updates with JSON Patch](#partial-updates-with-json-patch). |
 | `DELETE /api/v1/entities/{entity}/{id}` | delete and read | Delete; `204`. If trash is enabled, moves the record and cascaded records to trash. |
+| `POST /api/v1/batch` | create, update and delete, for each operation | Run up to 100 operations, on one or more entities, in one transaction; `200` with a result for each. See [Write several records together](#write-several-records-together). |
 | `GET /api/v1/entities/{entity}/schema` | any permitted entity operation | Return the active schema. Optional `version` selects a positive version number. |
 | `GET /api/v1/entities/{entity}/metadata` | any permitted entity operation | Describe the entity for clients: schema, display names, relations, files, secrets, and the caller's operations. |
 | `GET /api/v1/entities/{entity}/{id}/permissions` | read | Say which operations the caller may perform on one record. |
@@ -49,6 +50,8 @@ The data API checks record rules. The admin API requires the configured admin ro
 
 A record response has `id`, `revision`, `schema_version`, `created_at`, `updated_at`, `data`, and optional `warnings` and `expand`. A mutation can return only metadata when the changed record is not readable afterward.
 
+An item of the trash list can have a `title`: the value of the `display.title` field of the deleted record. It is included only when the caller may also read the record, and it has at most 200 characters. See [`display`](definitions.md#top-level-keys).
+
 On a single-record `GET`, `fields` takes the same comma-separated top-level `data` names as the list parameter below. Unknown names are ignored. Without `fields`, or with an empty value, every field is returned. `fields` reduces only `data`: `expand` still works for a relation that is left out of `fields`, and `ETag` is still the revision of the whole record.
 
 ### Entities, metadata and permissions
@@ -59,11 +62,12 @@ On a single-record `GET`, `fields` takes the same comma-separated top-level `dat
 { "items": [{ "name": "notes", "label": "Notes", "operations": ["read", "create", "update", "delete"] }] }
 ```
 
-`GET /api/v1/entities/{entity}/metadata` describes one entity for a client. The answer has `name`, `version`, `label`, `schema`, `display`, `relations`, `files`, `secrets`, `search`, `indexes`, `unindexed`, `trash`, and the caller's `operations`.
+`GET /api/v1/entities/{entity}/metadata` describes one entity for a client. The answer has `name`, `version`, `label`, `schema`, `display`, `relations`, `files`, `secrets`, `search`, `indexes`, `unindexed`, `trash`, `assigned`, and the caller's `operations`.
 
 - `display` has `label`, `title`, `columns` and `order`, as set in the definition. A value that the definition does not set is `null`, or an empty list.
 - Each item of `relations` has an `accessible` flag. It tells whether the caller may use the related entity. When it is `false`, `entity` is empty.
 - Each item of `secrets` has the `field`, the `mode` (`server` or `client`) and the `max_size` in bytes.
+- `assigned` lists the fields that a create request must not contain, because the server fills them or the access rules set them.
 - The answer is `403` when the caller may perform no operation on the entity.
 
 `GET /api/v1/entities/{entity}/{id}/permissions` tells what the caller may do with one record:
@@ -81,6 +85,45 @@ Send an object as the body of `POST`. For `PUT`, `{id}` must be a canonical lowe
 `PATCH` accepts `application/merge-patch+json` (or `application/json`) and an object following JSON Merge Patch behavior: object members merge, `null` removes a member, and arrays replace as a whole. To send a list of operations instead, use `application/json-patch+json`, described in [Partial updates with JSON Patch](#partial-updates-with-json-patch). The resulting document is validated against the current schema. `update` rules must pass for the stored and proposed record.
 
 `GET` returns an `ETag` such as `"3"`, the quoted record revision. Send `If-Match: "3"` on `PATCH` or `DELETE` to require that revision. `If-Match: *` requires the record to exist. A mismatch returns `412 Precondition Failed`. `If-Match` is optional. File upload and file deletion also accept `If-Match`; each successful file change increments the record revision.
+
+### Write several records together
+
+`POST /api/v1/batch` runs several creates, updates and deletes in one request. The body is `{"operations":[...]}`, with 1 to 100 operations. The operations can be for one entity or for several. The server runs them in the order given, as one transaction: either all of them are saved, or none is. Each operation sees the operations before it, so a parent can come before its child.
+
+Each operation has these members:
+
+- `create`: `op` set to `create`, `entity` and `data`, and optionally `id`. The `id` is a UUID version 7 chosen by the client. Sending the same create again answers `200` instead of `201`, and writes nothing.
+- `update`: `op` set to `update`, `entity` and `id`, exactly one of `merge` (a JSON Merge Patch object) or `json_patch` (a JSON Patch array), and optionally `if_match`, the revision that the record must have.
+- `delete`: `op` set to `delete`, `entity` and `id`, and optionally `if_match`.
+
+```bash
+curl -X POST "http://127.0.0.1:8080/api/v1/batch" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data '{"operations":[
+    {"op":"create","entity":"categories","id":"01a2ce8b-d400-7288-bd01-50cf23b8495e","data":{"name":"Coffee"}},
+    {"op":"create","entity":"products","id":"01a2ce8b-dfb8-771b-a9a3-2985cef93977","data":{"name":"Espresso beans, 1 kg","category_id":"01a2ce8b-d400-7288-bd01-50cf23b8495e","price":18.5}},
+    {"op":"update","entity":"products","id":"01a2ce8b-e3a0-73ee-86cc-406c74e93052","if_match":1,"merge":{"price":6.5}}
+  ]}'
+```
+
+A successful batch answers `200` with one result for each operation, in the order of the request:
+
+```json
+{
+  "results": [
+    { "op": "create", "entity": "categories", "id": "01a2ce8b-d400-7288-bd01-50cf23b8495e", "revision": 1, "status": 201 },
+    { "op": "create", "entity": "products", "id": "01a2ce8b-dfb8-771b-a9a3-2985cef93977", "revision": 1, "status": 201 },
+    { "op": "update", "entity": "products", "id": "01a2ce8b-e3a0-73ee-86cc-406c74e93052", "revision": 2, "status": 200 }
+  ]
+}
+```
+
+The status is `201` for a created record, `200` for an updated record or for a create that already existed, and `204` for a deleted record. A deleted record has no revision. The record data is not returned; read the records that you need with `GET`.
+
+If one operation is refused, nothing is saved. The answer is the problem of the refused operation, as for a single request, with two more fields: `index`, the position of the operation counted from 0, and `entity`. A wrong `if_match` returns `412`. A malformed request returns `400`.
+
+A batch follows the same access rules, validation, webhooks and trash as single requests. Files and secrets are not part of a batch; use their routes for them. A batch may check at most 1000 references and delete at most 10000 records, including the records that cascades remove. The request body has the normal size limit. A batch counts as one request for the rate limit.
 
 ### Partial updates with JSON Patch
 

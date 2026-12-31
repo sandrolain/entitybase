@@ -10,6 +10,7 @@ Each directory holds entity definitions ready to publish and a short guide with 
 | [reminders](reminders/README.md) | A scheduled webhook and a receiver that verifies its signature. |
 | [docker-secrets](docker-secrets/README.md) | Secret fields, and a token passed to a Docker Compose service when it starts. |
 | [multi-tenant](multi-tenant/README.md) | Data separated by organization, roles, unique values per tenant. |
+| [catalogue](catalogue/README.md) | Importing records from a file, a relation between two entities, and a public read rule. |
 
 ## Start a server
 

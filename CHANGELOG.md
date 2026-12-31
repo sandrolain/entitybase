@@ -30,6 +30,14 @@ Changes that matter to people who run Entitybase or build on it. Version numbers
 
 - The Docker Compose example includes the dashboard, and its user `luca` is now in the `editors` group.
 
+### Import, export and changes to several records
+
+- New commands `entitybase records export` and `entitybase records import` move the records that a caller can read between servers, or start a list of records from a file. See [Import and export](docs/import-export.md).
+- New `POST /api/v1/batch` runs up to 100 creates, updates and deletes, on one or more entities, in one transaction. See [Write several records together](docs/api.md#write-several-records-together).
+- The content dashboard can select up to 100 records of a list, then set one field on all of them or delete them. See [Change several records](docs/dashboard.md#change-several-records).
+- Items of the trash list can have a `title`: the value of the `display.title` field, when the caller may also read the record. The dashboard trash shows this title instead of the ID. See [Data routes](docs/api.md#data-routes).
+- The metadata of an entity lists `assigned`, the fields that a create request must not contain, because the server fills them or the access rules set them. See [Entities, metadata and permissions](docs/api.md#entities-metadata-and-permissions).
+
 ### Performance
 
 - Indexes are created in the order of the definition. Before, the order was random, so the same query could be a few times slower in one database than in another. Existing indexes are not rebuilt.

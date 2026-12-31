@@ -25,6 +25,7 @@
 - [Configuration](configuration.md): settings and environment variables.
 - [Admin console](ui.md): a web page for administrators, with an optional editor for definitions.
 - [Operations](operations.md): deployment, backup, upgrades, compatibility, metrics and limits.
+- [Import and export](import-export.md): move or edit the records that you can read, as a file, with the `entitybase records` commands.
 - [Changelog](../CHANGELOG.md): what each version contains.
 - [Compose environment](../deploy/compose/README.md): the local development setup.
 
