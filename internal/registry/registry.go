@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/big"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -1092,6 +1094,24 @@ func (e *Entity) PrepareCreateInput(input map[string]any, subject, tenant string
 	sort.Slice(violations, func(i, j int) bool { return violations[i].Path < violations[j].Path })
 	return out, violations
 }
+
+// AssignedFields returns the paths that a create request must not contain,
+// because they are read-only or taken from the access token.
+func (e *Entity) AssignedFields() []string {
+	paths := make(map[string]struct{})
+	for path, field := range e.fields {
+		if field.ReadOnly {
+			paths[path] = struct{}{}
+		}
+	}
+	for path, value := range e.Defaults {
+		if value == "$auth.sub" || value == "$auth.tenant" {
+			paths[path] = struct{}{}
+		}
+	}
+	return slices.Sorted(maps.Keys(paths))
+}
+
 func (e *Entity) CheckPatch(patch map[string]any) []Violation {
 	out := e.secretViolations(patch)
 	for path, field := range e.fields {

@@ -173,7 +173,7 @@ func (s service) metadata(w http.ResponseWriter, r *http.Request, cached catalog
 		for _, index := range e.Entity.Indexes {
 			indexes = append(indexes, map[string]any{"fields": index.Fields, "array": index.Array, "fold": index.Fold})
 		}
-		result = map[string]any{"name": e.Version.Name, "version": e.Version.Version, "label": label, "schema": e.Entity.Schema, "relations": relations, "files": files, "secrets": secrets, "search": append([]string{}, e.Entity.Search...), "indexes": indexes, "unindexed": e.Entity.Query.Unindexed, "trash": e.Entity.Trash != nil, "operations": ops}
+		result = map[string]any{"name": e.Version.Name, "version": e.Version.Version, "label": label, "schema": e.Entity.Schema, "relations": relations, "files": files, "secrets": secrets, "search": append([]string{}, e.Entity.Search...), "indexes": indexes, "unindexed": e.Entity.Query.Unindexed, "trash": e.Entity.Trash != nil, "assigned": append([]string{}, e.Entity.AssignedFields()...), "operations": ops}
 		display := displayMetadata{Columns: []string{}, Order: []string{}}
 		if d := e.Entity.Display; d != nil {
 			display.Label = d.Label

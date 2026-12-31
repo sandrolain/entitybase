@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -594,5 +595,32 @@ func TestLocalSchemaReference(t *testing.T) {
 	}
 	if v := e.Validate(map[string]any{"code": "ab"}); len(v) != 0 {
 		t.Fatalf("violations = %v", v)
+	}
+}
+
+// A create without the assigned fields must never be refused for them, and a
+// create with any one of them must be.
+func TestAssignedFieldsMatchCreateChecks(t *testing.T) {
+	e, err := Parse([]byte(`{"name":"notes","schema":{"type":"object","properties":{
+		"title":{"type":"string"},"owner":{"type":"string"},"tenant":{"type":"string","readOnly":true},
+		"code":{"type":"string","readOnly":true},"state":{"type":"string"},
+		"meta":{"type":"object","properties":{"source":{"type":"string","readOnly":true},"note":{"type":"string"}}}}},
+		"defaults":{"owner":"$auth.sub","tenant":"$auth.tenant","state":"new"},"rules":{"read":"public"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := e.AssignedFields()
+	if want := []string{"code", "meta.source", "owner", "tenant"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("assigned=%v, want %v", got, want)
+	}
+	if _, violations := e.PrepareCreateInput(map[string]any{"title": "a", "state": "b", "meta": map[string]any{"note": "c"}}, "me", "t"); len(violations) != 0 {
+		t.Fatalf("free fields refused: %v", violations)
+	}
+	for _, path := range got {
+		input := map[string]any{}
+		setPath(input, path, "x")
+		if _, violations := e.PrepareCreateInput(input, "me", "t"); len(violations) != 1 {
+			t.Errorf("%s: violations=%v", path, violations)
+		}
 	}
 }

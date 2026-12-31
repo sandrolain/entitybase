@@ -31,7 +31,7 @@ func entityMetadataSchema() map[string]any {
 		"files":     array(object(map[string]any{"field": str, "max_size": integer, "max_count": integer, "content_types": array(str)})),
 		"secrets":   array(object(map[string]any{"field": str, "mode": str, "max_size": integer})),
 		"search":    array(str), "indexes": array(object(map[string]any{"fields": array(str), "array": boolean, "fold": boolean})),
-		"unindexed": boolean, "trash": boolean, "operations": array(str), "display": object(map[string]any{"label": str, "title": str, "columns": array(str), "order": array(str)}),
+		"unindexed": boolean, "trash": boolean, "assigned": array(str), "operations": array(str), "display": object(map[string]any{"label": str, "title": str, "columns": array(str), "order": array(str)}),
 	})
 }
 
