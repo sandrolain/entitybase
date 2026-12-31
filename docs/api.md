@@ -67,7 +67,7 @@ On a single-record `GET`, `fields` takes the same comma-separated top-level `dat
 - `display` has `label`, `title`, `columns` and `order`, as set in the definition. A value that the definition does not set is `null`, or an empty list.
 - Each item of `relations` has an `accessible` flag. It tells whether the caller may use the related entity. When it is `false`, `entity` is empty.
 - Each item of `secrets` has the `field`, the `mode` (`server` or `client`) and the `max_size` in bytes.
-- `assigned` lists the fields that a create request must not contain, because the server fills them or the access rules set them.
+- `assigned` lists the fields that a create request must not contain, because they are read-only or taken from the access token.
 - The answer is `403` when the caller may perform no operation on the entity.
 
 `GET /api/v1/entities/{entity}/{id}/permissions` tells what the caller may do with one record:

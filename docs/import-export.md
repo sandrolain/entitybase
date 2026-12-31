@@ -81,7 +81,7 @@ The import has these flags:
 | `--assign-ids <new file>` | Give an ID to each record that has none. See [Hand-written files](#hand-written-files). |
 | `--max-size` | The largest file the command accepts. The default is 256 MiB. |
 
-`--check` does not check the server's rules, and it does not check references to records outside the file. The import checks them.
+`--check` does not check the server's rules, and it does not check references to records outside the file. The import checks them. A missing required field gives only a warning, because the definition can have a default for it.
 
 ## Hand-written files
 
