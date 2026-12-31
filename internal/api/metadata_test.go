@@ -2,8 +2,15 @@ package api_test
 
 import (
 	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sandrolain/entitybase/internal/api"
+	"github.com/sandrolain/entitybase/internal/store"
 )
 
 func TestEntityMetadataAndRecordPermissions(t *testing.T) {
@@ -101,5 +108,150 @@ func TestMetadataDeniedAndHiddenRecordPermissions(t *testing.T) {
 	denied := f.req(t, f.data, "", "GET", "/api/v1/entities/private/metadata", "", "", 401)
 	if strings.Count(denied.Body.String(), `"status":401`) != 1 {
 		t.Fatalf("denial should write one problem response: %s", denied.Body.String())
+	}
+}
+
+func TestMetadataAndPermissionsLifecycle(t *testing.T) {
+	f := setup(t, true)
+	f.publish(t, customerDefinition, 201)
+	const forbidden = "restricted_inventory"
+	f.publish(t, `{"name":"restricted_inventory","schema":{"type":"object","properties":{}},"rules":{}}`, 201)
+	def := strings.Replace(relatedOrders, `"rules":{`, `"trash":{},"secrets":{"token":{}},"rules":{"reveal":"customer.owner = $auth.sub && $auth.roles contains \"writer\"",`, 1)
+	f.publish(t, def, 201)
+	customer := f.req(t, f.data, "owner", "POST", customers, `{}`, "", 201).Header().Get("Location")
+	order := f.req(t, f.data, "owner", "POST", base, fmt.Sprintf(`{"customer":%q,"note":"initial"}`, strings.TrimPrefix(customer, customers+"/")), "", 201).Header().Get("Location")
+	check := func(w *httptest.ResponseRecorder, absent ...string) {
+		t.Helper()
+		for _, value := range append(absent, forbidden, "customer.owner", "$auth.sub", "$auth.roles", "$old.customer", `"rules"`) {
+			if strings.Contains(w.Body.String(), value) {
+				t.Errorf("response status %d exposed %q", w.Code, value)
+			}
+		}
+	}
+	for _, user := range []string{"owner", "otherTenant"} {
+		list := f.req(t, f.data, user, "GET", "/api/v1/entities", "", "", 200)
+		check(list)
+		if !strings.Contains(list.Body.String(), `"name":"orders"`) {
+			t.Fatal("orders missing from entity discovery")
+		}
+		meta := f.req(t, f.data, user, "GET", base+"/metadata", "", "", 200)
+		check(meta)
+		var got struct {
+			Trash      bool
+			Operations []string
+			Relations  []struct {
+				Field, Entity string
+				Accessible    bool
+			}
+		}
+		if err := json.Unmarshal(meta.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if !got.Trash || !slices.Contains(got.Operations, "restore") || !slices.Contains(got.Operations, "reveal") {
+			t.Fatalf("metadata lacks trash or reveal capability: %s", meta.Body)
+		}
+		if len(got.Relations) != 1 || got.Relations[0].Field != "customer" || got.Relations[0].Entity != "customers" || !got.Relations[0].Accessible {
+			t.Fatalf("unexpected relation metadata: %+v", got.Relations)
+		}
+		check(f.req(t, f.data, user, "GET", "/api/v1/entities/"+forbidden+"/metadata", "", "", 403))
+	}
+	permissions := func(user string, status int) {
+		t.Helper()
+		w := f.req(t, f.data, user, "GET", order+"/permissions", "", "", status)
+		check(w)
+		if status == 200 {
+			assertRecordPermissions(t, w, map[string]bool{"read": true, "update": true, "delete": true, "reveal": user != "changedRole"})
+		}
+	}
+	permissions("owner", 200)
+	permissions("changedRole", 200)
+	permissions("other", 404)
+	permissions("otherTenant", 404)
+	check(f.req(t, f.data, "owner", "DELETE", order, "", "", 204))
+	permissions("owner", 404)
+	group, _ := trashPage(t, f, "owner", "", order)
+	check(f.req(t, f.data, "owner", "GET", trashPath, "", "", 200))
+	check(f.req(t, f.data, "otherTenant", "GET", trashPath, "", "", 200), group, strings.TrimPrefix(order, base+"/"))
+	restore := trashPath + "/" + group + "/restore"
+	check(f.req(t, f.data, "otherTenant", "POST", restore, "", "", 404))
+	check(f.req(t, f.data, "owner", "POST", restore, "", "", 200))
+	permissions("owner", 200)
+	if err := f.db.WithTx(t.Context(), func(tx store.Tx) error {
+		return tx.SetEntityStatus(t.Context(), "orders", "disabled")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	check(f.req(t, f.data, "owner", "GET", "/api/v1/entities", "", "", 200), "orders")
+	check(f.req(t, f.data, "owner", "GET", base+"/metadata", "", "", 409), "orders")
+	permissions("owner", 409)
+}
+
+func assertRecordPermissions(t *testing.T, w *httptest.ResponseRecorder, want map[string]bool) {
+	t.Helper()
+	var got struct {
+		Operations map[string]bool
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !maps.Equal(got.Operations, want) {
+		t.Errorf("permissions = %v, want %v", got.Operations, want)
+	}
+}
+
+func TestRecordPermissionsMatchRequests(t *testing.T) {
+	f := setup(t, true)
+	const def = `{"name":"orders","schema":{"type":"object","properties":{"owner":{"type":"string"},"state":{"type":"string"},"note":{"type":"string"}}},"defaults":{"owner":"$auth.sub"},"secrets":{"token":{}},"rules":{"create":"owner = $auth.sub","read":"state != \"hidden\"","update":"$auth.roles contains \"writer\" && $old.state = \"draft\" && state = \"draft\"","delete":"owner = $auth.sub && state = \"draft\"","reveal":"owner = $auth.sub && $auth.roles contains \"reader\""}}`
+	f.publish(t, def, 201)
+	h := api.HandlerWithSecrets(1<<20, f.verifier, nil, nil, nil, 0, 0, mustKeyring(t), f.catalog)
+	for _, tc := range []struct {
+		user, state                  string
+		read, update, delete, reveal int
+	}{
+		{"owner", "draft", 200, 200, 204, 403},
+		{"changedRole", "draft", 200, 403, 204, 200},
+		{"twoRoles", "submitted", 200, 403, 403, 200},
+		{"other", "draft", 200, 200, 403, 403},
+		{"otherTenant", "draft", 404, 404, 404, 404},
+		{"owner", "hidden", 404, 404, 404, 404},
+	} {
+		t.Run(tc.user+"/"+tc.state, func(t *testing.T) {
+			path := f.create(t, "owner", "draft", 201).Header().Get("Location")
+			secretReq(t, f, h, "owner", "PUT", path+"/secrets/token", `{"value":"sample"}`, "", 204)
+			if tc.state != "draft" {
+				replaceExpandData(t, f, "orders", strings.TrimPrefix(path, base+"/"), fmt.Sprintf(`{"owner":"alice","state":%q}`, tc.state), 0)
+			}
+			permissionStatus := 200
+			if tc.read == 404 {
+				permissionStatus = 404
+			}
+			w := f.req(t, h, tc.user, "GET", path+"/permissions", "", "", permissionStatus)
+			checkRuleRedaction := func(w *httptest.ResponseRecorder) {
+				t.Helper()
+				for _, ruleFragment := range []string{"$auth.roles", "$auth.sub", "$old.state", "state !=", `"rules"`} {
+					if strings.Contains(w.Body.String(), ruleFragment) {
+						t.Errorf("response status %d exposed rule fragment %q", w.Code, ruleFragment)
+					}
+				}
+			}
+			checkRuleRedaction(w)
+			want := make(map[string]bool)
+			for _, op := range []struct {
+				name, method, suffix, body string
+				status                     int
+			}{
+				{"read", "GET", "", "", tc.read},
+				{"update", "PATCH", "", `{"note":"edited"}`, tc.update},
+				{"reveal", "POST", "/secrets/token/reveal", "", tc.reveal},
+				{"delete", "DELETE", "", "", tc.delete},
+			} {
+				result := f.req(t, h, tc.user, op.method, path+op.suffix, op.body, "", op.status)
+				checkRuleRedaction(result)
+				want[op.name] = result.Code >= 200 && result.Code < 300
+			}
+			if permissionStatus == 200 {
+				assertRecordPermissions(t, w, want)
+			}
+		})
 	}
 }
