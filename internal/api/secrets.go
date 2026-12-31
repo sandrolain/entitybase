@@ -23,6 +23,7 @@ import (
 )
 
 const maxRevealItems = 50
+const maxSecretBody = 512 << 10
 
 var (
 	errSecretKey = httpx.Fail(http.StatusServiceUnavailable, "The key of this secret is unavailable")
@@ -107,16 +108,25 @@ func (s service) listSecrets(w http.ResponseWriter, r *http.Request, e catalog.E
 }
 
 func (s service) putSecret(w http.ResponseWriter, r *http.Request, e catalog.Entry) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxSecretBody)
 	raw, err := readJSONText(r)
 	if err != nil {
 		return err
 	}
+	object, err := secretObject(raw)
+	if err != nil {
+		return err
+	}
+	var sealed *secrets.ClientSealed
+	if value, ok := object["sealed"]; ok {
+		parsed, err := secrets.ParseClientSealed(value)
+		if err != nil {
+			return Validation([]registry.Violation{{Path: "/sealed", Message: "is invalid"}})
+		}
+		sealed = &parsed
+	}
 	return s.changeSecret(w, r, e, "set_secret", func(tx store.Tx, current catalog.Entry, rec store.Record, field string) error {
 		mode := current.Entity.Secrets[field].Mode
-		var object map[string]json.RawMessage
-		if err := httpx.Decode(bytes.NewReader(raw), &object); err != nil {
-			return err
-		}
 		member := "value"
 		if mode == registry.SecretClient {
 			member = "sealed"
@@ -129,8 +139,7 @@ func (s service) putSecret(w http.ResponseWriter, r *http.Request, e catalog.Ent
 			return Validation([]registry.Violation{{Path: path, Message: "must be the only member for this secret mode"}})
 		}
 		if mode == registry.SecretClient {
-			sealed, err := secrets.ParseClientSealed(object[member])
-			if err != nil {
+			if sealed == nil {
 				return Validation([]registry.Violation{{Path: "/sealed", Message: "is invalid"}})
 			}
 			if len(sealed.Label) > 1024 {
@@ -151,7 +160,7 @@ func (s service) putSecret(w http.ResponseWriter, r *http.Request, e catalog.Ent
 			if !found {
 				return Validation([]registry.Violation{{Path: "/sealed/recipients", Message: "must include the recovery recipient"}})
 			}
-			ciphertext, recipients, err := secrets.SplitClientSealed(sealed)
+			ciphertext, recipients, err := secrets.SplitClientSealed(*sealed)
 			if err != nil {
 				return Validation([]registry.Violation{{Path: "/sealed", Message: "is invalid"}})
 			}
@@ -181,6 +190,41 @@ func (s service) putSecret(w http.ResponseWriter, r *http.Request, e catalog.Ent
 			Recipients: []store.SecretRecipient{{ID: sealed.Recipient, WrappedKey: sealed.WrappedKey}},
 		})
 	})
+}
+
+func secretObject(raw []byte) (map[string]json.RawMessage, error) {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	token, err := d.Token()
+	if err != nil || token != json.Delim('{') {
+		return nil, httpx.Fail(http.StatusBadRequest, "Invalid JSON")
+	}
+	object := make(map[string]json.RawMessage)
+	for d.More() {
+		keyToken, err := d.Token()
+		if err != nil {
+			return nil, httpx.Fail(http.StatusBadRequest, "Invalid JSON")
+		}
+		key, ok := keyToken.(string)
+		if !ok {
+			return nil, httpx.Fail(http.StatusBadRequest, "Invalid JSON")
+		}
+		if _, exists := object[key]; exists {
+			return nil, Validation([]registry.Violation{{Path: "/" + key, Message: "must not appear more than once"}})
+		}
+		var value json.RawMessage
+		if err := d.Decode(&value); err != nil {
+			return nil, httpx.Fail(http.StatusBadRequest, "Invalid JSON")
+		}
+		object[key] = value
+	}
+	if _, err := d.Token(); err != nil {
+		return nil, httpx.Fail(http.StatusBadRequest, "Invalid JSON")
+	}
+	var extra any
+	if err := d.Decode(&extra); err != io.EOF {
+		return nil, httpx.Fail(http.StatusBadRequest, "Invalid JSON")
+	}
+	return object, nil
 }
 
 func (s service) deleteSecret(w http.ResponseWriter, r *http.Request, e catalog.Entry) error {

@@ -80,6 +80,9 @@ func register(m *http.ServeMux, st store.Store, c *catalog.Catalog, verifier *au
 			code = "204"
 		}
 		op := &huma.Operation{Method: route.method, Path: route.path, OperationID: route.id, Security: []map[string][]string{{"BearerAuth": {}}}, Responses: map[string]*huma.Response{code: {Description: "Success"}, "default": {Description: "Problem details"}, "401": {Description: "Unauthorized"}, "403": {Description: "Forbidden"}, "429": {Description: "Too many requests"}}}
+		if route.id == "testPermissions" {
+			op.Description = "Evaluate each operation for the supplied roles. Operations that require a readable record include the read rule; depends_on lists the unresolved conditions that can still change the result."
+		}
 		if route.method == "POST" || route.method == "PUT" || route.method == "PATCH" {
 			schema := &huma.Schema{Type: "object"}
 			if route.id == "applyEntities" {
@@ -122,8 +125,10 @@ func register(m *http.ServeMux, st store.Store, c *catalog.Catalog, verifier *au
 			modeItem := &huma.Schema{Type: "object", Required: []string{"field", "stored_mode", "count"}, Properties: map[string]*huma.Schema{
 				"field": {Type: "string"}, "stored_mode": {Type: "string", Enum: []any{"server", "client"}}, "count": {Type: "integer"},
 			}}
+			recoveryItem := &huma.Schema{Type: "object", Required: []string{"field", "count"}, Properties: map[string]*huma.Schema{"field": {Type: "string"}, "count": {Type: "integer"}}}
 			op.Responses[code].Content = map[string]*huma.MediaType{"application/json": {Schema: &huma.Schema{Type: "object", Properties: map[string]*huma.Schema{
-				"secret_modes": {Type: "array", Items: modeItem},
+				"secret_modes":    {Type: "array", Items: modeItem},
+				"secret_recovery": {Type: "array", Items: recoveryItem},
 			}}}}
 		}
 		if route.id == "getEntity" || route.id == "createEntity" {

@@ -1,10 +1,13 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sandrolain/entitybase/internal/admin"
@@ -13,6 +16,35 @@ import (
 	"github.com/sandrolain/entitybase/internal/secrets"
 	"github.com/sandrolain/entitybase/internal/store"
 )
+
+type transactionCounter struct {
+	store.Store
+	calls atomic.Int32
+}
+
+func (s *transactionCounter) WithTx(ctx context.Context, fn func(store.Tx) error) error {
+	s.calls.Add(1)
+	return s.Store.WithTx(ctx, fn)
+}
+
+type gatedBody struct {
+	started chan struct{}
+	release chan struct{}
+	raw     []byte
+	sent    bool
+}
+
+func (b *gatedBody) Read(p []byte) (int, error) {
+	if b.sent {
+		return 0, io.EOF
+	}
+	close(b.started)
+	<-b.release
+	b.sent = true
+	return copy(p, b.raw), nil
+}
+
+func (*gatedBody) Close() error { return nil }
 
 const secretDefinition = `{"name":"orders","schema":{"type":"object","required":["owner","state"],"properties":{"owner":{"type":"string"},"state":{"type":"string"}}},"secrets":{"note":{"maxSize":"8B"},"token":{}},"defaults":{"owner":"$auth.sub"},"rules":{"read":"owner = $auth.sub","create":"owner = $auth.sub && state = \"draft\"","update":"owner = $auth.sub && state = \"draft\"","reveal":"owner = $auth.sub"}}`
 
@@ -218,6 +250,50 @@ func TestSecretBodiesAndRecordLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	secretReq(t, f, h, "owner", "PUT", path+"/secrets/token", `{"value":"x"}`, "", 409)
+}
+
+func TestSecretBodyLimitAndDuplicateMembers(t *testing.T) {
+	f, _ := secretFixture(t)
+	h := api.HandlerWithSecrets(1<<20, f.verifier, nil, nil, nil, 0, 0, mustKeyring(t), f.catalog)
+	path := f.create(t, "owner", "draft", 201).Header().Get("Location")
+	// Each escape decodes to one byte while making the JSON body six times larger.
+	within := `{"value":"` + strings.Repeat(`\u0061`, 64<<10) + `"}`
+	secretReq(t, f, h, "owner", "PUT", path+"/secrets/token", within, "", 204)
+	tooLarge := `{"value":"` + strings.Repeat("a", (512<<10)) + `"}`
+	secretReq(t, f, h, "owner", "PUT", path+"/secrets/token", tooLarge, "", 413)
+	secretReq(t, f, h, "owner", "PUT", path+"/secrets/token", `{"value":"one","value":"two"}`, "", 422)
+}
+
+func TestSecretBodyIsReadBeforeWriteTransaction(t *testing.T) {
+	f, _ := secretFixture(t)
+	counter := &transactionCounter{Store: f.db}
+	c, err := catalog.New(t.Context(), counter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	counter.calls.Store(0)
+	h := api.HandlerWithSecrets(1<<20, f.verifier, nil, nil, nil, 0, 0, mustKeyring(t), c)
+	path := f.create(t, "owner", "draft", 201).Header().Get("Location")
+	body := &gatedBody{started: make(chan struct{}), release: make(chan struct{}), raw: []byte(`{"value":`)}
+	r := httptest.NewRequest("PUT", path+"/secrets/token", nil)
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Authorization", "Bearer "+f.tokens["owner"])
+	r.Body = body
+	w := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		h.ServeHTTP(w, r)
+		close(done)
+	}()
+	<-body.started
+	if got := counter.calls.Load(); got != 0 {
+		t.Fatalf("write transaction started while body was blocked: %d", got)
+	}
+	close(body.release)
+	<-done
+	if w.Code != http.StatusBadRequest || counter.calls.Load() != 0 {
+		t.Fatalf("bad body status=%d transactions=%d", w.Code, counter.calls.Load())
+	}
 }
 
 func TestSecretAuditChangesAndTrashLifecycle(t *testing.T) {

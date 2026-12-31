@@ -212,6 +212,61 @@ func TestValidateSecretFieldsIsReadOnly(t *testing.T) {
 	}
 }
 
+func TestClientSecretRecoveryChange(t *testing.T) {
+	h, _, db, _ := secretTestSetup(t)
+	old := `{"name":"recovery_change","schema":{"type":"object","properties":{}},"secrets":{"token":{"mode":"client","recovery":"hpke:00000000000000000000000000000001"}}}`
+	expect(t, request(h, "POST", publishBase, old, "application/json", ""), 201)
+	for _, id := range []string{"one", "two"} {
+		if err := db.WithTx(context.Background(), func(tx store.Tx) error {
+			return tx.SetSecret(context.Background(), store.Secret{Entity: "recovery_change", RecordID: id, Field: "token", Mode: "client", Version: 2, Ciphertext: []byte{1}, Recipients: []store.SecretRecipient{{ID: "hpke:00000000000000000000000000000001", WrappedKey: []byte{2}}}})
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	changed := strings.Replace(old, "00000000000000000000000000000001", "00000000000000000000000000000002", 1)
+	validation := request(h, "POST", publishBase+"/recovery_change/validate", changed, "application/json", "")
+	expect(t, validation, 200)
+	if !strings.Contains(validation.Body.String(), `"secret_recovery":[{"field":"token","count":2}]`) {
+		t.Fatalf("validation=%s", validation.Body)
+	}
+	unchanged := request(h, "POST", publishBase+"/recovery_change/validate", old, "application/json", "")
+	expect(t, unchanged, 200)
+	if strings.Contains(unchanged.Body.String(), `"secret_recovery"`) {
+		t.Fatalf("unchanged validation=%s", unchanged.Body)
+	}
+	denied := request(h, "PUT", publishBase+"/recovery_change", changed, "application/json", "")
+	if denied.Code != 409 || !strings.Contains(denied.Body.String(), `"secret_recovery":[{"field":"token","count":2}]`) {
+		t.Fatalf("denial=%d %s", denied.Code, denied.Body)
+	}
+	expect(t, request(h, "PUT", publishBase+"/recovery_change?force=true", changed, "application/json", ""), 200)
+	for _, id := range []string{"one", "two"} {
+		if !testSecretExists(t, db, "recovery_change", id, "token") {
+			t.Fatalf("forced recovery change removed %s", id)
+		}
+	}
+}
+
+func TestClientSecretModeEntryChecksRecovery(t *testing.T) {
+	h, _, db, _ := secretTestSetup(t)
+	server := `{"name":"recovery_entry","schema":{"type":"object","properties":{}},"secrets":{"token":{}}}`
+	expect(t, request(h, "POST", publishBase, server, "application/json", ""), 201)
+	if err := db.WithTx(context.Background(), func(tx store.Tx) error {
+		return tx.SetSecret(context.Background(), store.Secret{Entity: "recovery_entry", RecordID: "one", Field: "token", Mode: "client", Version: 2, Ciphertext: []byte{1}, Recipients: []store.SecretRecipient{{ID: "hpke:00000000000000000000000000000001", WrappedKey: []byte{2}}}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	client := `{"name":"recovery_entry","schema":{"type":"object","properties":{}},"secrets":{"token":{"mode":"client","recovery":"hpke:00000000000000000000000000000002"}}}`
+	validation := request(h, "POST", publishBase+"/recovery_entry/validate", client, "application/json", "")
+	expect(t, validation, 200)
+	if !strings.Contains(validation.Body.String(), `"secret_recovery":[{"field":"token","count":1}]`) {
+		t.Fatalf("validation=%s", validation.Body)
+	}
+	denied := request(h, "PUT", publishBase+"/recovery_entry", client, "application/json", "")
+	if denied.Code != 409 || !strings.Contains(denied.Body.String(), `"secret_recovery":[{"field":"token","count":1}]`) {
+		t.Fatalf("denial=%d %s", denied.Code, denied.Body)
+	}
+}
+
 func TestSecretDefinitionRequiresKeyAndUnchangedApplySucceeds(t *testing.T) {
 	db, err := sqlite.Open(context.Background(), filepath.Join(t.TempDir(), "db.sqlite"), sqlite.Options{ReadPoolSize: 4})
 	if err != nil {

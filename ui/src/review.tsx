@@ -271,6 +271,7 @@ const EMPTY: Findings = {
   duplicates: [],
   hiddenDuplicates: false,
   removedSecrets: [],
+  secretRecovery: [],
   secretData: { count: 0, examples: [] },
 };
 
@@ -331,7 +332,14 @@ const answer = (allowed: boolean) => (allowed ? "allowed" : "refused");
 const listStyle = "list-disc space-y-1 pl-5";
 
 function Problems({ findings }: { findings: Findings }) {
-  const { errors, failures, duplicates, removedSecrets, secretData } = findings;
+  const {
+    errors,
+    failures,
+    duplicates,
+    removedSecrets,
+    secretRecovery,
+    secretData,
+  } = findings;
   return (
     <>
       {errors.length > 0 && <Violations items={errors} />}
@@ -385,6 +393,22 @@ function Problems({ findings }: { findings: Findings }) {
           </p>
           <ul className={listStyle}>
             {removedSecrets.map(({ field, count }) => (
+              <li key={field}>
+                <code className="text-xs">{field}</code>:{" "}
+                {count === 1 ? "1 value" : `${count} values`}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {secretRecovery.length > 0 && (
+        <div className="space-y-2">
+          <p className="font-medium">
+            Values that the new recovery key cannot open; add the new key as a
+            reader first (<code>entitybase secrets recipients</code>).
+          </p>
+          <ul className={listStyle}>
+            {secretRecovery.map(({ field, count }) => (
               <li key={field}>
                 <code className="text-xs">{field}</code>:{" "}
                 {count === 1 ? "1 value" : `${count} values`}

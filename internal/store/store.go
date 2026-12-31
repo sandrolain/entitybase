@@ -261,6 +261,7 @@ type Tx interface {
 	// CountSecrets counts the values of an entity field, trash included. A nil tenant includes all tenants.
 	CountSecrets(context.Context, string, string, *string) (int, error)
 	CountSecretsByMode(context.Context, string, string, string) (int, error)
+	CountClientSecretsWithoutRecipient(context.Context, string, string, string) (int, error)
 	RemoveSecretField(context.Context, string, string) (int, error)
 	// ScanSecrets visits every secret without its Ciphertext, in bounded batches. The callback may write.
 	ScanSecrets(context.Context, func(Secret) error) error

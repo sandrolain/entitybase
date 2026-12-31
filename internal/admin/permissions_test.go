@@ -74,4 +74,65 @@ func TestPermissionsOpenAPI(t *testing.T) {
 			t.Errorf("OpenAPI missing %s", path)
 		}
 	}
+	if !strings.Contains(w.Body.String(), "include the read rule") || !strings.Contains(w.Body.String(), "depends_on lists the unresolved conditions") {
+		t.Fatal("permissions test OpenAPI description does not explain record access")
+	}
+}
+
+func TestPermissionsTestIncludesReadableRecordRequirement(t *testing.T) {
+	h, _ := handlers(t)
+	const base = "/_admin/v1/entities"
+	body := `{"name":"readgate","schema":{"type":"object","properties":{"owner":{"type":"string"},"state":{"type":"string"}}},"trash":{},"rules":{"read":"owner = $auth.sub","update":"state = \"draft\"","delete":"public","restore":"public","create":"public"}}`
+	expect(t, request(h, "POST", base, body, "application/json", ""), 201)
+	w := request(h, "POST", base+"/readgate/permissions/test", `{"roles":[]}`, "application/json", "")
+	expect(t, w, 200)
+	var got struct {
+		Operations []struct {
+			Operation, Result string
+			DependsOn         []string `json:"depends_on"`
+		} `json:"operations"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	results := map[string]string{}
+	deps := map[string]string{}
+	for _, op := range got.Operations {
+		results[op.Operation] = op.Result
+		deps[op.Operation] = strings.Join(op.DependsOn, ",")
+	}
+	for _, op := range []string{"update", "delete", "restore"} {
+		if results[op] != "depends" || deps[op] != "record,subject" {
+			t.Errorf("%s result=%s deps=%s", op, results[op], deps[op])
+		}
+	}
+	if results["create"] != "yes" {
+		t.Errorf("create result=%s, want yes", results["create"])
+	}
+
+	body = strings.Replace(body, `"read":"owner = $auth.sub"`, `"read":"public"`, 1)
+	body = strings.Replace(body, `"name":"readgate"`, `"name":"publicgate"`, 1)
+	expect(t, request(h, "POST", base, body, "application/json", ""), 201)
+	w = request(h, "POST", base+"/publicgate/permissions/test", `{"roles":[]}`, "application/json", "")
+	expect(t, w, 200)
+	got = struct {
+		Operations []struct {
+			Operation, Result string
+			DependsOn         []string `json:"depends_on"`
+		} `json:"operations"`
+	}{}
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range got.Operations {
+		if op.Operation == "update" || op.Operation == "delete" || op.Operation == "restore" {
+			want := "yes"
+			if op.Operation == "update" {
+				want = "depends"
+			}
+			if op.Result != want {
+				t.Errorf("public read %s result=%s", op.Operation, op.Result)
+			}
+		}
+	}
 }

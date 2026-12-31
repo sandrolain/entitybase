@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -10,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/sandrolain/entitybase/internal/api"
+	"github.com/sandrolain/entitybase/internal/auth"
+	"github.com/sandrolain/entitybase/internal/config"
 	"github.com/sandrolain/entitybase/internal/store"
 )
 
@@ -100,6 +103,59 @@ func TestMetadataArraysFilesAndPublicRead(t *testing.T) {
 	if !strings.Contains(list.Body.String(), `"name":"assets"`) || !strings.Contains(list.Body.String(), `"label":"assets"`) {
 		t.Fatalf("public entity without display label should use its name: %s", list.Body.String())
 	}
+}
+
+func TestEntityDiscoveryUsesKnownRolesAndRedactsInaccessibleRelation(t *testing.T) {
+	f := setup(t, false)
+	f.publish(t, `{"name":"role_only","schema":{"type":"object","properties":{}},"rules":{"read":"$auth.roles contains \"writer\""}}`, 201)
+	f.publish(t, `{"name":"blocked_target","schema":{"type":"object","properties":{}},"rules":{"read":"$auth.roles contains \"missing\""}}`, 201)
+	f.publish(t, `{"name":"parent","schema":{"type":"object","properties":{"target":{"type":"string"}}},"relations":{"target":{"entity":"blocked_target","kind":"one"}},"rules":{"read":"public"}}`, 201)
+	for _, tc := range []struct {
+		user           string
+		wantRoleEntity bool
+	}{
+		{"owner", true}, {"changedRole", false},
+	} {
+		list := f.req(t, f.data, tc.user, "GET", "/api/v1/entities", "", "", 200)
+		if strings.Contains(list.Body.String(), `"name":"role_only"`) != tc.wantRoleEntity {
+			t.Errorf("user=%s entity list=%s", tc.user, list.Body.String())
+		}
+		status := 200
+		if !tc.wantRoleEntity {
+			status = 403
+		}
+		f.req(t, f.data, tc.user, "GET", "/api/v1/entities/role_only/metadata", "", "", status)
+	}
+	meta := f.req(t, f.data, "owner", "GET", "/api/v1/entities/parent/metadata", "", "", 200)
+	var got struct {
+		Relations []struct {
+			Entity     string
+			Accessible bool
+		}
+	}
+	if err := json.Unmarshal(meta.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Relations) != 1 || got.Relations[0].Accessible || got.Relations[0].Entity != "" {
+		t.Fatalf("inaccessible relation metadata=%+v", got.Relations)
+	}
+}
+
+func TestMetadataDiscoveryWithAuthenticationDisabled(t *testing.T) {
+	f := setup(t, false)
+	f.publish(t, `{"name":"disabled_auth","schema":{"type":"object","properties":{}},"rules":{}}`, 201)
+	cfg := config.DefaultAuthConfig()
+	cfg.Disabled = true
+	verifier, err := auth.New(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := api.Handler(1<<20, verifier, f.catalog)
+	list := f.req(t, h, "", "GET", "/api/v1/entities", "", "", 200)
+	if !strings.Contains(list.Body.String(), `"name":"disabled_auth"`) {
+		t.Fatalf("disabled authentication should allow the entity: %s", list.Body.String())
+	}
+	f.req(t, h, "", "GET", "/api/v1/entities/disabled_auth/metadata", "", "", 200)
 }
 
 func TestMetadataDeniedAndHiddenRecordPermissions(t *testing.T) {

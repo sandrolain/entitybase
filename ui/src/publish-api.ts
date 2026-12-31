@@ -30,6 +30,8 @@ export interface Findings {
   hiddenDuplicates: boolean;
   /** Stored values that the publication deletes for good. */
   removedSecrets: { field: string; count: number }[];
+  /** Stored client values that lack the proposed recovery recipient. */
+  secretRecovery: { field: string; count: number }[];
   /** Records that hold a secret field in their readable data. */
   secretData: Pick<Findings, "count" | "examples">;
 }
@@ -60,6 +62,12 @@ const isSecretData = (value: unknown): value is Findings["secretData"] =>
   isCount(value.count) &&
   Array.isArray(value.examples) &&
   value.examples.every(isExample);
+const isSecretRecovery = (
+  value: unknown,
+): value is Findings["secretRecovery"][number] =>
+  isJsonObject(value) &&
+  typeof value.field === "string" &&
+  isCount(value.count);
 const isFailure = (value: unknown): value is TestFailure =>
   isJsonObject(value) &&
   typeof value.test === "string" &&
@@ -80,6 +88,7 @@ export function readFindings(value: unknown): Findings | null {
     // A refused publication calls them "secrets".
     secrets = [],
     removed_secrets: removedSecrets = secrets,
+    secret_recovery: secretRecovery = [],
     secret_data: secretData = { count: 0, examples: [] },
   } = value;
   if (
@@ -95,6 +104,8 @@ export function readFindings(value: unknown): Findings | null {
     typeof hiddenDuplicates !== "boolean" ||
     !Array.isArray(removedSecrets) ||
     !removedSecrets.every(isRemoved) ||
+    !Array.isArray(secretRecovery) ||
+    !secretRecovery.every(isSecretRecovery) ||
     !isSecretData(secretData)
   )
     return null;
@@ -106,6 +117,7 @@ export function readFindings(value: unknown): Findings | null {
     duplicates,
     hiddenDuplicates,
     removedSecrets,
+    secretRecovery,
     secretData,
   };
 }
@@ -117,7 +129,9 @@ function entityPath(name: string): string {
 
 /** True when the server publishes only with `force`. */
 export const needsForce = (findings: Findings) =>
-  findings.count > 0 || findings.removedSecrets.length > 0;
+  findings.count > 0 ||
+  findings.removedSecrets.length > 0 ||
+  findings.secretRecovery.length > 0;
 
 /** Runs the checks of a publication without publishing. */
 export async function apiCheck(

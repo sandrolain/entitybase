@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"sort"
 
+	"github.com/sandrolain/entitybase/internal/auth"
 	"github.com/sandrolain/entitybase/internal/catalog"
 	"github.com/sandrolain/entitybase/internal/httpx"
 	"github.com/sandrolain/entitybase/internal/policy"
@@ -20,6 +21,8 @@ type entityItem struct {
 
 func possibleOperations(r *http.Request, e catalog.Entry) []string {
 	var out []string
+	id, authenticated := auth.FromContext(r.Context())
+	identity := policy.Identity{Subject: id.Subject, Roles: id.Roles, Tenant: id.Tenant, Present: authenticated}
 	for _, op := range registry.Operations() {
 		if op == "restore" && e.Entity.Trash == nil || op == "reveal" && len(e.Entity.Secrets) == 0 {
 			continue
@@ -28,7 +31,15 @@ func possibleOperations(r *http.Request, e catalog.Entry) []string {
 		if op == "restore" {
 			check = policy.RestoreOperation(e.Entity)
 		}
-		if _, ok := access(r, e, check); ok {
+		if _, ok := access(r, e, check); !ok {
+			continue
+		}
+		if auth.Disabled(r.Context()) {
+			out = append(out, op)
+			continue
+		}
+		result, _ := policy.Evaluate(e.Entity, check, id.Roles, e.Schema.TenantScoped, identity)
+		if result != "no" {
 			out = append(out, op)
 		}
 	}
@@ -138,7 +149,11 @@ func (s service) metadata(w http.ResponseWriter, r *http.Request, cached catalog
 					accessible = len(possibleOperations(r, target)) > 0
 				}
 			}
-			relations = append(relations, relationMetadata{Field: field, Entity: relation.Entity, Kind: relation.Kind, Accessible: accessible})
+			entity := relation.Entity
+			if !accessible {
+				entity = ""
+			}
+			relations = append(relations, relationMetadata{Field: field, Entity: entity, Kind: relation.Kind, Accessible: accessible})
 		}
 		files := make([]fileFieldMetadata, 0, len(e.Entity.Files))
 		for field, file := range e.Entity.Files {

@@ -223,6 +223,15 @@ func (t *transaction) CountSecretsByMode(ctx context.Context, entity, field, mod
 	return count, mapError(err)
 }
 
+func (t *transaction) CountClientSecretsWithoutRecipient(ctx context.Context, entity, field, recipient string) (int, error) {
+	var count int
+	err := t.conn.QueryRowContext(ctx, `SELECT count(*) FROM record_secrets s
+		WHERE s.entity=? AND s.field=? AND s.mode='client'
+		AND NOT EXISTS (SELECT 1 FROM record_secret_recipients r
+			WHERE r.entity=s.entity AND r.record_id=s.record_id AND r.field=s.field AND r.recipient=?)`, entity, field, recipient).Scan(&count)
+	return count, mapError(err)
+}
+
 func (t *transaction) RemoveSecretField(ctx context.Context, entity, field string) (int, error) {
 	result, err := t.conn.ExecContext(ctx, "DELETE FROM record_secrets WHERE entity=? AND field=?", entity, field)
 	if err != nil {

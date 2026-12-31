@@ -65,6 +65,7 @@ type result struct {
 	Duplicates       []store.DuplicateGroup `json:"duplicates,omitempty"`
 	HiddenDuplicates bool                   `json:"hidden_duplicates,omitempty"`
 	RemovedSecrets   []secretCount          `json:"removed_secrets,omitempty"`
+	SecretRecovery   []secretCount          `json:"secret_recovery,omitempty"`
 	SecretModes      []secretModeCount      `json:"secret_modes,omitempty"`
 	SecretData       *secretDataResult      `json:"secret_data,omitempty"`
 }
@@ -189,6 +190,28 @@ func removedSecrets(ctx context.Context, tx store.Tx, entity string, old, next *
 		}
 		if n > 0 {
 			out = append(out, secretCount{field, n})
+		}
+	}
+	slices.SortFunc(out, func(a, b secretCount) int { return strings.Compare(a.Field, b.Field) })
+	return out, nil
+}
+
+func secretRecovery(ctx context.Context, tx store.Tx, entity string, old, next *registry.Entity) ([]secretCount, error) {
+	var out []secretCount
+	for field, definition := range next.Secrets {
+		if definition.Mode != registry.SecretClient {
+			continue
+		}
+		previous, existed := old.Secrets[field]
+		if existed && previous.Mode == registry.SecretClient && previous.Recovery == definition.Recovery {
+			continue
+		}
+		count, err := tx.CountClientSecretsWithoutRecipient(ctx, entity, field, definition.Recovery)
+		if err != nil {
+			return nil, err
+		}
+		if count > 0 {
+			out = append(out, secretCount{Field: field, Count: count})
 		}
 	}
 	slices.SortFunc(out, func(a, b secretCount) int { return strings.Compare(a.Field, b.Field) })
@@ -380,6 +403,7 @@ func (s service) publish(w http.ResponseWriter, r *http.Request) error {
 				return httpx.Fail(422, "Secret fields need secrets.key_file")
 			}
 			removed := []secretCount{}
+			recovery := []secretCount{}
 			if exists {
 				oldEntity, parseErr := registry.Parse(old.Definition)
 				if parseErr != nil {
@@ -389,9 +413,16 @@ func (s service) publish(w http.ResponseWriter, r *http.Request) error {
 				if err != nil {
 					return err
 				}
+				recovery, err = secretRecovery(ctx, tx, e.Name, oldEntity, e)
+				if err != nil {
+					return err
+				}
 			}
 			if len(removed) > 0 && !force {
 				return &httpx.Failure{Code: 409, Message: "Stored secrets would be deleted", Details: map[string]any{"secrets": removed}}
+			}
+			if len(recovery) > 0 && !force {
+				return &httpx.Failure{Code: 409, Message: "Stored client secrets lack the new recovery recipient", Details: map[string]any{"secret_recovery": recovery}}
 			}
 			if exists {
 				found, err := secretData(ctx, tx, e, tenant)
@@ -454,6 +485,9 @@ func (s service) publish(w http.ResponseWriter, r *http.Request) error {
 			details := map[string]any{"force": force}
 			if len(removed) > 0 {
 				details["secrets"] = removed
+			}
+			if len(recovery) > 0 {
+				details["secret_recovery"] = recovery
 			}
 			detailJSON, err := json.Marshal(details)
 			if err != nil {
@@ -669,6 +703,10 @@ func (s service) validate(w http.ResponseWriter, r *http.Request) error {
 				return err
 			}
 			out.RemovedSecrets, err = removedSecrets(r.Context(), tx, e.Name, oldEntity, e)
+			if err != nil {
+				return err
+			}
+			out.SecretRecovery, err = secretRecovery(r.Context(), tx, e.Name, oldEntity, e)
 			if err != nil {
 				return err
 			}

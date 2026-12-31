@@ -35,6 +35,35 @@ func secretTests(t *testing.T, f Factory) {
 		t.Fatalf("setup: %v", err)
 	}
 	if err := db.WithTx(ctx, func(tx store.Tx) error {
+		count, err := tx.CountClientSecretsWithoutRecipient(ctx, schema.Name, "client", "hpke:other")
+		if err != nil || count != 1 {
+			t.Fatalf("count without recovery: %d %v", count, err)
+		}
+		count, err = tx.CountClientSecretsWithoutRecipient(ctx, schema.Name, "client", "hpke:client")
+		if err != nil || count != 0 {
+			t.Fatalf("count with recovery: %d %v", count, err)
+		}
+		if err := tx.DeleteRecord(ctx, schema, "b", 0); err != nil {
+			return err
+		}
+		count, err = tx.CountClientSecretsWithoutRecipient(ctx, schema.Name, "client", "hpke:other")
+		if err != nil || count != 1 {
+			t.Fatalf("count trashed client value: %d %v", count, err)
+		}
+		page, err := tx.ListTrash(ctx, store.TrashQuery{Schema: schema})
+		if err != nil {
+			return err
+		}
+		for _, root := range page.Roots {
+			if root.ID == "b" {
+				return tx.RestoreTrash(ctx, store.TrashQuery{Schema: schema}, root.GroupID)
+			}
+		}
+		return errors.New("trashed client record not found")
+	}); err != nil {
+		t.Fatalf("trash client value: %v", err)
+	}
+	if err := db.WithTx(ctx, func(tx store.Tx) error {
 		return tx.SetSecret(ctx, store.Secret{Entity: schema.Name, RecordID: "a", TenantID: "one", Field: "a", Mode: "sealed", Version: 2, Ciphertext: []byte{3}})
 	}); err != nil {
 		t.Fatalf("second secret: %v", err)

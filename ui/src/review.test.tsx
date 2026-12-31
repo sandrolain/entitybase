@@ -253,6 +253,30 @@ describe("review and publication", () => {
     );
   });
 
+  it("shows values missing the new recovery recipient", async () => {
+    await open(SECOND);
+    onCheck = () =>
+      json(200, {
+        count: 0,
+        examples: [],
+        secret_recovery: [{ field: "token", count: 2 }],
+      });
+    await check();
+    expect(
+      await screen.findByText(/Values that the new recovery key cannot open/),
+    ).toBeTruthy();
+    expect(screen.getByText("entitybase secrets recipients")).toBeTruthy();
+    expect(button("Publish anyway").disabled).toBe(true);
+    const input = screen.getByRole("textbox", { name: /Type tasks/ });
+    fireEvent.change(input, { target: { value: "tasks" } });
+    fireEvent.click(button("Publish anyway"));
+    await waitFor(() =>
+      expect(publications()[0]?.path).toBe(
+        "/_admin/v1/entities/tasks?force=true",
+      ),
+    );
+  });
+
   it("never publishes over secrets in readable data", async () => {
     await open(SECOND);
     onCheck = () =>
