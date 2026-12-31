@@ -77,22 +77,16 @@ func BenchmarkDataAPI(b *testing.B) {
 	})
 
 	b.Run("batch_update_100", func(b *testing.B) {
-		f, records := benchFixture(b, benchdata.Entity)
-		ids := make([]string, 0, 100)
-		for _, record := range records {
-			var data map[string]any
-			if err := json.Unmarshal(record.Data, &data); err != nil {
-				b.Fatal(err)
-			}
-			if data["owner"] == "alice" {
-				ids = append(ids, record.ID)
-				if len(ids) == 100 {
-					break
-				}
-			}
+		f, _ := benchFixture(b, benchdata.Entity)
+		create := `{"op":"create","entity":"bench_items","data":{"owner":"alice","group":1,"title":"created","body":"created body","rank":1,"tags":["new"]}}`
+		w := benchRequest(b, f, f.data, "owner", http.MethodPost, "/api/v1/batch", `{"operations":[`+create+strings.Repeat(","+create, 99)+`]}`, "")
+		var created struct{ Results []struct{ ID string } }
+		if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil || len(created.Results) != 100 {
+			b.Fatalf("batch create response: status=%d body=%s", w.Code, w.Body.String())
 		}
-		if len(ids) != 100 {
-			b.Fatalf("got %d update records, want 100", len(ids))
+		ids := make([]string, 0, 100)
+		for _, record := range created.Results {
+			ids = append(ids, record.ID)
 		}
 		revision := 1
 		b.ReportAllocs()
