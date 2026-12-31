@@ -7,6 +7,7 @@ export interface TrashItem {
   record_id: string;
   deleted_at: string;
   expires_at: string;
+  title?: string;
 }
 export interface TrashPage {
   items: TrashItem[];
@@ -35,7 +36,8 @@ export async function listTrash(
       typeof item.id !== "string" ||
       typeof item.record_id !== "string" ||
       typeof item.deleted_at !== "string" ||
-      typeof item.expires_at !== "string"
+      typeof item.expires_at !== "string" ||
+      (item.title !== undefined && typeof item.title !== "string")
     )
       throw new Error("Invalid trash item response");
     if (

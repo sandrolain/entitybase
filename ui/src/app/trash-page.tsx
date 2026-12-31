@@ -39,6 +39,14 @@ function date(value: string) {
 function knownExpiry(value: string) {
   return value && !value.startsWith("0001-01-01");
 }
+function titleOf(item: TrashItem) {
+  return item.title?.trim() ?? "";
+}
+// Names the record for screen readers; the title alone can repeat, the ID cannot.
+function recordLabel(item: TrashItem) {
+  const title = titleOf(item);
+  return title ? `${title} (${item.record_id})` : item.record_id;
+}
 
 export function TrashPage({
   entity,
@@ -97,10 +105,13 @@ export function TrashPage({
     }
   };
   const remove = async (item: TrashItem) => {
-    const title = item.record_id;
+    const title = titleOf(item);
+    const name = title
+      ? `“${title}” (${item.record_id})`
+      : `“${item.record_id}”`;
     if (
       !window.confirm(
-        `Permanently delete record “${title}”? This cannot be undone.`,
+        `Permanently delete record ${name}? This cannot be undone.`,
       )
     )
       return;
@@ -152,7 +163,14 @@ export function TrashPage({
                 className="flex flex-wrap items-center gap-3 rounded-lg border bg-card p-4"
               >
                 <div className="min-w-0 flex-1">
-                  <h3 className="truncate font-medium">{item.record_id}</h3>
+                  <h3 className="truncate font-medium">
+                    {titleOf(item) || item.record_id}
+                  </h3>
+                  {titleOf(item) ? (
+                    <p className="truncate text-xs text-muted-foreground">
+                      {item.record_id}
+                    </p>
+                  ) : null}
                   <p className="text-sm text-muted-foreground">
                     Deleted {date(item.deleted_at)}
                     {knownExpiry(item.expires_at)
@@ -165,6 +183,7 @@ export function TrashPage({
                     className={buttonStyle}
                     type="button"
                     disabled={Boolean(busy)}
+                    aria-label={`Restore ${recordLabel(item)}`}
                     onClick={() => void restore(item)}
                   >
                     Restore
@@ -175,6 +194,7 @@ export function TrashPage({
                     className={buttonStyle}
                     type="button"
                     disabled={Boolean(busy)}
+                    aria-label={`Delete forever ${recordLabel(item)}`}
                     onClick={() => void remove(item)}
                   >
                     Delete forever
