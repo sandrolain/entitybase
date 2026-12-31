@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { buttonStyle, SelectField } from "../form-controls";
-import { ApiError } from "../request";
+import { ApiError, UnreachableError } from "../request";
 import type { EntityMetadata } from "./data-api";
 import { object } from "./data-api";
 import { displayValue } from "./entity-list";
@@ -141,10 +141,17 @@ export function BulkActions({
       );
     } catch (error) {
       const apiError = error instanceof ApiError ? error : null;
-      const index = Number(apiError?.details.index);
+      if (!apiError || apiError.status >= 500) {
+        // A lost answer does not tell whether the server applied the change.
+        setFailure(
+          `${error instanceof UnreachableError ? error.message : "The server did not answer as expected."} The change may have been applied: reload the list to check.`,
+        );
+        return;
+      }
+      const index = Number(apiError.details.index);
       const failedId = Number.isInteger(index) ? selected[index] : undefined;
       const record = failedId ? byId.get(failedId) : undefined;
-      const fieldError = apiError?.details.errors;
+      const fieldError = apiError.details.errors;
       const fieldMessage =
         typeof fieldError === "string"
           ? fieldError
@@ -163,15 +170,15 @@ export function BulkActions({
               ? fieldError[field]
               : null;
       const reason =
-        apiError?.status === 412
+        apiError.status === 412
           ? "The record changed. Reload and try again."
-          : apiError?.status === 409
+          : apiError.status === 409
             ? "Another record refers to it, or already has this value."
-            : apiError?.status === 403 || apiError?.status === 404
+            : apiError.status === 403 || apiError.status === 404
               ? "The record is not allowed or is gone."
-              : apiError?.status === 422
+              : apiError.status === 422
                 ? fieldMessage || apiError.title
-                : (apiError?.title ?? "The batch failed.");
+                : apiError.title;
       setFailure(
         `Nothing was changed. ${record ? `${titleOf(record, metadata)}: ` : ""}${reason}`,
       );

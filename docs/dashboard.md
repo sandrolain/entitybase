@@ -85,7 +85,7 @@ People with the update or the delete permission can work on several records of a
 - **Set a field** on all the selected records. Fields with simple values, choices and single links can be set. Files, secrets, lists and nested objects cannot.
 - **Delete** all the selected records. Deleting works as **Delete record** does, so the records go to the trash when the entity has one.
 
-The change is all or nothing. If a record was changed in the meantime, or if you may not change it, nothing changes. The page names that record and keeps the selection, so you can fix the problem and try again.
+The change is all or nothing. If a record was changed in the meantime, or if you may not change it, nothing changes. The page names that record and keeps the selection, so you can fix the problem and try again. If the answer of the server is lost, the page says that the change may have been applied: reload the list to check.
 
 ## What it does not do
 

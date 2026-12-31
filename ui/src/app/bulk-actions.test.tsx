@@ -100,6 +100,23 @@ describe("bulk actions", () => {
     expect(window.confirm).toHaveBeenCalledWith("Delete 1 record permanently?");
   });
 
+  it.each([
+    ["no answer", () => Promise.reject(new TypeError("Failed to fetch"))],
+    ["a gateway error", async () => new Response(null, { status: 502 })],
+  ])("does not claim that nothing changed after %s", async (_, reply) => {
+    vi.stubGlobal("fetch", vi.fn(reply));
+    vi.stubGlobal(
+      "confirm",
+      vi.fn(() => true),
+    );
+    const onSuccess = vi.fn();
+    render(<BulkActions {...defaults({ onSuccess })} />);
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await screen.findByText(/may have been applied: reload the list/);
+    expect(screen.queryByText(/Nothing was changed/)).toBeNull();
+    expect(onSuccess).not.toHaveBeenCalled();
+  });
+
   it("sets an enum field in the same request and calls success", async () => {
     const fetcher = vi.fn(
       async (_path: string, _init?: RequestInit) =>
