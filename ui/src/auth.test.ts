@@ -182,7 +182,11 @@ describe("OIDC authentication", () => {
     await expect(loadConfig(fetcher)).resolves.toEqual({ auth_disabled: true });
     expect(fetcher).toHaveBeenCalledWith(
       "./config.json",
-      expect.objectContaining({ cache: "no-store" }),
+      expect.objectContaining({
+        cache: "no-store",
+        credentials: "same-origin",
+        redirect: "error",
+      }),
     );
   });
 

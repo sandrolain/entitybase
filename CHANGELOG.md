@@ -2,6 +2,13 @@
 
 Changes that matter to people who run Entitybase or build on it. Version numbers follow [Semantic Versioning](https://semver.org/); [Versions and compatibility](docs/operations.md#versions-and-compatibility) explains what they cover.
 
+## 1.1.1 - 2026-12-31
+
+### Administration
+
+- The admin console works behind a reverse proxy that signs people in with a session cookie, such as Caddy with Authelia. It used to stop with "Configuration could not be loaded". The server still accepts only its own access tokens and ignores cookies. See [Behind a proxy that asks people to sign in](docs/ui.md#behind-a-proxy-that-asks-people-to-sign-in).
+- When the server gives no answer, the console suggests reloading the page, because the session of the proxy may have expired.
+
 ## 1.1.0 - 2026-12-31
 
 ### Data and rules
