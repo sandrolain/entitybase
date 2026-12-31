@@ -11,6 +11,7 @@ import type { AppConfig } from "../config";
 import { EntityPage } from "./entity-page";
 import { RecordPage } from "./record-page";
 import { AppShell } from "./shell";
+import { TrashPage } from "./trash-page";
 
 export function createAppRouter(
   options: {
@@ -48,6 +49,17 @@ export function createAppRouter(
       />
     ),
   });
+  const trash = createRoute({
+    getParentRoute: () => root,
+    path: "/e/$entity/trash",
+    component: () => (
+      <TrashPage
+        key={trash.useParams().entity}
+        entity={trash.useParams().entity}
+        authDisabled={options.config.auth_disabled}
+      />
+    ),
+  });
   const loginError = createRoute({
     getParentRoute: () => root,
     path: "/login-error",
@@ -73,7 +85,14 @@ export function createAppRouter(
     ),
   });
   return createRouter({
-    routeTree: root.addChildren([home, entity, record, loginError, notFound]),
+    routeTree: root.addChildren([
+      home,
+      entity,
+      trash,
+      record,
+      loginError,
+      notFound,
+    ]),
     history,
   });
 }

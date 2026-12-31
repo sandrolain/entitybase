@@ -35,6 +35,8 @@ export interface Write {
   method: "POST" | "PUT" | "PATCH" | "DELETE";
   /** Serialized by the caller, because raw numbers must keep their spelling. */
   json?: string;
+  /** Raw request body, for multipart uploads. */
+  body?: BodyInit;
   /** Defaults to application/json. */
   contentType?: string;
   ifMatch?: number;
@@ -46,6 +48,17 @@ export function apiGet<T>(
   options: ApiOptions = {},
 ): Promise<T> {
   return request(path, prefix, options);
+}
+
+/** Reads a protected binary response through the same URL and session checks. */
+export async function apiBlob(
+  path: string,
+  prefix: string,
+  options: ApiOptions = {},
+): Promise<Blob> {
+  const response = await send(path, prefix, options);
+  if (!response.ok) throw await responseError(response);
+  return response.blob();
 }
 
 /** Sends a change once: a lost answer does not tell whether it was applied. */
@@ -64,6 +77,18 @@ async function request<T>(
   options: ApiOptions,
   write?: Write,
 ): Promise<T> {
+  const response = await send(path, prefix, options, write);
+  if (!response.ok) throw await responseError(response);
+  if (response.status === 204) return undefined as T;
+  return parseJson(await response.text()) as T;
+}
+
+async function send(
+  path: string,
+  prefix: string,
+  options: ApiOptions,
+  write?: Write,
+): Promise<Response> {
   const {
     fetcher = fetch,
     authDisabled = false,
@@ -100,7 +125,7 @@ async function request<T>(
   if (write?.ifMatch !== undefined) headers["If-Match"] = `"${write.ifMatch}"`;
   const response = await fetcher(path, {
     method: write?.method ?? "GET",
-    body: write?.json,
+    body: write?.body ?? write?.json,
     credentials: "omit",
     redirect: "error",
     headers,
@@ -123,22 +148,22 @@ async function request<T>(
       );
     }
   }
-  if (!response.ok) {
-    let title = response.statusText;
-    let details: Record<string, unknown> = {};
-    try {
-      const body: unknown = parseJson(await response.text());
-      if (body && typeof body === "object" && !Array.isArray(body)) {
-        details = body as Record<string, unknown>;
-        if (typeof details.title === "string") title = details.title;
-      }
-    } catch {
-      /* The response body is optional. */
+  return response;
+}
+
+async function responseError(response: Response): Promise<ApiError> {
+  let title = response.statusText;
+  let details: Record<string, unknown> = {};
+  try {
+    const body: unknown = parseJson(await response.text());
+    if (body && typeof body === "object" && !Array.isArray(body)) {
+      details = body as Record<string, unknown>;
+      if (typeof details.title === "string") title = details.title;
     }
-    throw new ApiError(response, title, details);
+  } catch {
+    /* The response body is optional. */
   }
-  if (response.status === 204) return undefined as T;
-  return parseJson(await response.text()) as T;
+  return new ApiError(response, title, details);
 }
 
 export function queryRetry(failureCount: number, error: unknown): boolean {
