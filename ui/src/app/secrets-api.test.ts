@@ -88,10 +88,7 @@ describe("secrets list", () => {
         ],
       },
     ],
-    [
-      "a reader that is not an hpke key",
-      { items: [{ ...CLIENT_ITEM, recipients: ["age:1"] }] },
-    ],
+    ["an empty reader", { items: [{ ...CLIENT_ITEM, recipients: [""] }] }],
     ["an empty field name", { items: [{ ...SET_ITEM, field: "" }] }],
     ["a boolean that is not one", { items: [{ ...SET_ITEM, set: "yes" }] }],
     ["two entries for one field", { items: [SET_ITEM, { ...SET_ITEM }] }],

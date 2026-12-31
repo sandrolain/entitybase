@@ -41,6 +41,23 @@ describe("permissions response parsing", () => {
       inherited_from: "delete",
     });
   });
+  it("reads the empty lists that the server leaves out", () => {
+    expect(
+      parsePermissions({
+        version: 1,
+        operations: [
+          { operation: "read", kind: "complex", rule: "owner = $auth.sub" },
+          { operation: "create", kind: "none" },
+        ],
+        known_roles: [],
+      }).operations.map((item) => item.roles),
+    ).toEqual([[], []]);
+    expect(
+      parseAccessResults({
+        operations: [{ operation: "read", result: "yes" }],
+      }),
+    ).toEqual([{ operation: "read", result: "yes", depends_on: [] }]);
+  });
   it("rejects malformed or duplicate operations", () => {
     expect(() =>
       parsePermissions({

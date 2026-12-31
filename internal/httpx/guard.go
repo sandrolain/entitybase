@@ -26,7 +26,7 @@ func requireJSON(r *http.Request) bool {
 		return false
 	}
 	if mediaType == "multipart/form-data" {
-		return isUploadRoute(r) && (r.Header.Get("Authorization") != "" || !browserMutation(r))
+		return isUploadRoute(r) && (r.Header.Get("Authorization") != "" || !browserMutation(r) || samePage(r))
 	}
 	return mediaType == "application/json" || mediaType == "application/merge-patch+json" || (r.Method == http.MethodPatch && mediaType == "application/json-patch+json")
 }
@@ -100,10 +100,20 @@ func browserMutation(r *http.Request) bool {
 	return false
 }
 
-// bodylessRestore exempts an authenticated trash restore without a body: a
-// browser cannot send Authorization cross origin without a preflight.
+// samePage reports whether the browser certifies that the request comes from a
+// page of this same listener, such as the dashboard. A page cannot set the
+// header itself, and LoopbackHost keeps rebound names out.
+func samePage(r *http.Request) bool {
+	site, origin := r.Header.Values("Sec-Fetch-Site"), r.Header.Values("Origin")
+	return len(site) == 1 && site[0] == "same-origin" && len(origin) == 1 &&
+		(origin[0] == "http://"+r.Host || origin[0] == "https://"+r.Host)
+}
+
+// bodylessRestore exempts a trash restore or a reveal without a body, when it
+// is authenticated or sent by a page of this listener: a browser cannot send
+// Authorization cross origin without a preflight.
 func bodylessRestore(r *http.Request) bool {
-	if r.Method != http.MethodPost || r.ContentLength != 0 || r.Header.Get("Authorization") == "" {
+	if r.Method != http.MethodPost || r.ContentLength != 0 || r.Header.Get("Authorization") == "" && !samePage(r) {
 		return false
 	}
 	path, ok := strings.CutPrefix(r.URL.Path, "/api/v1/entities/")

@@ -100,8 +100,10 @@ export function FilesPanel({
       return;
     }
     if (
-      fieldFiles.length >= 100 ||
-      (definition.max_count > 0 && fieldFiles.length >= definition.max_count)
+      // A field for one file replaces the file it has.
+      definition.max_count !== 1 &&
+      (fieldFiles.length >= 100 ||
+        (definition.max_count > 0 && fieldFiles.length >= definition.max_count))
     ) {
       setError("This file field has reached its file limit.");
       return;
@@ -251,16 +253,21 @@ export function FilesPanel({
             {canUpdate && (
               <label className="inline-flex cursor-pointer items-center gap-2 text-sm">
                 <span className={buttonStyle}>
-                  {busy === definition.field ? "Uploading…" : "Upload file"}
+                  {busy === definition.field
+                    ? "Uploading…"
+                    : definition.max_count === 1 && items.length > 0
+                      ? "Replace file"
+                      : "Upload file"}
                 </span>
                 <input
                   className="sr-only"
                   type="file"
                   disabled={
                     Boolean(busy) ||
-                    (definition.max_count > 0 &&
-                      items.length >= definition.max_count) ||
-                    items.length >= 100
+                    (definition.max_count !== 1 &&
+                      ((definition.max_count > 0 &&
+                        items.length >= definition.max_count) ||
+                        items.length >= 100))
                   }
                   accept={definition.content_types.join(",")}
                   onChange={(event) =>

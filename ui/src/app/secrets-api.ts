@@ -46,7 +46,8 @@ function isTime(value: unknown): value is string {
 }
 
 function isReader(value: unknown): value is string {
-  return typeof value === "string" && value.startsWith("hpke:");
+  // "hpke:…" for a client key, "server:…" for a value sealed by the server.
+  return typeof value === "string" && value !== "";
 }
 
 function parseItem(value: unknown): SecretItem {

@@ -97,19 +97,24 @@ func TestAutheliaIntegration(t *testing.T) {
 			ExposedPorts:   []string{"8080/tcp", "8081/tcp"},
 			Networks:       []string{nw.Name},
 			Env: map[string]string{
-				"ENTITYBASE_ADMIN_ADDRESS":        "0.0.0.0:8081",
-				"ENTITYBASE_AUTH_ISSUER":          autheliaOrigin,
-				"ENTITYBASE_AUTH_AUDIENCE":        "entitybase",
-				"ENTITYBASE_AUTH_JWKS_URL":        autheliaOrigin + "/jwks.json",
-				"ENTITYBASE_AUTH_CLAIMS_ROLES":    "groups",
-				"ENTITYBASE_AUTH_ADMIN_ROLE":      "admin",
-				"ENTITYBASE_UI_ENABLED":           "true",
-				"ENTITYBASE_UI_CLIENT_ID":         "entitybase-admin-ui",
-				"ENTITYBASE_UI_AUTHORIZATION_URL": autheliaOrigin + "/api/oidc/authorization",
-				"ENTITYBASE_UI_TOKEN_URL":         autheliaOrigin + "/api/oidc/token",
-				"ENTITYBASE_UI_SCOPES":            "openid,groups,profile",
-				"SSL_CERT_FILE":                   "/certs/tls.crt",
-				"ENTITYBASE_SECRETS_KEY_FILE":     "/secrets/keys",
+				"ENTITYBASE_ADMIN_ADDRESS":               "0.0.0.0:8081",
+				"ENTITYBASE_AUTH_ISSUER":                 autheliaOrigin,
+				"ENTITYBASE_AUTH_AUDIENCE":               "entitybase",
+				"ENTITYBASE_AUTH_JWKS_URL":               autheliaOrigin + "/jwks.json",
+				"ENTITYBASE_AUTH_CLAIMS_ROLES":           "groups",
+				"ENTITYBASE_AUTH_ADMIN_ROLE":             "admin",
+				"ENTITYBASE_UI_ENABLED":                  "true",
+				"ENTITYBASE_UI_CLIENT_ID":                "entitybase-admin-ui",
+				"ENTITYBASE_UI_AUTHORIZATION_URL":        autheliaOrigin + "/api/oidc/authorization",
+				"ENTITYBASE_UI_TOKEN_URL":                autheliaOrigin + "/api/oidc/token",
+				"ENTITYBASE_UI_SCOPES":                   "openid,groups,profile",
+				"ENTITYBASE_DASHBOARD_ENABLED":           "true",
+				"ENTITYBASE_DASHBOARD_CLIENT_ID":         "entitybase-dashboard",
+				"ENTITYBASE_DASHBOARD_AUTHORIZATION_URL": autheliaOrigin + "/api/oidc/authorization",
+				"ENTITYBASE_DASHBOARD_TOKEN_URL":         autheliaOrigin + "/api/oidc/token",
+				"ENTITYBASE_DASHBOARD_SCOPES":            "openid,groups,profile",
+				"SSL_CERT_FILE":                          "/certs/tls.crt",
+				"ENTITYBASE_SECRETS_KEY_FILE":            "/secrets/keys",
 			},
 			Files: []testcontainers.ContainerFile{
 				{Reader: strings.NewReader(string(certPEM)), ContainerFilePath: "/certs/tls.crt", FileMode: 0644},
@@ -191,6 +196,17 @@ func TestAutheliaIntegration(t *testing.T) {
 		if _, err := operator.Reveal(ctx, "service_secrets", "value", "name", []string{"own"}); err == nil || !strings.Contains(err.Error(), "403") {
 			t.Fatalf("operator reveal: %v", err)
 		}
+	})
+
+	t.Run("dashboard client", func(t *testing.T) {
+		request(t, dataClient, http.MethodGet, dataURL+"/app/", "", "", http.StatusOK)
+		definition := `{"name":"pages","schema":{"type":"object","properties":{"title":{"type":"string"}}},"rules":{"read":"$auth.roles contains \"editors\"","create":"$auth.roles contains \"editors\""}}`
+		request(t, adminClient, http.MethodPost, adminURL+"/_admin/v1/entities", annaToken, definition, http.StatusCreated)
+		// luca is an editor: the groups reach the rules through the dashboard token.
+		editor := userToken(t, authClient, "luca", "entitybase-dashboard", "http://127.0.0.1:8080/app/", "openid groups profile")
+		request(t, dataClient, http.MethodPost, dataURL+"/api/v1/entities/pages", editor, `{"title":"hello"}`, http.StatusCreated)
+		request(t, dataClient, http.MethodGet, dataURL+"/api/v1/entities/pages/metadata", editor, "", http.StatusOK)
+		request(t, dataClient, http.MethodGet, dataURL+"/api/v1/entities/pages/metadata", annaToken, "", http.StatusForbidden)
 	})
 
 	t.Run("admin UI client", func(t *testing.T) {

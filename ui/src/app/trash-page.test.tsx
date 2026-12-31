@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as data from "./data-api";
@@ -34,12 +35,16 @@ afterEach(cleanup);
 describe("TrashPage permissions", () => {
   it("shows only allowed operations and confirms permanent deletion when allowed", async () => {
     vi.mocked(data.getEntityMetadata).mockResolvedValue({
-      operations: ["delete"],
+      operations: ["restore"],
     } as never);
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-    render(<TrashPage entity="posts" />);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TrashPage entity="posts" />
+      </QueryClientProvider>,
+    );
     expect(await screen.findByText("record-1")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Restore" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Delete forever" }));
     expect(confirm).toHaveBeenCalledWith(
       "Permanently delete record “record-1”? This cannot be undone.",
@@ -47,11 +52,15 @@ describe("TrashPage permissions", () => {
     expect(trash.permanentlyDeleteTrash).not.toHaveBeenCalled();
     confirm.mockRestore();
   });
-  it("hides every mutation when the entity grants neither operation", async () => {
+  it("hides every action without the permission to restore", async () => {
     vi.mocked(data.getEntityMetadata).mockResolvedValue({
-      operations: ["read"],
+      operations: ["read", "delete"],
     } as never);
-    render(<TrashPage entity="posts" />);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TrashPage entity="posts" />
+      </QueryClientProvider>,
+    );
     expect(await screen.findByText("record-1")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Delete forever" })).toBeNull();

@@ -126,7 +126,7 @@ security remove-trusted-cert deploy/compose/.secrets/tls.crt
 
 On other systems, open `https://auth.eb.localhost:8443` in your browser and accept the warning about this certificate. The `curl` commands below name the certificate explicitly, so they need no change.
 
-Local Authelia users are `anna` (in the `admin` group) and `luca`; both use password `Dev-Passw0rd!local`. After three wrong passwords Authelia blocks the user for five minutes, and refuses the right password too with the same message: wait before you try again.
+Local Authelia users are `anna` (in the `admin` group) and `luca` (in the `editors` group); both use password `Dev-Passw0rd!local`. After three wrong passwords Authelia blocks the user for five minutes, and refuses the right password too with the same message: wait before you try again.
 
 ### Get a token and publish the example entities
 

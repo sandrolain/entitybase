@@ -145,3 +145,37 @@ func TestBodylessRestore(t *testing.T) {
 		}
 	}
 }
+
+func TestPageOfTheSameListener(t *testing.T) {
+	for _, tc := range []struct {
+		origin, site string
+		want         bool
+	}{
+		{"http://127.0.0.1:8080", "same-origin", true},
+		{"http://127.0.0.1:8080", "cross-site", false},
+		{"http://127.0.0.1:8080", "", false},
+		{"http://127.0.0.1:9000", "same-origin", false},
+		{"http://localhost:8080", "same-site", false},
+		{"null", "same-origin", false},
+		{"https://foreign.example", "cross-site", false},
+	} {
+		for path, contentType := range map[string]string{
+			"/api/v1/entities/docs/42/files/image":          "multipart/form-data; boundary=x",
+			"/api/v1/entities/docs/trash/1/restore":         "",
+			"/api/v1/entities/docs/42/secrets/token/reveal": "",
+		} {
+			r := httptest.NewRequest(http.MethodPost, path, nil)
+			r.Host = "127.0.0.1:8080"
+			r.Header.Set("Origin", tc.origin)
+			if tc.site != "" {
+				r.Header.Set("Sec-Fetch-Site", tc.site)
+			}
+			if contentType != "" {
+				r.Header.Set("Content-Type", contentType)
+			}
+			if got := requireJSON(r); got != tc.want {
+				t.Errorf("%s origin=%q site=%q: got %v", path, tc.origin, tc.site, got)
+			}
+		}
+	}
+}

@@ -486,7 +486,13 @@ function GroupListEditor({
   };
   return (
     <div className="space-y-2">
-      <div className="flex flex-wrap items-end gap-2">
+      <form
+        className="flex flex-wrap items-end gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          add();
+        }}
+      >
         <div className="min-w-52 flex-1">
           <TextField
             label="Add a group"
@@ -495,10 +501,10 @@ function GroupListEditor({
             suggestions={known}
           />
         </div>
-        <button type="button" className={buttonStyle} onClick={add}>
+        <button type="submit" className={buttonStyle}>
           Add group
         </button>
-      </div>
+      </form>
       {groups.length > 0 && (
         <ul className="flex flex-wrap gap-2">
           {groups.map((group) => (

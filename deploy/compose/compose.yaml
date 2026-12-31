@@ -21,6 +21,11 @@ services:
       ENTITYBASE_UI_AUTHORIZATION_URL: https://auth.eb.localhost:8443/api/oidc/authorization
       ENTITYBASE_UI_TOKEN_URL: https://auth.eb.localhost:8443/api/oidc/token
       ENTITYBASE_UI_SCOPES: openid,groups,profile
+      ENTITYBASE_DASHBOARD_ENABLED: "true"
+      ENTITYBASE_DASHBOARD_CLIENT_ID: entitybase-dashboard
+      ENTITYBASE_DASHBOARD_AUTHORIZATION_URL: https://auth.eb.localhost:8443/api/oidc/authorization
+      ENTITYBASE_DASHBOARD_TOKEN_URL: https://auth.eb.localhost:8443/api/oidc/token
+      ENTITYBASE_DASHBOARD_SCOPES: openid,groups,profile
       ENTITYBASE_CORS_ALLOWED_ORIGINS: ${ENTITYBASE_CORS_ALLOWED_ORIGINS:-https://app.eb.localhost:8443,http://localhost:5173}
       SSL_CERT_FILE: /certs/tls.crt # trust the development certificate only
       ENTITYBASE_TELEMETRY_OTLP_ENDPOINT: openobserve:5081

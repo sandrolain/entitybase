@@ -280,7 +280,7 @@ export function RecordPage({
           setError(
             result.conflicts.length
               ? `This record changed elsewhere. ${result.conflicts.length} field${result.conflicts.length === 1 ? " is" : "s are"} left to resolve.`
-              : "Changes merged on their own. Save to apply.",
+              : "",
           );
         } catch {
           setError(
@@ -365,18 +365,18 @@ export function RecordPage({
   const title = titleField && record ? record.data[titleField] : undefined;
   return (
     <section className="space-y-5">
-      <div className="flex items-center justify-between">
+      <div className="space-y-2">
         <Link
           to="/e/$entity"
           params={{ entity }}
           className="text-sm text-primary underline"
         >
-          ← {entity}
+          ← {metadata.label || entity}
         </Link>
-        <div className="text-right">
+        <div>
           <h2 className="text-xl font-semibold">
             {isNew
-              ? `New ${entity} record`
+              ? `New record in ${metadata.label || entity}`
               : typeof title === "string" && title
                 ? title
                 : `Record ${recordId}`}
@@ -392,6 +392,15 @@ export function RecordPage({
           )}
         </div>
       </div>
+      <RecordForm
+        metadata={metadata}
+        value={current}
+        onChange={changeDraft}
+        errors={fieldErrors}
+        readOnly={!canEdit}
+        authDisabled={authDisabled}
+        onValidity={setValid}
+      />
       {error && (
         <p
           role="alert"
@@ -421,29 +430,9 @@ export function RecordPage({
             setError(
               paths.length
                 ? `This record changed elsewhere. ${paths.length} field${paths.length === 1 ? " is" : "s are"} left to resolve.`
-                : "All fields are merged. Save to apply.",
+                : "",
             );
           }}
-        />
-      )}
-      <RecordForm
-        metadata={metadata}
-        value={current}
-        onChange={changeDraft}
-        errors={fieldErrors}
-        readOnly={!canEdit}
-        authDisabled={authDisabled}
-        onValidity={setValid}
-      />
-      {!isNew && record && permissionsQuery.data && (
-        <RecordExtras
-          entity={entity}
-          id={recordId}
-          metadata={metadata}
-          permissions={permissionsQuery.data}
-          revision={revision ?? record.revision}
-          authDisabled={authDisabled}
-          onChanged={() => void refreshAfterExtra()}
         />
       )}
       <div className="flex gap-2">
@@ -473,6 +462,17 @@ export function RecordPage({
           </button>
         )}
       </div>
+      {!isNew && record && permissionsQuery.data && (
+        <RecordExtras
+          entity={entity}
+          id={recordId}
+          metadata={metadata}
+          permissions={permissionsQuery.data}
+          revision={revision ?? record.revision}
+          authDisabled={authDisabled}
+          onChanged={() => void refreshAfterExtra()}
+        />
+      )}
     </section>
   );
 }
@@ -487,7 +487,7 @@ function ConflictView({
   if (!conflict.paths.length)
     return (
       <p role="status" className="rounded border p-3 text-sm">
-        All fields are merged. Save to apply.
+        Your changes were merged with the latest version. Check them, then save.
       </p>
     );
   return (

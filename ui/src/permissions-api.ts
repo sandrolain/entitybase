@@ -46,18 +46,20 @@ export function parsePermissions(value: unknown): Permissions {
   )
     throw new Error("Invalid permissions response");
   const operations = value.operations.map((item): PermissionRule => {
+    // The server leaves out an empty list.
+    const roles = isJsonObject(item) ? (item.roles ?? []) : [];
     if (
       !isJsonObject(item) ||
       !isOperation(item.operation) ||
       !["none", "public", "roles", "complex"].includes(String(item.kind)) ||
-      !isStringList(item.roles) ||
+      !isStringList(roles) ||
       (item.rule !== undefined && typeof item.rule !== "string") ||
       (item.inherited_from !== undefined && !isOperation(item.inherited_from))
     )
       throw new Error("Invalid permissions response");
     if (
-      (item.kind === "roles" && item.roles.length === 0) ||
-      (item.kind !== "roles" && item.roles.length !== 0) ||
+      (item.kind === "roles" && roles.length === 0) ||
+      (item.kind !== "roles" && roles.length !== 0) ||
       (item.kind === "complex" && typeof item.rule !== "string") ||
       (item.inherited_from !== undefined &&
         (item.operation !== "restore" || item.inherited_from !== "delete"))
@@ -66,7 +68,7 @@ export function parsePermissions(value: unknown): Permissions {
     return {
       operation: item.operation,
       kind: item.kind as RuleKind,
-      roles: item.roles,
+      roles,
       ...(item.rule === undefined ? {} : { rule: item.rule }),
       ...(item.inherited_from === undefined
         ? {}
@@ -85,15 +87,16 @@ export function parseAccessResults(value: unknown): AccessResult[] {
   if (!isJsonObject(value) || !Array.isArray(value.operations))
     throw new Error("Invalid access test response");
   return value.operations.map((item) => {
+    const dependsOn = isJsonObject(item) ? (item.depends_on ?? []) : [];
     if (
       !isJsonObject(item) ||
       !isOperation(item.operation) ||
       !["yes", "no", "depends"].includes(String(item.result)) ||
-      !isStringList(item.depends_on)
+      !isStringList(dependsOn)
     )
       throw new Error("Invalid access test response");
     if (
-      item.depends_on.some(
+      dependsOn.some(
         (dependency) => !["record", "subject", "tenant"].includes(dependency),
       )
     )
@@ -101,7 +104,7 @@ export function parseAccessResults(value: unknown): AccessResult[] {
     return {
       operation: item.operation,
       result: item.result as AccessResult["result"],
-      depends_on: item.depends_on,
+      depends_on: dependsOn,
     };
   });
 }

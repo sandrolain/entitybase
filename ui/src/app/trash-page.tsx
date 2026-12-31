@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import { buttonStyle } from "../form-controls";
 import { ApiError } from "../request";
@@ -51,6 +52,8 @@ export function TrashPage({
   const [next, setNext] = useState("");
   const [page, setPage] = useState(1);
   const [operations, setOperations] = useState<string[]>([]);
+  const [label, setLabel] = useState("");
+  const client = useQueryClient();
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -64,6 +67,7 @@ export function TrashPage({
           listTrash(entity, after, { authDisabled }),
         ]);
         setOperations(metadata.operations);
+        setLabel(metadata.label || entity);
         setItems(result.items);
         setNext(result.next_cursor);
         setCursor(after);
@@ -84,6 +88,7 @@ export function TrashPage({
     setError("");
     try {
       await restoreTrash(entity, item.id, { authDisabled });
+      void client.invalidateQueries({ queryKey: ["app", "records", entity] });
       await load(cursor, page);
     } catch (cause) {
       setError(trashProblem(cause));
@@ -110,12 +115,18 @@ export function TrashPage({
       setBusy("");
     }
   };
-  const canRestore = operations.includes("restore");
-  const canDelete = operations.includes("delete");
+  // The server asks for the same permission to restore and to delete forever.
+  const canManage = operations.includes("restore");
   return (
     <section className="space-y-4">
       <header className="space-y-1">
-        <h2 className="text-xl font-semibold">{entity} trash</h2>
+        <a
+          href={`#/e/${encodeURIComponent(entity)}`}
+          className="text-sm text-primary underline"
+        >
+          ← {label || entity}
+        </a>
+        <h2 className="text-xl font-semibold">Trash</h2>
         <p className="text-sm text-muted-foreground">
           Deleted records are kept here until they expire.
         </p>
@@ -149,7 +160,7 @@ export function TrashPage({
                       : " · No expiry set"}
                   </p>
                 </div>
-                {canRestore && (
+                {canManage && (
                   <button
                     className={buttonStyle}
                     type="button"
@@ -159,7 +170,7 @@ export function TrashPage({
                     Restore
                   </button>
                 )}
-                {canDelete && (
+                {canManage && (
                   <button
                     className={buttonStyle}
                     type="button"

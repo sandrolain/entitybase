@@ -125,10 +125,9 @@ function relationText(
         : null
       : displayValue(title);
   };
-  if (object(expanded) && Array.isArray(expanded.items)) {
-    const titles = expanded.items.flatMap((item) => titleOf(item) ?? []);
-    if (titles.length)
-      return titles.join(", ") + (expanded.truncated === true ? ", …" : "");
+  if (Array.isArray(expanded)) {
+    const titles = expanded.flatMap((item) => titleOf(item) ?? []);
+    if (titles.length) return titles.join(", ");
   }
   return titleOf(expanded) ?? displayValue(value);
 }
@@ -330,16 +329,14 @@ export function EntityListPage({
             New
           </a>
         )}
-        {metadata.trash &&
-          (metadata.operations.includes("restore") ||
-            metadata.operations.includes("delete")) && (
-            <a
-              className={buttonStyle}
-              href={`#/e/${encodeURIComponent(entity)}/trash`}
-            >
-              Trash
-            </a>
-          )}
+        {metadata.trash && metadata.operations.includes("restore") && (
+          <a
+            className={buttonStyle}
+            href={`#/e/${encodeURIComponent(entity)}/trash`}
+          >
+            Trash
+          </a>
+        )}
         {metadata.search.length > 0 && (
           <SearchBox
             value={search}

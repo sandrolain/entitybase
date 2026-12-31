@@ -164,11 +164,20 @@ export function AppShell({
         )}
       </CenteredCard>
     );
+  const entityLabel = (segment: string) => {
+    let name = segment;
+    try {
+      name = decodeURIComponent(segment);
+    } catch {
+      // Not a name from a link of this page: show it as it is.
+    }
+    return entities.data?.find((item) => item.name === name)?.label || name;
+  };
   const title =
     pathname === "/"
       ? "Your content"
       : pathname.startsWith("/e/")
-        ? pathname.split("/")[2]
+        ? entityLabel(pathname.split("/")[2] ?? "")
         : "Page not found";
   return (
     <AnimatedSidebarProvider>
