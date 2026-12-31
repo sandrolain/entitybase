@@ -8,6 +8,7 @@ import {
   apiWrite,
   queryRetry,
   queryRetryDelay,
+  UnreachableError,
   validateEntities,
 } from "./api";
 import {
@@ -128,7 +129,7 @@ describe("admin API client", () => {
     );
   });
 
-  it("uses a GET without credentials and surfaces server errors", async () => {
+  it("uses a GET that stays on this origin and surfaces server errors", async () => {
     const fetcher = vi.fn().mockResolvedValue(
       new Response(JSON.stringify({ title: "No access" }), {
         status: 403,
@@ -155,10 +156,28 @@ describe("admin API client", () => {
       "/_admin/v1/entities",
       expect.objectContaining({
         method: "GET",
-        credentials: "omit",
+        credentials: "same-origin",
         redirect: "error",
       }),
     );
+  });
+
+  it("tells an unreachable server from a request that was cancelled", async () => {
+    // A redirect to the sign-in of a proxy fails like a missing network.
+    const fetcher = vi.fn().mockRejectedValue(new TypeError("Failed to fetch"));
+    await expect(
+      apiGet("/_admin/v1/entities", { fetcher }),
+    ).rejects.toBeInstanceOf(UnreachableError);
+
+    const cancelled = new DOMException("Aborted", "AbortError");
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      apiGet("/_admin/v1/entities", {
+        fetcher: vi.fn().mockRejectedValue(cancelled),
+        signal: controller.signal,
+      }),
+    ).rejects.toBe(cancelled);
   });
 
   it("clears the session and emits session-expired on 401", async () => {
@@ -245,7 +264,7 @@ describe("admin API client", () => {
         expect.objectContaining({
           method: "PUT",
           body: '{"max":9007199254740993}',
-          credentials: "omit",
+          credentials: "same-origin",
           redirect: "error",
           headers: {
             Accept: "application/json",

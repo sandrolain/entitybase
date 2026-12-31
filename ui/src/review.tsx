@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { ApiError } from "./api";
+import { ApiError, UnreachableError } from "./api";
 import { commandStyle } from "./entities";
 import { buttonStyle, TextField } from "./form-controls";
 import {
@@ -301,6 +301,12 @@ function Refused({
         .
       </p>
       <Problems findings={findings} />
+      {error instanceof UnreachableError && (
+        <p>
+          If you signed in through a proxy, that session may have expired. To
+          keep your draft, sign in again from another tab, then retry here.
+        </p>
+      )}
       {action === "publish" && <p>Your draft is intact.</p>}
       {api?.requestId && (
         <p className="text-xs text-muted-foreground">

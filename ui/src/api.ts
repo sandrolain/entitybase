@@ -112,6 +112,14 @@ export class ApiError extends Error {
   }
 }
 
+/** The request got no usable answer: no network, or a proxy that redirects to its sign-in. */
+export class UnreachableError extends Error {
+  constructor(cause: unknown) {
+    super("The server could not be reached", { cause });
+    this.name = "UnreachableError";
+  }
+}
+
 interface Write {
   method: "POST" | "PUT";
   /** Serialized by the caller, because raw numbers must keep their spelling. */
@@ -166,15 +174,22 @@ async function request<T>(
   if (session) headers.Authorization = `Bearer ${session.accessToken}`;
   if (write) headers["Content-Type"] = "application/json";
   if (write?.ifMatch !== undefined) headers["If-Match"] = `"${write.ifMatch}"`;
-  const response = await fetcher(path, {
-    method: write?.method ?? "GET",
-    body: write?.json,
-    credentials: "omit",
-    redirect: "error",
-    headers,
-    cache: "no-store",
-    signal,
-  });
+  let response: Response;
+  try {
+    response = await fetcher(path, {
+      method: write?.method ?? "GET",
+      body: write?.json,
+      // The server ignores cookies; a proxy in front of it may need its own.
+      credentials: "same-origin",
+      redirect: "error",
+      headers,
+      cache: "no-store",
+      signal,
+    });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new UnreachableError(error);
+  }
   // Publishing may need a further role, so a refused write keeps the session.
   if (response.status === 401 || (response.status === 403 && !write)) {
     if (session && getSession() === session) {
