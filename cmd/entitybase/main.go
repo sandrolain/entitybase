@@ -59,7 +59,7 @@ func root() *cobra.Command {
 	}
 	mcpCommand.Flags().StringVar(&mcpConfig, "config", "", "configuration file")
 
-	cmd.AddCommand(applyCommand(), secretsCommand(), serve, mcpCommand,
+	cmd.AddCommand(applyCommand(), secretsCommand(), recordsCommand(), serve, mcpCommand,
 		databaseCommand("backup", "Back up the database", app.Backup),
 		databaseCommand("restore", "Restore the database", app.Restore), &cobra.Command{
 			Use:   "version",
