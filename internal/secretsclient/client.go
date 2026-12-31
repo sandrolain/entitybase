@@ -2,136 +2,39 @@
 package secretsclient
 
 import (
-	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
-	"net/url"
 	"regexp"
-	"strings"
-	"sync"
-	"time"
+
+	"github.com/sandrolain/entitybase/internal/apiclient"
 )
 
-const maxResponseSize = 24 << 20 // 50 values of 64 KiB, with every byte escaped in JSON
+const maxResponseSize = apiclient.DefaultResponseLimit
 
 var validName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
-var oauthError = regexp.MustCompile(`^[a-z_]{1,64}$`)
 
-// TokenSource returns the bearer token of a request. An empty token sends none.
-type TokenSource func(context.Context) (string, error)
+type (
+	TokenSource = apiclient.TokenSource
+	Credentials = apiclient.Credentials
+)
 
-type Credentials struct{ TokenURL, ClientID, ClientSecret, Audience, Scope string }
+type Client struct{ api *apiclient.Client }
 
-type Client struct {
-	base  *url.URL
-	token TokenSource
-	http  *http.Client
-}
+func StaticToken(token string) TokenSource { return apiclient.StaticToken(token) }
 
-func StaticToken(token string) TokenSource {
-	return func(context.Context) (string, error) { return token, nil }
-}
-
-// ClientCredentials asks the identity provider for a token once and keeps it,
-// because the commands that use it are short.
 func ClientCredentials(c Credentials, transport http.RoundTripper) (TokenSource, error) {
-	u, err := safeURL(c.TokenURL)
-	if err != nil {
-		return nil, fmt.Errorf("token URL: %w", err)
-	}
-	client := newHTTPClient(transport)
-	var mu sync.Mutex
-	var cached string
-	return func(ctx context.Context) (string, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		if cached != "" {
-			return cached, nil
-		}
-		form := url.Values{"grant_type": {"client_credentials"}}
-		if c.Audience != "" {
-			form.Set("audience", c.Audience)
-		}
-		if c.Scope != "" {
-			form.Set("scope", c.Scope)
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), strings.NewReader(form.Encode()))
-		if err != nil {
-			return "", fmt.Errorf("token request: %w", err)
-		}
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		// OAuth asks to form-encode both parts first, unlike SetBasicAuth.
-		req.Header.Set("Authorization", "Basic "+basicCredentials(c.ClientID, c.ClientSecret))
-		resp, err := client.Do(req)
-		if err != nil {
-			return "", fmt.Errorf("token request: %w", err)
-		}
-		defer func() { _ = resp.Body.Close() }()
-		body, err := readBody(resp.Body)
-		if err != nil {
-			return "", fmt.Errorf("token response: %w", err)
-		}
-		if resp.StatusCode != http.StatusOK {
-			// Only the standard error code: the rest may repeat the request.
-			var data struct {
-				Error string `json:"error"`
-			}
-			if json.Unmarshal(body, &data) != nil || !oauthError.MatchString(data.Error) {
-				data.Error = http.StatusText(resp.StatusCode)
-			}
-			return "", fmt.Errorf("token request failed (%d): %s", resp.StatusCode, data.Error)
-		}
-		var data struct {
-			AccessToken string `json:"access_token"`
-			TokenType   string `json:"token_type"`
-		}
-		if err := json.Unmarshal(body, &data); err != nil {
-			return "", errors.New("token response: invalid JSON")
-		}
-		if data.AccessToken == "" || !strings.EqualFold(data.TokenType, "Bearer") {
-			return "", errors.New("token response: expected a Bearer access token")
-		}
-		cached = data.AccessToken
-		return cached, nil
-	}, nil
-}
-
-func basicCredentials(id, secret string) string {
-	return base64.StdEncoding.EncodeToString([]byte(url.QueryEscape(id) + ":" + url.QueryEscape(secret)))
+	return apiclient.ClientCredentials(c, transport)
 }
 
 func New(server string, token TokenSource, transport http.RoundTripper) (*Client, error) {
-	u, err := safeURL(server)
+	api, err := apiclient.New(server, token, transport)
 	if err != nil {
 		return nil, err
 	}
-	return &Client{base: u, token: token, http: newHTTPClient(transport)}, nil
-}
-
-func newHTTPClient(transport http.RoundTripper) *http.Client {
-	if transport == nil {
-		transport = http.DefaultTransport
-	}
-	return &http.Client{Transport: transport, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-}
-
-func safeURL(raw string) (*url.URL, error) {
-	u, err := url.Parse(raw)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(raw, "#") || u.Opaque != "" || (u.Scheme != "https" && (u.Scheme != "http" || !loopback(u.Hostname()))) {
-		return nil, errors.New("URL must use HTTPS except on loopback and contain no user info, query, or fragment")
-	}
-	return u, nil
-}
-
-func loopback(host string) bool {
-	ip := net.ParseIP(host)
-	return strings.EqualFold(host, "localhost") || (ip != nil && ip.IsLoopback())
+	return &Client{api: api}, nil
 }
 
 // Reveal returns the secret of the record with each name, or none on any error.
@@ -375,102 +278,42 @@ func (c *Client) find(ctx context.Context, entity, nameField string, names []str
 	return out, nil
 }
 
-func (c *Client) path(parts ...string) string {
-	u := *c.base
-	rawPath := strings.TrimRight(u.EscapedPath(), "/") + "/api/v1/entities"
-	for _, part := range parts {
-		rawPath += "/" + url.PathEscape(part)
-	}
-	decoded, err := url.PathUnescape(rawPath)
-	if err != nil {
-		return ""
-	}
-	u.Path, u.RawPath = decoded, rawPath
-	return u.String()
+func (c *Client) path(parts ...string) []string {
+	return append([]string{"api", "v1", "entities"}, parts...)
 }
 
-func (c *Client) request(ctx context.Context, method, target string, body any, out any, operation, ifMatch string, redact ...string) error {
-	var reader io.Reader
-	if body != nil {
-		data, err := json.Marshal(body)
-		if err != nil {
-			return fmt.Errorf("%s: %w", operation, err)
-		}
-		reader = bytes.NewReader(data)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, target, reader)
-	if err != nil {
-		return fmt.Errorf("%s: %w", operation, err)
-	}
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
+func (c *Client) request(ctx context.Context, method string, target []string, body any, out any, operation, ifMatch string, redact ...string) error {
+	headers := make(http.Header)
 	if ifMatch != "" {
 		// The record may have been renamed after the search.
-		req.Header.Set("If-Match", ifMatch)
+		headers.Set("If-Match", ifMatch)
 	}
-	if c.token != nil {
-		token, err := c.token(ctx)
-		if err != nil {
-			return fmt.Errorf("%s: %w", operation, err)
+	accepted := []int{http.StatusOK}
+	if method == http.MethodPut {
+		accepted = []int{http.StatusNoContent}
+	}
+	err := c.api.JSON(ctx, method, target, body, out, apiclient.RequestOptions{Accepted: accepted, Headers: headers, Redact: redact})
+	if err == nil {
+		return nil
+	}
+	var he *apiclient.HTTPError
+	if errors.As(err, &he) {
+		title := he.Title
+		if operation == "reveal" {
+			title = ""
 		}
-		if token != "" {
-			req.Header.Set("Authorization", "Bearer "+token)
-			redact = append(redact, token)
+		if title == "" {
+			return fmt.Errorf("%s failed (%d %s)", operation, he.StatusCode, http.StatusText(he.StatusCode))
 		}
+		return fmt.Errorf("%s failed (%d %s): %s", operation, he.StatusCode, http.StatusText(he.StatusCode), title)
 	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("%s request: %w", operation, err)
+	if errors.Is(err, apiclient.ErrInvalidJSON) {
+		return fmt.Errorf("%s response: invalid JSON", operation)
 	}
-	defer func() { _ = resp.Body.Close() }()
-	data, err := readBody(resp.Body)
-	if err != nil {
+	if errors.Is(err, apiclient.ErrTooLarge) {
 		return fmt.Errorf("%s response: %w", operation, err)
 	}
-	wantStatus := http.StatusOK
-	if method == http.MethodPut {
-		wantStatus = http.StatusNoContent
-	}
-	if resp.StatusCode != wantStatus {
-		return httpError(operation, resp, data, redact...)
-	}
-	if out != nil {
-		if err := json.Unmarshal(data, out); err != nil {
-			return fmt.Errorf("%s response: invalid JSON", operation)
-		}
-	}
-	return nil
-}
-
-func readBody(body io.Reader) ([]byte, error) {
-	data, err := io.ReadAll(io.LimitReader(body, maxResponseSize+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > maxResponseSize {
-		return nil, errors.New("response is too large")
-	}
-	return data, nil
-}
-
-func httpError(operation string, resp *http.Response, data []byte, secrets ...string) error {
-	var p struct {
-		Title string `json:"title"`
-	}
-	_ = json.Unmarshal(data, &p)
-	if operation == "reveal" {
-		p.Title = ""
-	}
-	for _, secret := range secrets {
-		if secret != "" {
-			p.Title = strings.ReplaceAll(p.Title, secret, "[redacted]")
-		}
-	}
-	if p.Title == "" {
-		return fmt.Errorf("%s failed (%d %s)", operation, resp.StatusCode, http.StatusText(resp.StatusCode))
-	}
-	return fmt.Errorf("%s failed (%d %s): %s", operation, resp.StatusCode, http.StatusText(resp.StatusCode), p.Title)
+	return fmt.Errorf("%s request: %w", operation, err)
 }
 
 func containsSecretItem(items []secretItem, id, field string) bool {

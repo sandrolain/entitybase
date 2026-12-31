@@ -74,8 +74,8 @@ func secretsKeygenCommand() *cobra.Command {
 }
 
 type secretFlags struct {
-	server, entity, field, nameField                string
-	tokenURL, clientID, secretFile, audience, scope string
+	server, entity, field, nameField string
+	connection                       connectionFlags
 }
 
 func bindSecretFlags(cmd *cobra.Command, f *secretFlags) {
@@ -83,42 +83,52 @@ func bindSecretFlags(cmd *cobra.Command, f *secretFlags) {
 	cmd.Flags().StringVar(&f.entity, "entity", "", "entity name")
 	cmd.Flags().StringVar(&f.field, "field", "", "secret field name")
 	cmd.Flags().StringVar(&f.nameField, "name-field", "name", "record name field")
+	bindConnectionFlags(cmd, &f.connection)
+	_ = cmd.MarkFlagRequired("entity")
+	_ = cmd.MarkFlagRequired("field")
+}
+
+func bindConnectionFlags(cmd *cobra.Command, f *connectionFlags) {
 	cmd.Flags().StringVar(&f.tokenURL, "token-url", "", "OAuth token URL")
 	cmd.Flags().StringVar(&f.clientID, "client-id", "", "OAuth client ID")
 	cmd.Flags().StringVar(&f.secretFile, "client-secret-file", "", "file containing OAuth client secret")
 	cmd.Flags().StringVar(&f.audience, "audience", "", "OAuth audience")
 	cmd.Flags().StringVar(&f.scope, "scope", "", "OAuth scope")
-	_ = cmd.MarkFlagRequired("entity")
-	_ = cmd.MarkFlagRequired("field")
 }
 
-func (f secretFlags) client(cmd *cobra.Command) (*secretsclient.Client, error) {
-	var token secretsclient.TokenSource
+type connectionFlags struct{ tokenURL, clientID, secretFile, audience, scope string }
+
+func (f connectionFlags) tokenSource(cmd *cobra.Command) (secretsclient.TokenSource, error) {
 	if f.tokenURL == "" {
 		for _, name := range []string{"client-id", "client-secret-file", "audience", "scope"} {
 			if cmd.Flags().Changed(name) {
 				return nil, fmt.Errorf("--%s requires --token-url", name)
 			}
 		}
-		token = secretsclient.StaticToken(os.Getenv("ENTITYBASE_TOKEN"))
-	} else {
-		if f.clientID == "" || f.secretFile == "" {
-			return nil, errors.New("--token-url requires --client-id and --client-secret-file")
-		}
-		data, err := os.ReadFile(f.secretFile)
-		if err != nil {
-			return nil, fmt.Errorf("--client-secret-file: %w", err)
-		}
-		secret := string(data)
-		if strings.HasSuffix(secret, "\n") {
-			secret = strings.TrimSuffix(secret, "\n")
-			secret = strings.TrimSuffix(secret, "\r")
-		}
-		var tokenErr error
-		token, tokenErr = secretsclient.ClientCredentials(secretsclient.Credentials{TokenURL: f.tokenURL, ClientID: f.clientID, ClientSecret: secret, Audience: f.audience, Scope: f.scope}, secretTransport)
-		if tokenErr != nil {
-			return nil, fmt.Errorf("--token-url: %w", tokenErr)
-		}
+		return secretsclient.StaticToken(os.Getenv("ENTITYBASE_TOKEN")), nil
+	}
+	if f.clientID == "" || f.secretFile == "" {
+		return nil, errors.New("--token-url requires --client-id and --client-secret-file")
+	}
+	data, err := os.ReadFile(f.secretFile)
+	if err != nil {
+		return nil, fmt.Errorf("--client-secret-file: %w", err)
+	}
+	secret, newline := strings.CutSuffix(string(data), "\n")
+	if newline {
+		secret = strings.TrimSuffix(secret, "\r")
+	}
+	token, err := secretsclient.ClientCredentials(secretsclient.Credentials{TokenURL: f.tokenURL, ClientID: f.clientID, ClientSecret: secret, Audience: f.audience, Scope: f.scope}, secretTransport)
+	if err != nil {
+		return nil, fmt.Errorf("--token-url: %w", err)
+	}
+	return token, nil
+}
+
+func (f secretFlags) client(cmd *cobra.Command) (*secretsclient.Client, error) {
+	token, err := f.connection.tokenSource(cmd)
+	if err != nil {
+		return nil, err
 	}
 	client, err := secretsclient.New(f.server, token, secretTransport)
 	if err != nil {

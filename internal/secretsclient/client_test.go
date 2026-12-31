@@ -131,7 +131,7 @@ func TestRedirectAndOversize(t *testing.T) {
 		status int
 		body   string
 		want   string
-	}{{"redirect", 302, "", "302"}, {"oversize", 200, strings.Repeat("x", maxResponseSize+1), "too large"}} {
+	}{{"redirect", 302, "", "302"}, {"oversize", 200, strings.Repeat("x", int(maxResponseSize+1)), "too large"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, _ := New("https://example.test", nil, roundTripFunc(func(*http.Request) (*http.Response, error) { return response(tc.status, tc.body), nil }))
 			if err := c.Set(context.Background(), "things", "key", "name", "alpha", "v"); err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -172,7 +172,7 @@ func TestClientCredentialsFormAndBasic(t *testing.T) {
 		}
 		return response(200, `{"access_token":"tok","token_type":"bEaReR"}`), nil
 	})
-	source, err := ClientCredentials(Credentials{"https://auth.example/token", "client id", "secret:part", "aud one", "read write"}, transport)
+	source, err := ClientCredentials(Credentials{TokenURL: "https://auth.example/token", ClientID: "client id", ClientSecret: "secret:part", Audience: "aud one", Scope: "read write"}, transport)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,5 +212,20 @@ func TestTokenErrorShowsOnlyTheErrorCode(t *testing.T) {
 		if err == nil || !strings.HasSuffix(err.Error(), ": "+want) {
 			t.Errorf("error %v, want %s", err, want)
 		}
+	}
+}
+
+func TestServerAddressWithPrefix(t *testing.T) {
+	var paths []string
+	c, err := New("https://example.test/eb/", nil, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		paths = append(paths, r.URL.EscapedPath())
+		return response(404, `{"title":"Not Found"}`), nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = c.Set(context.Background(), "things", "key", "name", "alpha", "v")
+	if len(paths) != 1 || !strings.HasPrefix(paths[0], "/eb/api/v1/entities/things") {
+		t.Fatalf("paths=%q", paths)
 	}
 }
