@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { resetCallbackForTests } from "../auth";
-import { ApiError } from "../request";
+import { ApiError, UnreachableError } from "../request";
 import {
   getSecrets,
   removeSecret,
@@ -200,5 +200,10 @@ describe("secret error texts", () => {
     expect(secretErrorText(new TypeError("Failed to fetch s3cret"))).toBe(
       "The request could not be completed. Check your connection and try again.",
     );
+    const text = secretErrorText(
+      new UnreachableError(new TypeError("Failed to fetch s3cret")),
+    );
+    expect(text).toContain("sign in again from another tab");
+    expect(text).not.toContain("s3cret");
   });
 });

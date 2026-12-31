@@ -1,5 +1,5 @@
 import { AlertCircle, Inbox, LoaderCircle } from "lucide-react";
-import { ApiError } from "./request";
+import { ApiError, UnreachableError } from "./request";
 
 export function LoadingState({ label = "Loading…" }: { label?: string }) {
   return (
@@ -66,6 +66,12 @@ export function ErrorState({
             {title}
             {status ? ` (${status})` : ""}.
           </h2>
+          {error instanceof UnreachableError && (
+            <p className="text-sm text-muted-foreground">
+              The server could not be reached. If you signed in through a proxy,
+              that session may have expired: reload the page to sign in again.
+            </p>
+          )}
           {requestId && (
             <p className="text-sm text-muted-foreground">
               Request ID: {requestId}

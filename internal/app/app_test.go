@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/lestrrat-go/jwx/v3/jwa"
 	"github.com/lestrrat-go/jwx/v3/jwk"
 	"github.com/lestrrat-go/jwx/v3/jws"
@@ -359,7 +360,16 @@ func TestRunFailsWhenKeysCannotLoad(t *testing.T) {
 	}
 }
 
+const proxyCookie = "proxy-session-value"
+
 func TestAuthenticatedListeners(t *testing.T) {
+	logs, err := os.Create(filepath.Join(t.TempDir(), "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr := os.Stderr
+	os.Stderr = logs
+	defer func() { os.Stderr = stderr; _ = logs.Close() }()
 	c := testConfig(t)
 	c.Auth.Disabled = false
 	c.Auth.Issuer = "https://issuer.example"
@@ -448,9 +458,16 @@ func TestAuthenticatedListeners(t *testing.T) {
 			if entry.Action == "access_denied" {
 				denials++
 			}
+			if strings.Contains(fmt.Sprintf("%+v", entry), proxyCookie) {
+				t.Errorf("the audit log contains a cookie: %+v", entry)
+			}
 		}
-		if denials != 5 {
-			t.Errorf("shutdown audit: got %d denials, want 5", denials)
+		if denials != 7 {
+			t.Errorf("shutdown audit: got %d denials, want 7", denials)
+		}
+		out, err := os.ReadFile(logs.Name())
+		if err != nil || !strings.Contains(string(out), "listening") || strings.Contains(string(out), proxyCookie) {
+			t.Errorf("logs are missing or contain a cookie: %v %s", err, out)
 		}
 	}()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+a[1].String()+"/_admin/v1/entities", strings.NewReader(`{"name":"orders","schema":{"type":"object","properties":{"name":{"type":"string"}}}}`))
@@ -484,6 +501,8 @@ func TestAuthenticatedListeners(t *testing.T) {
 		{1, "/openapi.json", token("reader"), 403},
 		{1, "/openapi.json", token("owner"), 200},
 		{1, "/_admin/v1/entities", "", 401},
+		{1, "/_admin/v1/entities", token("reader"), 403},
+		{1, "/_admin/v1/entities/orders", "", 401},
 		{1, "/_admin/v1/entities", token("owner"), 200},
 		{0, "/api/v1/entities/orders", "", 401},
 		{0, "/api/v1/entities/missing", "", 404},
@@ -498,6 +517,10 @@ func TestAuthenticatedListeners(t *testing.T) {
 		if tc.bearer != "" {
 			req.Header.Set("Authorization", "Bearer "+tc.bearer)
 		}
+		// Browsers send the cookies of a proxy in front of the server.
+		// They never replace the token, even when they contain a valid one.
+		req.AddCookie(&http.Cookie{Name: "session", Value: proxyCookie})
+		req.AddCookie(&http.Cookie{Name: "Authorization", Value: token("owner")})
 		req.Close = true
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {

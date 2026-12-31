@@ -103,6 +103,8 @@ The admin listener is not affected. The admin console stays there, and it needs 
 
 With `auth.disabled: true`, the dashboard opens without sign-in. Use this only on loopback, for a local trial. The server then accepts uploads only from its own page, not from other web sites.
 
+A reverse proxy in front of the data listener can ask people to sign in with a session cookie, as [for the admin console](ui.md#behind-a-proxy-that-asks-people-to-sign-in). The dashboard sends that cookie with its requests, and the server ignores it. Such a proxy also stops the clients that send only an access token, so protect the data listener this way only when all its users are browsers.
+
 ## Troubleshooting
 
 | Problem | Likely cause |
@@ -111,4 +113,5 @@ With `auth.disabled: true`, the dashboard opens without sign-in. Use this only o
 | The provider rejects the redirect URI | The registered address differs from the one in the browser. Check the final slash and `localhost` or `127.0.0.1`. |
 | Sign-in fails after returning from the provider | The token endpoint does not allow the dashboard origin, or the ID token has a different issuer or client ID. |
 | "Session expired" appears right after signing in | The server rejects the access token. Check that it is a JWT, with the audience of `auth.audience`, and a valid signing key. |
+| "The server could not be reached" appears while working | The network failed, or the session of a proxy in front of the server expired. Sign in again from another tab, then retry: what you typed stays on the page. |
 | The sidebar lists no entities | No rule allows any operation to the account. |

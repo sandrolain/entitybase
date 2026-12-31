@@ -64,6 +64,17 @@ Keep the admin listener private. There are two ways to reach the console remotel
 
 - **Private TLS proxy:** publish the admin listener on an internal network only. Register the HTTPS address of the proxy as redirect URI and CORS origin. Keep the `/ui/` and `/_admin/` paths unchanged on the same origin.
 
+### Behind a proxy that asks people to sign in
+
+The proxy can also ask for its own sign-in before it lets anyone reach the console, for example with the forward authentication of Authelia. The console sends the session cookie of the proxy with every request to its own address, so both checks work together:
+
+- **The proxy** decides who can reach the console.
+- **Entitybase** still requires its own access token for every admin request. It ignores cookies: a request with only a cookie receives `401`.
+
+Protect the whole address with the proxy, with `/ui/` and `/_admin/` on the same origin. The proxy must pass the `Authorization` header to Entitybase unchanged.
+
+When the session of the proxy expires, the console cannot load data. Reload the page to sign in again.
+
 An admin listener bound to loopback accepts only loopback names in the `Host` header and answers `421` to any other. A proxy on the same machine must therefore send a loopback `Host`, such as `127.0.0.1:8081`.
 
 ## Edit definitions

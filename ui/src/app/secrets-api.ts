@@ -1,4 +1,10 @@
-import { ApiError, type ApiOptions, apiGet, apiWrite } from "../request";
+import {
+  ApiError,
+  type ApiOptions,
+  apiGet,
+  apiWrite,
+  UnreachableError,
+} from "../request";
 import { object, validId, validName } from "./data-api";
 
 export type SecretMode = "server" | "client";
@@ -188,5 +194,6 @@ export function secretErrorText(error: unknown): string {
     return "The server sent an answer that could not be read.";
   if (error instanceof ApiError)
     return statusTexts.get(error.status) ?? "The request failed. Try again.";
+  if (error instanceof UnreachableError) return error.message;
   return "The request could not be completed. Check your connection and try again.";
 }

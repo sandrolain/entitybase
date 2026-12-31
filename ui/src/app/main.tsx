@@ -54,7 +54,10 @@ async function start() {
     root.render(
       <main className="mx-auto max-w-xl space-y-3 p-8">
         <h1 className="text-2xl font-semibold">Dashboard unavailable</h1>
-        <p>Configuration could not be loaded.</p>
+        <p>
+          Configuration could not be loaded. Reload the page: if you signed in
+          through a proxy, that session may have expired.
+        </p>
       </main>,
     );
   }

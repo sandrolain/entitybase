@@ -317,6 +317,14 @@ describe("review and publication", () => {
     }
   });
 
+  it("suggests signing in again when the check gets no answer", async () => {
+    await open(SECOND);
+    onCheck = lost;
+    await check();
+    await screen.findByText(/sign in again from another tab/);
+    expect(draft()).toMatchObject({ text: SECOND, base: 3 });
+  });
+
   it("keeps the draft when somebody published first", async () => {
     await open(SECOND);
     await check();

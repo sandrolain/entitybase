@@ -67,7 +67,8 @@ export async function loadConfig(
   fetcher: typeof fetch = fetch,
 ): Promise<AppConfig> {
   const response = await fetcher("./config.json", {
-    credentials: "omit",
+    // A proxy in front of the console may sign people in with a cookie.
+    credentials: "same-origin",
     redirect: "error",
     cache: "no-store",
   });

@@ -5,7 +5,12 @@ import {
 } from "./request";
 
 export type { ApiOptions } from "./request";
-export { ApiError, queryRetry, queryRetryDelay } from "./request";
+export {
+  ApiError,
+  queryRetry,
+  queryRetryDelay,
+  UnreachableError,
+} from "./request";
 
 export interface EntityVersion {
   name: string;
