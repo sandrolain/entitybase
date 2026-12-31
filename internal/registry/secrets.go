@@ -3,11 +3,23 @@ package registry
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
 )
 
-// SecretField declares the maximum size accepted for a secret value.
+// Modes of a secret field: who encrypts the value.
+const (
+	SecretServer = "server"
+	SecretClient = "client"
+)
+
+var recoveryKey = regexp.MustCompile(`^hpke:[0-9a-f]{32}$`)
+
+// SecretField declares who encrypts a secret value and its maximum size.
 type SecretField struct {
+	Mode string `json:"mode,omitempty"`
+	// Recovery is the fingerprint of the key that every client value must include.
+	Recovery     string `json:"recovery,omitempty"`
 	MaxSize      string `json:"maxSize,omitempty"`
 	MaxSizeBytes int64  `json:"-"`
 }
@@ -17,12 +29,24 @@ func (f *SecretField) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &fields); err != nil || fields == nil {
 		return fmt.Errorf("secret field must be an object")
 	}
-	*f = SecretField{MaxSize: "64KB", MaxSizeBytes: 64 << 10}
+	*f = SecretField{Mode: SecretServer, MaxSize: "64KB", MaxSizeBytes: 64 << 10}
 	for key, raw := range fields {
 		if string(raw) == "null" {
 			return fmt.Errorf("secrets field property %q must not be null", key)
 		}
-		if key != "maxSize" {
+		switch key {
+		case "mode":
+			if err := json.Unmarshal(raw, &f.Mode); err != nil || f.Mode != SecretServer && f.Mode != SecretClient {
+				return fmt.Errorf("secret mode must be server or client")
+			}
+			continue
+		case "recovery":
+			if err := json.Unmarshal(raw, &f.Recovery); err != nil || !recoveryKey.MatchString(f.Recovery) {
+				return fmt.Errorf("secret recovery must be the fingerprint of a public key, such as hpke: and 32 hexadecimal digits")
+			}
+			continue
+		case "maxSize":
+		default:
 			return fmt.Errorf("unknown secret field property %q", key)
 		}
 		if err := json.Unmarshal(raw, &f.MaxSize); err != nil {
@@ -36,6 +60,12 @@ func (f *SecretField) UnmarshalJSON(data []byte) error {
 			return fmt.Errorf("secret maxSize must not exceed 64KB")
 		}
 		f.MaxSizeBytes = size
+	}
+	if f.Mode == SecretClient && f.Recovery == "" {
+		return fmt.Errorf("a client secret field requires recovery")
+	}
+	if f.Mode == SecretServer && f.Recovery != "" {
+		return fmt.Errorf("recovery is only for client secret fields")
 	}
 	return nil
 }
