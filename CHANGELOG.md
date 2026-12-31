@@ -46,7 +46,7 @@ Changes that matter to people who run Entitybase or build on it. Version numbers
 
 - The first start adds two tables to the database. As with every upgrade, make a backup first: earlier versions cannot open the updated data.
 
-## 1.1.0 - 2026-12-30
+## 1.1.0 - 2026-12-31
 
 ### Data and rules
 
