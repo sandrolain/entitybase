@@ -91,7 +91,11 @@ export function FieldsEditor({
   openJson: (path: JsonPath) => void;
 }) {
   const schema = definition.schema;
-  const others = Object.keys(definition).filter((key) => !VISUAL.includes(key));
+  const secrets = secretNames(definition);
+  const others = Object.keys(definition).filter(
+    (key) =>
+      !VISUAL.includes(key) && !(key === "secrets" && secrets.length > 0),
+  );
   const fields = useMemo(() => collectFields(schema), [schema]);
   const broken = useMemo(
     () => brokenReferences(definition, entities ?? []),
@@ -143,6 +147,11 @@ export function FieldsEditor({
         {isJsonObject(schema) && schema.type === "object" && (
           <PartsEditor fields={fields} />
         )}
+        {secrets.length > 0 && (
+          <JsonOnly path={["secrets"]}>
+            {`Secret fields, kept as they are: ${secrets.join(", ")}.`}
+          </JsonOnly>
+        )}
         {others.length > 0 && (
           <p className="text-sm text-muted-foreground">
             Only in the JSON view: {others.join(", ")}.
@@ -186,6 +195,12 @@ function BrokenReferences({ references }: { references: Reference[] }) {
       )}
     </div>
   );
+}
+
+/** Names of the secret fields. The form only shows them; the JSON view edits them. */
+function secretNames(definition: JsonObject): string[] {
+  const { secrets } = definition;
+  return isJsonObject(secrets) ? Object.keys(secrets) : [];
 }
 
 /** Tells what else changes with the field, when something uses it. */

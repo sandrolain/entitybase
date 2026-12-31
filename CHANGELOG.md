@@ -2,6 +2,50 @@
 
 Changes that matter to people who run Entitybase or build on it. Version numbers follow [Semantic Versioning](https://semver.org/); [Versions and compatibility](docs/operations.md#versions-and-compatibility) explains what they cover.
 
+## 1.2.0 - unreleased
+
+### Secret fields
+
+- A definition can declare `secrets`: fields for tokens and passwords, encrypted by the server and stored apart from the record. The value never appears in records, lists, search, sync, webhooks, MCP or logs. See [Secret fields](docs/secrets.md).
+- A new access rule, `reveal`, decides who can read the values. It is denied by default. Each reading is written to the audit log.
+- New API requests list, set, delete and reveal the values, one at a time or up to 50 together.
+- New setting `secrets.key_file`, needed only by definitions with secret fields.
+- New commands: `entitybase secrets keygen` creates a key, `secrets rewrap` completes a change of key, `secrets set` stores a value from standard input, and `secrets exec` runs a program, such as `docker compose`, with secrets in its environment.
+- A new [example](examples/docker-secrets/README.md) gives a token to a Docker Compose service without a `.env` file.
+- A secret field can use `"mode": "client"` with a `recovery` key. The writer encrypts the value on their own computer, for the public keys of the readers, so the server cannot open it. See [Secrets encrypted by the client](docs/secrets.md#secrets-encrypted-by-the-client).
+- The API takes and returns client-mode values as `sealed` objects. The list of secret fields shows the mode, the stored mode, the recovery key and the readers of each value.
+- New client-mode commands: `secrets keygen --client` and `--sign` create keys, `secrets public-key` prints the public part of a key, `secrets set` and `secrets seal` take `--recipients` and `--sign-key`, `secrets exec` takes `--identity` and `--writers`, `secrets recipients` changes the readers of a value, and `secrets recover-test` checks the recovery key.
+- `validate` reports the stored values whose mode differs from the new mode of their field, as `secret_modes`, and the values that a new recovery key could not open, as `secret_recovery`.
+
+### Content dashboard
+
+- A new optional web page at `/app/` on the data listener, for signed-in people. It is off by default and has its own settings under `dashboard`. People search, filter, create and edit the records that the rules allow them, with their files, secrets and trash. When two people change the same record, the page merges the changes and asks only about the fields that both changed. See [Content dashboard](docs/dashboard.md).
+
+### Definitions and permissions
+
+- A definition can declare `display`, with a label, a title, and lists of top-level fields. The server returns it with the metadata of the entity.
+- New data routes: `GET /api/v1/entities` lists the entities that a caller can use, `GET /api/v1/entities/{entity}/metadata` describes one entity for clients, and `GET /api/v1/entities/{entity}/{id}/permissions` tells what a caller may do with one record. See [Entities, metadata and permissions](docs/api.md#entities-metadata-and-permissions).
+- New admin routes show the permissions of an entity and test them for groups of users.
+- The admin console has a Permissions section on the entity page. It shows who is allowed each operation, tests access for groups, and turns a change into a draft to review and publish. See [Permissions](docs/ui.md#permissions).
+
+- The Docker Compose example includes the dashboard, and its user `luca` is now in the `editors` group.
+
+### Import, export and changes to several records
+
+- New commands `entitybase records export` and `entitybase records import` move the records that a caller can read between servers, or start a list of records from a file. See [Import and export](docs/import-export.md).
+- New `POST /api/v1/batch` runs up to 100 creates, updates and deletes, on one or more entities, in one transaction. See [Write several records together](docs/api.md#write-several-records-together).
+- The content dashboard can select up to 100 records of a list, then set one field on all of them or delete them. See [Change several records](docs/dashboard.md#change-several-records).
+- Items of the trash list can have a `title`: the value of the `display.title` field, when the caller may also read the record. The dashboard trash shows this title instead of the ID. See [Data routes](docs/api.md#data-routes).
+- The metadata of an entity lists `assigned`, the fields that a create request must not contain, because they are read-only or taken from the access token. See [Entities, metadata and permissions](docs/api.md#entities-metadata-and-permissions).
+
+### Performance
+
+- Indexes are created in the order of the definition. Before, the order was random, so the same query could be a few times slower in one database than in another. Existing indexes are not rebuilt.
+
+### Upgrading
+
+- The first start adds two tables to the database. As with every upgrade, make a backup first: earlier versions cannot open the updated data.
+
 ## 1.1.1 - 2026-12-31
 
 ### Administration

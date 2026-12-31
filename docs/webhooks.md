@@ -28,6 +28,8 @@ A scheduled hook has `schedule` instead of `events`. Its `field` must name an in
 }
 ```
 
+Records written by an [import](import-export.md) run these hooks as any create does, so turn them off or point them elsewhere before a large import.
+
 ## Request payload and signature
 
 Entitybase sends a `POST` with `Content-Type: application/json`. The payload fields are:

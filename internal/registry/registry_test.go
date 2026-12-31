@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -82,6 +83,45 @@ func TestParseCases(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := Parse([]byte(tc.input))
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err=%v wantErr=%v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestDisplayValidation(t *testing.T) {
+	base := `"name":"items","schema":{"type":"object","properties":{"title":{"type":"string"},"state":{"type":"string"},"count":{"type":"number"},"owner":{"type":"string"}}},"relations":{"owner":{"entity":"users","kind":"one"}}`
+	cases := []struct {
+		name, display string
+		wantErr       bool
+	}{
+		{"label omitted", `{"title":"title"}`, false},
+		{"empty object", `{}`, true},
+		{"null display", `null`, true},
+		{"valid", `{"label":"Tasks","title":"title","columns":["title","owner"],"order":["state","title"]}`, false},
+		{"empty label", `{"label":""}`, true},
+		{"control label", `{"label":"a\nb"}`, true},
+		{"long label", `{"label":"` + strings.Repeat("x", 101) + `"}`, true},
+		{"unknown member", `{"label":"Tasks","other":true}`, true},
+		{"unknown field", `{"label":"Tasks","columns":["missing"]}`, true},
+		{"nested field is not top level", `{"label":"Tasks","columns":["profile.name"]}`, true},
+		{"non string title", `{"label":"Tasks","title":"count"}`, true},
+		{"duplicate column", `{"label":"Tasks","columns":["title","title"]}`, true},
+		{"too many columns", `{"label":"Tasks","columns":["` + strings.Repeat("title,", 10) + `title"]}`, true},
+		{"secret field", `{"label":"Tasks","columns":["token"]}`, true},
+		{"file field", `{"label":"Tasks","columns":["attachment"]}`, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			prefix := base
+			if tc.name == "secret field" {
+				prefix = `"name":"items","schema":{"type":"object","properties":{"title":{"type":"string"}}},"secrets":{"token":{}}`
+			}
+			if tc.name == "file field" {
+				prefix = `"name":"items","schema":{"type":"object","properties":{"title":{"type":"string"}}},"files":{"attachment":{}}`
+			}
+			_, err := Parse([]byte("{" + prefix + `,"display":` + tc.display + `}`))
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("err=%v wantErr=%v", err, tc.wantErr)
 			}
@@ -555,5 +595,32 @@ func TestLocalSchemaReference(t *testing.T) {
 	}
 	if v := e.Validate(map[string]any{"code": "ab"}); len(v) != 0 {
 		t.Fatalf("violations = %v", v)
+	}
+}
+
+// A create without the assigned fields must never be refused for them, and a
+// create with any one of them must be.
+func TestAssignedFieldsMatchCreateChecks(t *testing.T) {
+	e, err := Parse([]byte(`{"name":"notes","schema":{"type":"object","properties":{
+		"title":{"type":"string"},"owner":{"type":"string"},"tenant":{"type":"string","readOnly":true},
+		"code":{"type":"string","readOnly":true},"state":{"type":"string"},
+		"meta":{"type":"object","properties":{"source":{"type":"string","readOnly":true},"note":{"type":"string"}}}}},
+		"defaults":{"owner":"$auth.sub","tenant":"$auth.tenant","state":"new"},"rules":{"read":"public"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := e.AssignedFields()
+	if want := []string{"code", "meta.source", "owner", "tenant"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("assigned=%v, want %v", got, want)
+	}
+	if _, violations := e.PrepareCreateInput(map[string]any{"title": "a", "state": "b", "meta": map[string]any{"note": "c"}}, "me", "t"); len(violations) != 0 {
+		t.Fatalf("free fields refused: %v", violations)
+	}
+	for _, path := range got {
+		input := map[string]any{}
+		setPath(input, path, "x")
+		if _, violations := e.PrepareCreateInput(input, "me", "t"); len(violations) != 1 {
+			t.Errorf("%s: violations=%v", path, violations)
+		}
 	}
 }

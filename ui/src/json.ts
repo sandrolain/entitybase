@@ -1,5 +1,7 @@
 /** Whether numbers keep their exact spelling. Without it, nothing is edited. */
 export const keepsNumbers = "rawJSON" in JSON;
+export const OLD_BROWSER =
+  "This browser is too old to edit records: it could change long numbers. Update it to edit.";
 
 export function parseJson(text: string): unknown {
   type RawJSON = { rawJSON(source: string): unknown };

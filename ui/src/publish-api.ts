@@ -28,6 +28,12 @@ export interface Findings {
   examples: { id: string; errors: Violation[] }[];
   duplicates: { fields: string[]; ids: string[] }[];
   hiddenDuplicates: boolean;
+  /** Stored values that the publication deletes for good. */
+  removedSecrets: { field: string; count: number }[];
+  /** Stored client values that lack the proposed recovery recipient. */
+  secretRecovery: { field: string; count: number }[];
+  /** Records that hold a secret field in their readable data. */
+  secretData: Pick<Findings, "count" | "examples">;
 }
 
 const isViolation = (value: unknown): value is Violation =>
@@ -43,6 +49,25 @@ const isExample = (value: unknown): value is Findings["examples"][number] =>
   value.errors.every(isViolation);
 const isDuplicate = (value: unknown): value is Findings["duplicates"][number] =>
   isJsonObject(value) && isTexts(value.fields) && isTexts(value.ids);
+const isCount = (value: unknown): value is number =>
+  Number.isSafeInteger(value) && (value as number) >= 0;
+const isRemoved = (
+  value: unknown,
+): value is Findings["removedSecrets"][number] =>
+  isJsonObject(value) &&
+  typeof value.field === "string" &&
+  isCount(value.count);
+const isSecretData = (value: unknown): value is Findings["secretData"] =>
+  isJsonObject(value) &&
+  isCount(value.count) &&
+  Array.isArray(value.examples) &&
+  value.examples.every(isExample);
+const isSecretRecovery = (
+  value: unknown,
+): value is Findings["secretRecovery"][number] =>
+  isJsonObject(value) &&
+  typeof value.field === "string" &&
+  isCount(value.count);
 const isFailure = (value: unknown): value is TestFailure =>
   isJsonObject(value) &&
   typeof value.test === "string" &&
@@ -60,28 +85,40 @@ export function readFindings(value: unknown): Findings | null {
     examples = [],
     duplicates = [],
     hidden_duplicates: hiddenDuplicates = false,
+    // A refused publication calls them "secrets".
+    secrets = [],
+    removed_secrets: removedSecrets = secrets,
+    secret_recovery: secretRecovery = [],
+    secret_data: secretData = { count: 0, examples: [] },
   } = value;
   if (
     !Array.isArray(errors) ||
     !errors.every(isViolation) ||
     !Array.isArray(failures) ||
     !failures.every(isFailure) ||
-    !Number.isSafeInteger(count) ||
-    (count as number) < 0 ||
+    !isCount(count) ||
     !Array.isArray(examples) ||
     !examples.every(isExample) ||
     !Array.isArray(duplicates) ||
     !duplicates.every(isDuplicate) ||
-    typeof hiddenDuplicates !== "boolean"
+    typeof hiddenDuplicates !== "boolean" ||
+    !Array.isArray(removedSecrets) ||
+    !removedSecrets.every(isRemoved) ||
+    !Array.isArray(secretRecovery) ||
+    !secretRecovery.every(isSecretRecovery) ||
+    !isSecretData(secretData)
   )
     return null;
   return {
     errors,
     failures,
-    count: count as number,
+    count,
     examples,
     duplicates,
     hiddenDuplicates,
+    removedSecrets,
+    secretRecovery,
+    secretData,
   };
 }
 
@@ -89,6 +126,12 @@ function entityPath(name: string): string {
   if (!isEntityName(name)) throw new Error("Invalid entity name");
   return `/_admin/v1/entities/${name}`;
 }
+
+/** True when the server publishes only with `force`. */
+export const needsForce = (findings: Findings) =>
+  findings.count > 0 ||
+  findings.removedSecrets.length > 0 ||
+  findings.secretRecovery.length > 0;
 
 /** Runs the checks of a publication without publishing. */
 export async function apiCheck(

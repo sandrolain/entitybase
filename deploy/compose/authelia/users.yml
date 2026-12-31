@@ -9,4 +9,4 @@ users:
     displayname: Luca
     email: luca@example.local
     password: '$argon2id$v=19$m=65536,t=3,p=4$fY9aDN4szqCEDseKaSxc0g$C2+zaR9JzzRe8ua1ehK35bn0VYWf85Tk3nrfvuTaIvk'
-    groups: []
+    groups: [editors]

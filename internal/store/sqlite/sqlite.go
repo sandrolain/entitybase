@@ -121,6 +121,7 @@ var migrations = [...]func(context.Context, *transaction) error{
 	migrateFiles,
 	migrateWebhooks,
 	migrateSchedules,
+	migrateSecrets,
 }
 
 func (d *DB) migrate(ctx context.Context) error {
@@ -334,6 +335,9 @@ func (v readSnapshot) GetEntity(ctx context.Context, name string) (store.EntityV
 }
 func (v readSnapshot) GetVisibleRecord(ctx context.Context, schema store.EntitySchema, id string, access *store.Access) (store.Record, error) {
 	return getVisibleRecord(ctx, v.tx, schema, id, access)
+}
+func (v readSnapshot) Match(ctx context.Context, schema store.EntitySchema, id string, access *store.Access, old []byte) (bool, error) {
+	return matchRecord(ctx, v.tx, schema, id, access, old, nil)
 }
 func (v readSnapshot) GetVisibleRecords(ctx context.Context, schema store.EntitySchema, ids []string, access *store.Access) (map[string]store.Record, error) {
 	return visibleRecords(ctx, v.tx, schema, ids, access)

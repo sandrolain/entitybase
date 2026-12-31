@@ -1,8 +1,15 @@
-import { type ReactNode, type Ref, useId, useState } from "react";
+import {
+  type ReactNode,
+  type Ref,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { Select } from "./select";
 
 export const buttonStyle =
-  "min-h-9 rounded-md border bg-card px-3 text-sm font-medium hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50";
+  "inline-flex min-h-9 items-center justify-center gap-2 rounded-md border bg-card px-3 text-sm font-medium hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50";
 export const controlStyle =
   "w-full rounded-md border bg-background px-3 py-1.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring aria-invalid:border-destructive";
 
@@ -19,6 +26,8 @@ interface TextFieldProps {
   suggestions?: string[];
   mono?: boolean;
   numeric?: boolean;
+  /** Tells whether a wrong text is on screen, for forms that must not save. */
+  onValidity?: (valid: boolean) => void;
 }
 
 /** Keeps a wrong text on screen without passing it on. */
@@ -34,6 +43,7 @@ export function TextField({
   suggestions,
   mono = false,
   numeric = false,
+  onValidity,
 }: TextFieldProps) {
   const id = useId();
   const [draft, setDraft] = useState(value);
@@ -43,6 +53,13 @@ export function TextField({
     setDraft(value);
   }
   const message = draft === value ? null : (error?.(draft) ?? null);
+  const valid = message === null;
+  const validity = useRef(onValidity);
+  validity.current = onValidity;
+  useEffect(() => {
+    validity.current?.(valid);
+    return () => validity.current?.(true);
+  }, [valid]);
   const commit = () => {
     if (draft !== value && !message) onCommit(draft);
   };

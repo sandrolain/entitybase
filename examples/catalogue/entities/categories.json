@@ -1,0 +1,33 @@
+{
+  "name": "categories",
+  "schema": {
+    "type": "object",
+    "required": ["name"],
+    "additionalProperties": false,
+    "properties": {
+      "name": { "type": "string", "minLength": 1, "maxLength": 100 }
+    }
+  },
+  "unique": [["name"]],
+  "display": { "label": "Categories", "title": "name", "columns": ["name"], "order": ["name"] },
+  "rules": {
+    "read": "public",
+    "create": "$auth.roles contains \"editors\"",
+    "update": "$auth.roles contains \"editors\"",
+    "delete": "$auth.roles contains \"editors\""
+  },
+  "tests": [
+    {
+      "name": "a visitor reads a category",
+      "as": null,
+      "record": { "name": "Coffee" },
+      "expect": { "read": true, "create": false, "update": false, "delete": false }
+    },
+    {
+      "name": "an editor changes a category",
+      "as": { "sub": "luca", "roles": ["editors"] },
+      "record": { "name": "Coffee" },
+      "expect": { "read": true, "create": true, "update": true, "delete": true }
+    }
+  ]
+}

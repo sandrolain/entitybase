@@ -8,7 +8,9 @@ Each directory holds entity definitions ready to publish and a short guide with 
 | [team-tasks](team-tasks/README.md) | Relations, rules that read a related record, expansion, cascading delete. |
 | [documents](documents/README.md) | File attachments, text search, trash and restore. |
 | [reminders](reminders/README.md) | A scheduled webhook and a receiver that verifies its signature. |
+| [docker-secrets](docker-secrets/README.md) | Secret fields, and a token passed to a Docker Compose service when it starts. |
 | [multi-tenant](multi-tenant/README.md) | Data separated by organization, roles, unique values per tenant. |
+| [catalogue](catalogue/README.md) | Importing records from a file, a relation between two entities, and a public read rule. |
 
 ## Start a server
 

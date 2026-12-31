@@ -636,4 +636,57 @@ describe("other parts of the definition", () => {
     fireEvent.click(button("Delete field"));
     expect((await result()).indexes).toEqual(["size"]);
   });
+
+  const withSecrets = JSON.stringify({
+    name: "notes",
+    schema: {
+      type: "object",
+      properties: {
+        owner: { type: "string" },
+        readers: { type: "array", items: { type: "string" } },
+      },
+    },
+    secrets: { value: { maxSize: "16KB" } },
+    rules: { read: "owner = $auth.sub", reveal: "readers contains $auth.sub" },
+  });
+
+  it("keeps secrets and reveal rules when a field is edited", async () => {
+    await load(withSecrets);
+    expect(
+      screen.getByText("Secret fields, kept as they are: value."),
+    ).toBeTruthy();
+    expect(screen.getByText(/Only in the JSON view: rules/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^owner string/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Required" }));
+    const next = await result();
+    expect(Object.keys(next)).toEqual(["name", "schema", "secrets", "rules"]);
+    expect(next.secrets).toEqual({ value: { maxSize: "16KB" } });
+    expect(next.rules).toEqual({
+      read: "owner = $auth.sub",
+      reveal: "readers contains $auth.sub",
+    });
+    expect(next.schema.required).toEqual(["owner"]);
+  });
+
+  it("reports a reveal rule when its field is renamed", async () => {
+    await load(withSecrets);
+    fireEvent.click(screen.getByRole("button", { name: /^readers / }));
+    const name = screen.getByRole("textbox", { name: "Name" });
+    type(name, "members");
+    fireEvent.blur(name);
+    expect(screen.getByText("reveal rule: readers")).toBeTruthy();
+    fireEvent.click(button("Undo"));
+    expect(screen.queryByText(/do not exist/)).toBeNull();
+  });
+
+  it("asks before deleting a field that only a reveal rule uses", async () => {
+    await load(withSecrets);
+    fireEvent.click(screen.getByRole("button", { name: /^readers / }));
+    confirm.mockReturnValue(false);
+    fireEvent.click(button("Delete field"));
+    expect(confirm.mock.calls[0]?.[0]).toMatch(
+      /You will have to correct these parts yourself:\n- reveal rule$/,
+    );
+    expect(screen.getByRole("button", { name: /^readers / })).toBeTruthy();
+  });
 });

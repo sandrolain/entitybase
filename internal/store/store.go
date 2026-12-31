@@ -8,6 +8,26 @@ import (
 	"github.com/sandrolain/entitybase/internal/query"
 )
 
+// DeleteRecordLimit counts the records that one write can delete, cascades included.
+const DeleteRecordLimit = 10000
+
+type deleteBudgetKey struct{}
+
+// WithDeleteBudget makes all the deletes of a context share one limit.
+func WithDeleteBudget(ctx context.Context) context.Context {
+	left := DeleteRecordLimit
+	return context.WithValue(ctx, deleteBudgetKey{}, &left)
+}
+
+// DeleteBudget returns the records that can still be deleted.
+func DeleteBudget(ctx context.Context) *int {
+	if left, ok := ctx.Value(deleteBudgetKey{}).(*int); ok {
+		return left
+	}
+	left := DeleteRecordLimit
+	return &left
+}
+
 var (
 	ErrNotFound      = errors.New("not found")
 	ErrGone          = errors.New("gone")
@@ -95,6 +115,8 @@ type Tombstone struct {
 	Entity, RecordID, TenantID string
 	Data                       []byte
 	DeletedAt                  time.Time
+	// InTrash is true while the record can be restored.
+	InTrash bool
 }
 
 // Access restricts records by tenant and a rule evaluated against the caller.
@@ -169,6 +191,29 @@ type SyncState struct {
 	HMACSecret [32]byte
 }
 
+// SecretRecipient holds the key of a secret, encrypted for one recipient.
+type SecretRecipient struct {
+	ID         string
+	WrappedKey []byte
+}
+
+// Secret is an encrypted value stored apart from the data of its record.
+type Secret struct {
+	Entity, RecordID, TenantID, Field, Mode string
+	Version                                 int
+	Ciphertext                              []byte
+	UpdatedAt                               time.Time
+	Recipients                              []SecretRecipient
+}
+
+// SecretInfo tells that a secret is set, without its value.
+type SecretInfo struct {
+	Field      string
+	UpdatedAt  time.Time
+	Mode       string
+	Recipients []string
+}
+
 type Store interface {
 	FireSchedules(context.Context, time.Time, int) (int, error)
 	DueDeliveries(context.Context, time.Time, int) ([]Delivery, error)
@@ -181,6 +226,9 @@ type Store interface {
 	RetryDeliveryForTenant(context.Context, string, *string) error
 	PurgeDeliveries(context.Context, time.Time) error
 	ListFiles(context.Context, string, string) ([]File, error)
+	ListSecrets(context.Context, string, string) ([]SecretInfo, error)
+	// SecretRecipients returns recipients used by server-encrypted secrets.
+	SecretRecipients(context.Context) ([]string, error)
 	GetFile(context.Context, string, string, string) (File, error)
 	ExistingFiles(context.Context, []string) (map[string]bool, error)
 	ListTrash(context.Context, TrashQuery) (TrashPage, error)
@@ -210,10 +258,13 @@ type Store interface {
 // ReadSnapshot provides a consistent, read-only view for a group of reads.
 type ReadSnapshot interface {
 	ListFiles(context.Context, string, string) ([]File, error)
+	ListSecrets(context.Context, string, string) ([]SecretInfo, error)
 	GetFile(context.Context, string, string, string) (File, error)
 	ListTrash(context.Context, TrashQuery) (TrashPage, error)
 	GetEntity(context.Context, string) (EntityVersion, error)
 	GetVisibleRecord(context.Context, EntitySchema, string, *Access) (Record, error)
+	// Match reports whether an existing record satisfies access in this snapshot.
+	Match(context.Context, EntitySchema, string, *Access, []byte) (bool, error)
 	GetVisibleRecords(context.Context, EntitySchema, []string, *Access) (map[string]Record, error)
 	Find(context.Context, FindQuery) (Page, error)
 	Explain(context.Context, FindQuery) ([]string, error)
@@ -222,6 +273,19 @@ type ReadSnapshot interface {
 }
 type Tx interface {
 	ListFiles(context.Context, string, string) ([]File, error)
+	ListSecrets(context.Context, string, string) ([]SecretInfo, error)
+	GetSecret(context.Context, string, string, string) (Secret, error)
+	// SetSecret replaces the value and all its recipients.
+	SetSecret(context.Context, Secret) error
+	RemoveSecret(context.Context, string, string, string) error
+	// CountSecrets counts the values of an entity field, trash included. A nil tenant includes all tenants.
+	CountSecrets(context.Context, string, string, *string) (int, error)
+	CountSecretsByMode(context.Context, string, string, string) (int, error)
+	CountClientSecretsWithoutRecipient(context.Context, string, string, string) (int, error)
+	RemoveSecretField(context.Context, string, string) (int, error)
+	// ScanSecrets visits every secret without its Ciphertext, in bounded batches. The callback may write.
+	ScanSecrets(context.Context, func(Secret) error) error
+	ReplaceSecretRecipient(context.Context, Secret, string, SecretRecipient) error
 	GetFile(context.Context, string, string, string) (File, error)
 	AddFile(context.Context, File) error
 	RemoveFile(context.Context, string, string, string) error

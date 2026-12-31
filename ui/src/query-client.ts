@@ -1,5 +1,5 @@
 import { QueryClient } from "@tanstack/react-query";
-import { queryRetry, queryRetryDelay } from "./api";
+import { queryRetry, queryRetryDelay } from "./request";
 
 export function createQueryClient(): QueryClient {
   return new QueryClient({

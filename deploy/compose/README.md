@@ -13,6 +13,7 @@ Caddy provides HTTPS on `*.eb.localhost:8443`. Browsers and `curl` resolve these
 | Entitybase data API | `https://api.eb.localhost:8443` or `http://127.0.0.1:8080` |
 | Entitybase admin API | `http://127.0.0.1:8081` (not routed through Caddy) |
 | Entitybase admin console | `http://127.0.0.1:8081/ui/` |
+| Content dashboard | `http://127.0.0.1:8080/app/` |
 | Authelia | `https://auth.eb.localhost:8443` |
 | OpenObserve | `http://127.0.0.1:5080` |
 
@@ -34,7 +35,7 @@ security remove-trusted-cert deploy/compose/.secrets/tls.crt
 
 ## Users and tokens
 
-The configured users are `anna` (member of the `admin` group) and `luca`. Their development password is `Dev-Passw0rd!local`. After three wrong passwords Authelia blocks the user for five minutes and refuses the right password too, with the same message.
+The configured users are `anna` (member of the `admin` group) and `luca` (member of the `editors` group). Their development password is `Dev-Passw0rd!local`. After three wrong passwords Authelia blocks the user for five minutes and refuses the right password too, with the same message.
 
 Get a user token by completing the browser login:
 
@@ -60,6 +61,10 @@ Run these commands from the repository root. To publish definitions, set `ENTITY
 ## Admin console
 
 Open `http://127.0.0.1:8081/ui/` and sign in as `anna` to browse entities, or to edit and publish their definitions. `luca` can sign in at Authelia, but the console reports that access is denied. Trust the development certificate described above so the console can reach Authelia over HTTPS. For other identity providers, see the [admin console guide](../../docs/ui.md).
+
+## Content dashboard
+
+Open `http://127.0.0.1:8080/app/` and sign in as `anna` or `luca`. Each one sees only the entities and the actions that the rules allow. See the [content dashboard guide](../../docs/dashboard.md).
 
 ## SPA login
 

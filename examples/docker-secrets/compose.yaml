@@ -1,0 +1,19 @@
+name: docker-secrets
+
+services:
+  app:
+    image: busybox:1.37.0
+    # Shows that the secret file exists and its size. It never prints the value.
+    command:
+      - sh
+      - -c
+      - |
+        test -f /run/secrets/github_token && echo "github_token: $(wc -c < /run/secrets/github_token) bytes"
+        while true; do sleep 3600; done
+    secrets:
+      - github_token
+    restart: unless-stopped
+
+secrets:
+  github_token:
+    environment: GITHUB_TOKEN

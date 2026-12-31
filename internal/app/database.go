@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"syscall"
 
 	"github.com/sandrolain/entitybase/internal/config"
+	"github.com/sandrolain/entitybase/internal/secrets"
 	"github.com/sandrolain/entitybase/internal/store/sqlite"
 )
 
@@ -52,10 +54,28 @@ func Backup(ctx context.Context, c config.Config, file string) error {
 }
 
 func Restore(ctx context.Context, c config.Config, file string) (err error) {
+	var keys *secrets.Keyring
+	if c.Secrets.KeyFile != "" {
+		keys, err = secrets.Load(c.Secrets.KeyFile)
+		if err != nil {
+			return fmt.Errorf("secrets.key_file: %w", err)
+		}
+	}
 	lock, err := lockDataDir(c.DataDir)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, lock.Close()) }()
-	return sqlite.Restore(ctx, file, databasePath(c.DataDir), c.BusyTimeout)
+	if err = sqlite.Restore(ctx, file, databasePath(c.DataDir), c.BusyTimeout); err != nil {
+		return err
+	}
+	recipients, checkErr := sqlite.ReadSecretRecipients(ctx, databasePath(c.DataDir))
+	if checkErr != nil {
+		slog.WarnContext(ctx, "check restored secret key recipients", "error", checkErr)
+		return nil
+	}
+	if missing := missingRecipients(recipients, keys); len(missing) > 0 {
+		warnMissingSecretRecipients(ctx, missing)
+	}
+	return nil
 }

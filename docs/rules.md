@@ -1,6 +1,6 @@
 # Access rules
 
-Rules live in an entity's `rules` object. They decide whether an identity can read, create, update, delete, or restore records. An omitted or `null` rule denies the operation. The string `"public"` allows the operation for anonymous callers; public rules are not allowed when tenant claims are configured.
+Rules live in an entity's `rules` object. They decide whether an identity can read, create, update, delete, restore, or reveal records. An omitted or `null` rule denies the operation. The string `"public"` allows the operation for anonymous callers; public rules are not allowed when tenant claims are configured.
 
 ## Grammar
 
@@ -58,6 +58,14 @@ The related record must exist, match the reference ID, and belong to the same te
 ## Trash
 
 `restore` authorizes listing, restoring, and permanently deleting trash groups. If `restore` is omitted, `delete` is used. Setting it to `null` hides the group's trash entries and denies those operations. The rule is evaluated on the deleted root record with the current definition. Tenant filtering also applies. The `read` rule controls whether a restored root record is included in the response.
+
+## Reveal
+
+The `reveal` rule decides who can read the values of [secret fields](secrets.md). The caller also needs `read`. An omitted rule denies reveal, and `"public"` is refused. An entity can have a `reveal` rule only when it declares secret fields.
+
+```json
+"reveal": "owner = $auth.sub"
+```
 
 ## Rule tests
 

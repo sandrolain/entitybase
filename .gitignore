@@ -8,6 +8,8 @@ deploy/compose/.secrets/
 /ui/node_modules/
 /internal/adminui/dist/*
 !/internal/adminui/dist/.gitkeep
+/internal/adminui/dist-app/*
+!/internal/adminui/dist-app/.gitkeep
 
 # OS
 .DS_Store

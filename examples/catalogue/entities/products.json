@@ -1,0 +1,43 @@
+{
+  "name": "products",
+  "schema": {
+    "type": "object",
+    "required": ["name", "category_id", "price"],
+    "additionalProperties": false,
+    "properties": {
+      "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+      "category_id": { "type": "string" },
+      "price": { "type": "number", "minimum": 0 }
+    }
+  },
+  "relations": {
+    "category_id": { "entity": "categories", "kind": "one" }
+  },
+  "indexes": [["category_id", "price"], "name"],
+  "display": {
+    "label": "Products",
+    "title": "name",
+    "columns": ["name", "category_id", "price"],
+    "order": ["name", "category_id", "price"]
+  },
+  "rules": {
+    "read": "public",
+    "create": "$auth.roles contains \"editors\"",
+    "update": "$auth.roles contains \"editors\"",
+    "delete": "$auth.roles contains \"editors\""
+  },
+  "tests": [
+    {
+      "name": "a visitor reads a product",
+      "as": null,
+      "record": { "name": "Burr grinder", "category_id": "01a2ce8b-dbd0-7d07-8d9b-af32e273d989", "price": 89 },
+      "expect": { "read": true, "create": false, "update": false, "delete": false }
+    },
+    {
+      "name": "an editor changes a product",
+      "as": { "sub": "luca", "roles": ["editors"] },
+      "record": { "name": "Burr grinder", "category_id": "01a2ce8b-dbd0-7d07-8d9b-af32e273d989", "price": 89 },
+      "expect": { "read": true, "create": true, "update": true, "delete": true }
+    }
+  ]
+}

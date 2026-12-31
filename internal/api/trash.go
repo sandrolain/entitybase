@@ -1,11 +1,16 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/sandrolain/entitybase/internal/audit"
 	"github.com/sandrolain/entitybase/internal/auth"
@@ -58,16 +63,24 @@ type trashItem struct {
 	RecordID  string    `json:"record_id"`
 	DeletedAt time.Time `json:"deleted_at"`
 	ExpiresAt time.Time `json:"expires_at"`
+	Title     string    `json:"title,omitempty"`
 }
 
 func (s service) listTrash(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	params := r.URL.Query()
 	var page store.TrashPage
+	var entry catalog.Entry
 	err := s.c.Store.ReadSnapshot(ctx, func(view store.ReadSnapshot) error {
-		_, q, err := s.currentTrashQuery(r, view)
+		var q store.TrashQuery
+		var err error
+		entry, q, err = s.currentTrashQuery(r, view)
 		if err != nil {
 			return err
+		}
+		if display := entry.Entity.Display; display != nil && display.Title != "" {
+			// Permission to restore does not include permission to read.
+			q.Read, q.ReadEnabled = access(r, entry, "read")
 		}
 		q.Limit, err = readLimit(params)
 		if err != nil {
@@ -110,9 +123,45 @@ func (s service) listTrash(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]trashItem, 0, len(page.Roots))
 	for _, root := range page.Roots {
-		items = append(items, trashItem{root.GroupID, root.ID, root.DeletedAt, root.ExpiresAt})
+		item := trashItem{ID: root.GroupID, RecordID: root.ID, DeletedAt: root.DeletedAt, ExpiresAt: root.ExpiresAt}
+		if root.Readable {
+			item.Title = trashTitle(root.Data, entry.Entity.Display.Title)
+		}
+		items = append(items, item)
 	}
 	httpx.JSON(w, http.StatusOK, map[string]any{"items": items, "next_cursor": page.Next})
+}
+
+// trashTitle returns a simple value as a short line of text, or nothing.
+func trashTitle(data []byte, field string) string {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	var record map[string]any
+	if decoder.Decode(&record) != nil {
+		return ""
+	}
+	var title string
+	switch value := record[field].(type) {
+	case string:
+		title = value
+	case json.Number:
+		title = value.String()
+	case bool:
+		title = strconv.FormatBool(value)
+	default:
+		return ""
+	}
+	title = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, title))
+	runes := []rune(title)
+	if len(runes) > 200 {
+		title = string(runes[:200])
+	}
+	return title
 }
 
 func (s service) mutateTrash(w http.ResponseWriter, r *http.Request, e catalog.Entry, tx store.Tx, q store.TrashQuery) (func(), error) {

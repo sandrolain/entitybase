@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -60,7 +62,8 @@ func Schema(e *registry.Entity) store.EntitySchema {
 		}
 	}
 	s.SearchFields = append(s.SearchFields, e.Search...)
-	for field := range e.Relations {
+	// The store creates the indexes in this order, which must not change between runs.
+	for _, field := range slices.Sorted(maps.Keys(e.Relations)) {
 		s.Indexes = append(s.Indexes, []string{field})
 	}
 	for name := range e.Fields() {

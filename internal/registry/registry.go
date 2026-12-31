@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/big"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -31,19 +33,42 @@ const schemaURL = "entitybase:///schema"
 var validName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
 
 type Definition struct {
-	Name      string               `json:"name"`
-	Schema    json.RawMessage      `json:"schema"`
-	Defaults  map[string]any       `json:"defaults,omitempty"`
-	Indexes   []Index              `json:"indexes,omitempty"`
-	Search    []string             `json:"search,omitempty"`
-	Relations map[string]Relation  `json:"relations,omitempty"`
-	Unique    [][]string           `json:"unique,omitempty"`
-	Query     Query                `json:"query,omitempty"`
-	Rules     Rules                `json:"rules,omitempty"`
-	Trash     *Trash               `json:"trash,omitempty"`
-	Files     map[string]FileField `json:"files,omitempty"`
-	Webhooks  []Webhook            `json:"webhooks,omitempty"`
-	Tests     []RuleTest           `json:"tests,omitempty"`
+	Name      string                 `json:"name"`
+	Schema    json.RawMessage        `json:"schema"`
+	Defaults  map[string]any         `json:"defaults,omitempty"`
+	Indexes   []Index                `json:"indexes,omitempty"`
+	Search    []string               `json:"search,omitempty"`
+	Relations map[string]Relation    `json:"relations,omitempty"`
+	Unique    [][]string             `json:"unique,omitempty"`
+	Query     Query                  `json:"query,omitempty"`
+	Rules     Rules                  `json:"rules,omitempty"`
+	Trash     *Trash                 `json:"trash,omitempty"`
+	Files     map[string]FileField   `json:"files,omitempty"`
+	Secrets   map[string]SecretField `json:"secrets,omitempty"`
+	Webhooks  []Webhook              `json:"webhooks,omitempty"`
+	Tests     []RuleTest             `json:"tests,omitempty"`
+	Display   *Display               `json:"display,omitempty"`
+}
+
+type Display struct {
+	Label   *string  `json:"label,omitempty"`
+	Title   string   `json:"title,omitempty"`
+	Columns []string `json:"columns,omitempty"`
+	Order   []string `json:"order,omitempty"`
+}
+
+func (d *Display) UnmarshalJSON(data []byte) error {
+	if strings.TrimSpace(string(data)) == "null" {
+		return fmt.Errorf("display must be a non-empty object")
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil || len(fields) == 0 {
+		return fmt.Errorf("display must be a non-empty object")
+	}
+	type display Display
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode((*display)(d))
 }
 
 type Relation struct {
@@ -106,6 +131,7 @@ type TestExpectation struct {
 	Update  *bool `json:"update,omitempty"`
 	Delete  *bool `json:"delete,omitempty"`
 	Restore *bool `json:"restore,omitempty"`
+	Reveal  *bool `json:"reveal,omitempty"`
 }
 type Rules struct {
 	Read    *string         `json:"read,omitempty"`
@@ -113,6 +139,7 @@ type Rules struct {
 	Update  *string         `json:"update,omitempty"`
 	Delete  *string         `json:"delete,omitempty"`
 	Restore json.RawMessage `json:"restore,omitempty"`
+	Reveal  *string         `json:"reveal,omitempty"`
 }
 type Query struct {
 	Unindexed bool `json:"unindexed,omitempty"`
@@ -151,12 +178,18 @@ func Parse(data []byte) (*Entity, error) {
 	if raw == nil {
 		return nil, fmt.Errorf("definition must be an object")
 	}
+	if displayRaw, ok := raw["display"]; ok {
+		var displayFields map[string]json.RawMessage
+		if err := json.Unmarshal(displayRaw, &displayFields); err != nil || len(displayFields) == 0 {
+			return nil, fmt.Errorf("display must be a non-empty object")
+		}
+	}
 	if err := ensureEOF(dec); err != nil {
 		return nil, err
 	}
 	for k := range raw {
 		switch k {
-		case "name", "schema", "defaults", "indexes", "search", "relations", "unique", "query", "rules", "tests", "trash", "files", "webhooks":
+		case "name", "schema", "defaults", "indexes", "search", "relations", "unique", "query", "rules", "tests", "trash", "files", "secrets", "webhooks", "display":
 		default:
 			return nil, fmt.Errorf("unknown field %q", k)
 		}
@@ -189,6 +222,9 @@ func Parse(data []byte) (*Entity, error) {
 	}
 	if _, present := raw["files"]; present && d.Files == nil {
 		return nil, fmt.Errorf("files must be an object")
+	}
+	if _, present := raw["secrets"]; present && d.Secrets == nil {
+		return nil, fmt.Errorf("secrets must be an object")
 	}
 	if _, present := raw["webhooks"]; present && d.Webhooks == nil {
 		return nil, fmt.Errorf("webhooks must be an array")
@@ -296,6 +332,20 @@ func Parse(data []byte) (*Entity, error) {
 	}
 	if err := validateFiles(d.Files, props, d.Relations); err != nil {
 		return nil, err
+	}
+	if err := validateSecrets(d.Secrets, props, d.Relations, d.Files); err != nil {
+		return nil, err
+	}
+	if err := validateDisplay(d.Display, props, d.Files, d.Secrets); err != nil {
+		return nil, err
+	}
+	if d.Rules.Reveal != nil {
+		if len(d.Secrets) == 0 {
+			return nil, fmt.Errorf("reveal rule requires secrets")
+		}
+		if *d.Rules.Reveal == "public" {
+			return nil, fmt.Errorf("reveal rule must not be public")
+		}
 	}
 	for name, relation := range d.Relations {
 		field, ok := fields[name]
@@ -415,7 +465,7 @@ func Parse(data []byte) (*Entity, error) {
 	}
 	rules := map[string]*query.Rule{}
 	public := map[string]bool{}
-	for op, value := range map[string]*string{"read": d.Rules.Read, "create": d.Rules.Create, "update": d.Rules.Update, "delete": d.Rules.Delete, "restore": restore} {
+	for op, value := range map[string]*string{"read": d.Rules.Read, "create": d.Rules.Create, "update": d.Rules.Update, "delete": d.Rules.Delete, "restore": restore, "reveal": d.Rules.Reveal} {
 		if value == nil {
 			continue
 		}
@@ -449,14 +499,20 @@ func Parse(data []byte) (*Entity, error) {
 				return nil, fmt.Errorf("tests[%d].related.%s must name a one relation", i, field)
 			}
 		}
-		if test.Expect.Read == nil && test.Expect.Create == nil && test.Expect.Update == nil && test.Expect.Delete == nil && test.Expect.Restore == nil {
+		if test.Expect.Reveal != nil && len(d.Secrets) == 0 {
+			return nil, fmt.Errorf("tests[%d].expect.reveal requires secrets", i)
+		}
+		if test.Expect.Read == nil && test.Expect.Create == nil && test.Expect.Update == nil && test.Expect.Delete == nil && test.Expect.Restore == nil && test.Expect.Reveal == nil {
 			return nil, fmt.Errorf("tests[%d].expect must not be empty", i)
 		}
-		if test.Expect.Read != nil || test.Expect.Update != nil || test.Expect.Delete != nil || test.Expect.Restore != nil {
+		if test.Expect.Read != nil || test.Expect.Update != nil || test.Expect.Delete != nil || test.Expect.Restore != nil || test.Expect.Reveal != nil {
 			if err := compiled.Validate(test.Record); err != nil {
 				return nil, fmt.Errorf("tests[%d]: record does not match schema: %w", i, err)
 			}
 		}
+	}
+	if err := rejectSecretTestData(d.Tests, d.Secrets); err != nil {
+		return nil, err
 	}
 	var document any
 	canonicalDecoder := json.NewDecoder(bytes.NewReader(data))
@@ -889,6 +945,9 @@ func (e *Entity) ResolveArrayItem(name string) (query.Kind, bool) {
 	return "", false
 }
 func (e *Entity) Validate(doc map[string]any) []Violation {
+	if violations := e.secretViolations(doc); len(violations) > 0 {
+		return violations
+	}
 	if violations := numberViolations(doc, ""); len(violations) > 0 {
 		sort.Slice(violations, func(i, j int) bool { return violations[i].Path < violations[j].Path })
 		return violations
@@ -1035,8 +1094,26 @@ func (e *Entity) PrepareCreateInput(input map[string]any, subject, tenant string
 	sort.Slice(violations, func(i, j int) bool { return violations[i].Path < violations[j].Path })
 	return out, violations
 }
+
+// AssignedFields returns the paths that a create request must not contain,
+// because they are read-only or taken from the access token.
+func (e *Entity) AssignedFields() []string {
+	paths := make(map[string]struct{})
+	for path, field := range e.fields {
+		if field.ReadOnly {
+			paths[path] = struct{}{}
+		}
+	}
+	for path, value := range e.Defaults {
+		if value == "$auth.sub" || value == "$auth.tenant" {
+			paths[path] = struct{}{}
+		}
+	}
+	return slices.Sorted(maps.Keys(paths))
+}
+
 func (e *Entity) CheckPatch(patch map[string]any) []Violation {
-	var out []Violation
+	out := e.secretViolations(patch)
 	for path, field := range e.fields {
 		if !field.ReadOnly || !pathSupplied(patch, path) {
 			continue
@@ -1181,7 +1258,9 @@ func deletePath(object map[string]any, path string) {
 }
 
 // Operations lists the supported data access operations.
-func Operations() []string { return []string{"read", "create", "update", "delete", "restore"} }
+func Operations() []string {
+	return []string{"read", "create", "update", "delete", "restore", "reveal"}
+}
 
 // validateSearch checks the fields of the text search indexes.
 func validateSearch(names []string, fields map[string]FieldInfo) error {

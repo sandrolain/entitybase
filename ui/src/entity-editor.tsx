@@ -52,9 +52,11 @@ export function definitionProblem(text: string): JsonProblem | null {
 export function EntityEditorPage({
   config,
   name = null,
+  initialView,
 }: {
   config: AppConfig;
   name?: string | null;
+  initialView?: "review";
 }) {
   const permission = usePublishPermission(config);
   if (!keepsNumbers)
@@ -90,20 +92,25 @@ export function EntityEditorPage({
         subject={subject}
         entity={null}
         current={{ text: NEW_DEFINITION, version: 0 }}
+        initialView={initialView}
       />
     );
   if (!isEntityName(name)) return <EmptyState title="Entity not found" />;
-  return <PublishedEntity key={name} {...{ config, subject, name }} />;
+  return (
+    <PublishedEntity key={name} {...{ config, subject, name, initialView }} />
+  );
 }
 
 function PublishedEntity({
   config,
   subject,
   name,
+  initialView,
 }: {
   config: AppConfig;
   subject: string;
   name: string;
+  initialView?: "review";
 }) {
   const query = useQuery({
     queryKey: ["entity", name],
@@ -139,6 +146,7 @@ function PublishedEntity({
         text: formatJson(query.data.definition),
         version: query.data.version,
       }}
+      initialView={initialView}
     />
   );
 }
@@ -148,6 +156,7 @@ interface WorkspaceProps {
   subject: string;
   entity: string | null;
   current: Published;
+  initialView?: "review";
 }
 
 function Workspace(props: WorkspaceProps) {
@@ -157,7 +166,7 @@ function Workspace(props: WorkspaceProps) {
     const saved = readDraft(subject, entity);
     return saved && saved.text !== current.text ? saved : null;
   });
-  const [restored, setRestored] = useState(false);
+  const [restored, setRestored] = useState(props.initialView === "review");
   if (draft && !restored)
     return (
       <DraftChoice
@@ -177,6 +186,7 @@ function Workspace(props: WorkspaceProps) {
       entity={entity}
       current={current}
       draft={draft}
+      initialView={props.initialView}
       onCurrent={setCurrent}
     />
   );
@@ -228,9 +238,11 @@ function DefinitionEditor({
   entity,
   current,
   draft,
+  initialView,
   onCurrent,
 }: WorkspaceProps & {
   draft: Draft | null;
+  initialView?: "review";
   onCurrent: (current: Published) => void;
 }) {
   const history = useTextHistory({
@@ -262,7 +274,7 @@ function DefinitionEditor({
     [problem, text],
   );
   const [view, setView] = useState<(typeof VIEWS)[number]>(
-    problem ? "json" : "fields",
+    problem ? "json" : (initialView ?? "fields"),
   );
   const queryClient = useQueryClient();
   const navigate = useNavigate();

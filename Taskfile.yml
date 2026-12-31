@@ -21,6 +21,11 @@ tasks:
     deps: [ui:install]
     cmds:
       - bun run dev
+  ui:dev:app:
+    dir: ui
+    deps: [ui:install]
+    cmds:
+      - bun run dev:app
   ui:check:
     dir: ui
     deps: [ui:install]

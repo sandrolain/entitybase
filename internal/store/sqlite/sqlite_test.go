@@ -334,6 +334,33 @@ func TestChangeMigrationAndReopen(t *testing.T) {
 	storetest.CheckChangeReopen(t, d, deletedSeq)
 }
 
+func TestSecretsMigrationFromPreviousVersion(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "secrets-migration.sqlite")
+	db, err := Open(ctx, path, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := len(migrations) - 1
+	if _, err := db.writer.ExecContext(ctx, "DROP TABLE record_secret_recipients; DROP TABLE record_secrets; DELETE FROM schema_migrations WHERE version>?", previous); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(ctx, path, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	for _, table := range []string{"record_secrets", "record_secret_recipients"} {
+		var count int
+		if err := db.reader.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name=?", table).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("migration did not create %s: %d %v", table, count, err)
+		}
+	}
+}
+
 // A process exit inside a transaction bypasses WithTx's deferred rollback.
 func TestChangeProcessRollback(t *testing.T) {
 	ctx := context.Background()

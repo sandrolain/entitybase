@@ -144,7 +144,6 @@ func (s service) create(w http.ResponseWriter, r *http.Request, e catalog.Entry)
 	if _, allowed := access(r, e, "create"); !allowed {
 		return s.denied(w, r)
 	}
-	identity, _ := auth.FromContext(r.Context())
 	var input map[string]any
 	clientID := r.Method == http.MethodPut
 	var id uuid.UUID
@@ -170,15 +169,8 @@ func (s service) create(w http.ResponseWriter, r *http.Request, e catalog.Entry)
 	if input == nil {
 		return httpx.Fail(400, "Expected object")
 	}
-	var fingerprint [32]byte
-	if clientID {
-		fingerprint, err = createFingerprint(input, identity.Subject, identity.Tenant)
-		if err != nil {
-			return err
-		}
-	}
 	now := time.Now().UTC()
-	rec := store.Record{ID: id.String(), TenantID: identity.Tenant, Revision: 1, CreatedAt: now, UpdatedAt: now}
+	var rec store.Record
 	var readable bool
 	status := http.StatusCreated
 	for {
@@ -186,7 +178,7 @@ func (s service) create(w http.ResponseWriter, r *http.Request, e catalog.Entry)
 		if err != nil {
 			return err
 		}
-		restriction, allowed := access(r, e, "create")
+		_, allowed := access(r, e, "create")
 		if !allowed {
 			return s.denied(w, r)
 		}
@@ -194,62 +186,11 @@ func (s service) create(w http.ResponseWriter, r *http.Request, e catalog.Entry)
 			if err := checkVersion(r, tx, e); err != nil {
 				return err
 			}
-			doc, violations := e.Entity.PrepareCreateInput(input, identity.Subject, identity.Tenant)
-			if !clientID {
-				if err := Validation(violations); err != nil {
-					return err
-				}
-				if err := Validation(e.Entity.Validate(doc)); err != nil {
-					return err
-				}
+			var created bool
+			rec, readable, created, err = createMutation(r, tx, e, input, id.String(), clientID, now)
+			if err == nil && !created {
+				status = http.StatusOK
 			}
-			rec.SchemaVersion = e.Version.Version
-			rec.Data, err = json.Marshal(doc)
-			if err != nil {
-				return err
-			}
-			var existing store.Record
-			var createErr error
-			if clientID {
-				existing, createErr = tx.CheckCreate(r.Context(), e.Version.Name, rec.ID, fingerprint)
-			}
-			// A matching PUT retry has no new references to persist. Check them
-			// if the current create rule can inspect a related document.
-			checkReferences := !clientID || createErr != nil || len(ruleRelations(restriction)) > 0
-			if checkReferences {
-				if err := validateReferences(r, tx, e, rec.TenantID, doc, nil, false); err != nil {
-					return err
-				}
-			}
-			if err := requireProposedMatch(r, tx, e, rec, restriction, nil); err != nil {
-				return err
-			}
-			if clientID {
-				if createErr == nil {
-					rec = existing
-					status = http.StatusOK
-					readable, err = canRead(r, tx, e, rec.ID)
-					return err
-				}
-				if !errors.Is(createErr, store.ErrNotFound) {
-					return createErr
-				}
-				if err := Validation(violations); err != nil {
-					return err
-				}
-				if err := Validation(e.Entity.Validate(doc)); err != nil {
-					return err
-				}
-			}
-			if err := tx.InsertRecord(r.Context(), e.Version.Name, rec); err != nil {
-				return err
-			}
-			if clientID {
-				if err := tx.InsertCreateFingerprint(r.Context(), e.Version.Name, rec.ID, fingerprint); err != nil {
-					return err
-				}
-			}
-			readable, err = canRead(r, tx, e, rec.ID)
 			return err
 		})
 		if errors.Is(err, errRetry) {
@@ -303,10 +244,8 @@ func Patch(c *catalog.Catalog, w http.ResponseWriter, r *http.Request, e catalog
 		if err != nil {
 			return err
 		}
-		var restriction *store.Access
 		if !admin {
-			var allowed bool
-			restriction, allowed = access(r, e, "update")
+			_, allowed := access(r, e, "update")
 			if !allowed {
 				var sink audit.Sink
 				if len(sinks) > 0 {
@@ -324,99 +263,24 @@ func Patch(c *catalog.Catalog, w http.ResponseWriter, r *http.Request, e catalog
 				return err
 			}
 		}
-		doc, err := Document(rec)
-		if err != nil {
-			return err
-		}
-		before := doc
-		var previous map[string]any
-		if !admin && len(e.Schema.Relations) > 0 {
-			previous = maps.Clone(doc)
-		}
-		if patch.jsonPatch {
-			doc, err = patch.operations.Apply(doc)
-			if err != nil {
-				return patchFailure(err)
-			}
-			if !admin {
-				if err = Validation(e.Entity.CheckPatchDocument(before, doc)); err != nil {
-					return err
-				}
-			}
-		} else {
-			if !admin {
-				if err = Validation(e.Entity.CheckPatch(patch.merge)); err != nil {
-					return err
-				}
-			}
-			document.Merge(doc, patch.merge)
-		}
-		if err = Validation(e.Entity.Validate(doc)); err != nil {
-			return err
-		}
-		rec.Data, err = json.Marshal(doc)
-		if err != nil {
-			return err
-		}
-		rec.InvalidSince = 0
-		rec.SchemaVersion = e.Version.Version
-		rec.UpdatedAt = time.Now().UTC()
+		// Keep the preflight read so If-Match and body errors precede the write transaction.
 		err = c.Store.WithTx(r.Context(), func(tx store.Tx) error {
 			if err := checkVersion(r, tx, e); err != nil {
 				return err
 			}
-			var old store.Record
-			var err error
-			if admin {
-				old, err = tx.GetRecord(r.Context(), e.Version.Name, rec.ID)
-				if err == nil {
-					err = checkCorrection(r, old)
+			unchanged := func(current store.Record) error {
+				if current.Revision != rec.Revision {
+					return errRetry
 				}
-			} else {
-				read, _ := access(r, e, "read")
-				old, err = tx.GetVisibleRecord(r.Context(), e.Schema, rec.ID, read)
+				return nil
 			}
+			updated, canRead, err := updateMutation(r, tx, e, rec.ID, unchanged, patch, admin)
 			if err != nil {
 				return err
 			}
-			if old.Revision != rec.Revision {
-				return errRetry
-			}
-
-			if old.InvalidSince != 0 {
-				previous = nil
-			} else {
-				// A retained reference still needs to be readable if the
-				// proposed rule evaluates fields on its target.
-				for field := range ruleRelations(restriction) {
-					delete(previous, field)
-				}
-			}
-			if err := validateReferences(r, tx, e, rec.TenantID, doc, previous, admin); err != nil {
-				return err
-			}
-			if !admin {
-				if err := requireMatch(r, tx, e, rec.ID, restriction, nil); err != nil {
-					return err
-				}
-				if err := requireProposedMatch(r, tx, e, rec, restriction, old.Data); err != nil {
-					return err
-				}
-			}
-			if err := tx.UpdateRecord(r.Context(), e.Version.Name, rec, rec.Revision); err != nil {
-				return err
-			}
-			if admin {
-				readable = true
-				identity, ok := auth.FromContext(r.Context())
-				actor := "anonymous"
-				if ok {
-					actor = identity.Subject
-				}
-				return tx.AppendAudit(r.Context(), store.AuditEntry{ID: uuid.NewString(), Action: "correct", Entity: e.Version.Name, EntityID: rec.ID, Actor: actor, OccurredAt: time.Now().UTC()})
-			}
-			readable, err = canRead(r, tx, e, rec.ID)
-			return err
+			rec = updated
+			readable = canRead
+			return nil
 		})
 		if errors.Is(err, errRetry) {
 			continue
@@ -424,13 +288,19 @@ func Patch(c *catalog.Catalog, w http.ResponseWriter, r *http.Request, e catalog
 		if err != nil {
 			return err
 		}
-		rec.Revision++
 		break
 	}
 	return writeMutation(w, e, rec, 200, readable)
 }
 
 const maxWriteReferences = 1000
+
+type referenceBudgetKey struct{}
+type referenceBudget struct{ used int }
+
+func withReferenceBudget(r *http.Request) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), referenceBudgetKey{}, &referenceBudget{}))
+}
 
 func ruleRelations(restriction *store.Access) map[string]struct{} {
 	if restriction == nil || restriction.Rule == nil {
@@ -475,7 +345,12 @@ func validateReferences(r *http.Request, tx store.Tx, e catalog.Entry, tenant st
 			if old[id] {
 				continue
 			}
-			if len(refs) == maxWriteReferences {
+			budget, _ := r.Context().Value(referenceBudgetKey{}).(*referenceBudget)
+			used := 0
+			if budget != nil {
+				used = budget.used
+			}
+			if used+len(refs) == maxWriteReferences {
 				return referenceViolation(field, "write exceeds 1000 references")
 			}
 			refs = append(refs, reference{field, relation.Entity, id})
@@ -531,6 +406,9 @@ func validateReferences(r *http.Request, tx store.Tx, e catalog.Entry, tenant st
 		}
 		checked[key] = true
 	}
+	if budget, ok := r.Context().Value(referenceBudgetKey{}).(*referenceBudget); ok {
+		budget.used += len(checked)
+	}
 	return nil
 }
 
@@ -565,23 +443,15 @@ func (s service) remove(w http.ResponseWriter, r *http.Request, e catalog.Entry)
 		if err != nil {
 			return err
 		}
-		read, _ := access(r, e, "read")
-		rec, err := tx.GetVisibleRecord(r.Context(), e.Schema, r.PathValue("id"), read)
-		if err != nil {
-			return err
-		}
-		restriction, allowed := access(r, e, "delete")
-		if !allowed {
+		if _, allowed := access(r, e, "delete"); !allowed {
+			// A hidden record stays hidden also when the rule was just removed.
+			read, _ := access(r, e, "read")
+			if _, err := tx.GetVisibleRecord(r.Context(), e.Schema, r.PathValue("id"), read); err != nil {
+				return err
+			}
 			return s.denied(w, r)
 		}
-		if err := requireMatch(r, tx, e, rec.ID, restriction, nil); err != nil {
-			return err
-		}
-		if err = match(r, rec.Revision); err != nil {
-			return err
-		}
-		// The store applies onDelete after authorization and If-Match for this record.
-		return tx.DeleteRecord(r.Context(), e.Schema, rec.ID, rec.Revision)
+		return deleteMutation(r, tx, e, r.PathValue("id"), func(current store.Record) error { return match(r, current.Revision) })
 	})
 	if err == nil {
 		w.WriteHeader(204)

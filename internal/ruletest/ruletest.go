@@ -137,6 +137,8 @@ func expected(e registry.TestExpectation, op string) *bool {
 		return e.Delete
 	case "restore":
 		return e.Restore
+	case "reveal":
+		return e.Reveal
 	default:
 		return nil
 	}
@@ -245,7 +247,7 @@ func check(ctx context.Context, db *sqlite.DB, entity *registry.Entity, schema s
 	}
 	// Like the API, changing or deleting a record first requires seeing it.
 	var read *store.Access
-	if op == "update" || op == "delete" {
+	if op == "update" || op == "delete" || op == "reveal" {
 		var readable bool
 		if read, readable = policy.Decide(entity, "read", identity, tenantRequired, false); !readable {
 			return false, nil

@@ -15,6 +15,7 @@ import (
 
 	"github.com/sandrolain/entitybase/internal/registry"
 	"github.com/sandrolain/entitybase/internal/ruletest"
+	"github.com/sandrolain/entitybase/internal/secrets"
 )
 
 const repositoryRoot = "../.."
@@ -49,6 +50,8 @@ func publish(t *testing.T, definitions []json.RawMessage) {
 	admin := make(chan net.Addr, 1)
 	done := make(chan error, 1)
 	c := testConfig(t)
+	c.Secrets.KeyFile = filepath.Join(t.TempDir(), "secrets.keys")
+	writeKeys(t, c.Secrets.KeyFile, secrets.GenerateKey())
 	go func() {
 		done <- run(ctx, c, "test", func(_, a net.Addr) { admin <- a })
 	}()

@@ -1,0 +1,10 @@
+{"format":"entitybase-records","version":1}
+{"entity":"products","id":"01a2ce8b-dfb8-771b-a9a3-2985cef93977","data":{"name":"Espresso beans, 1 kg","category_id":"01a2ce8b-d400-7288-bd01-50cf23b8495e","price":18.5}}
+{"entity":"products","id":"01a2ce8b-e788-7d57-b187-9d3eaa37f55e","data":{"name":"Green tea leaves, 100 g","category_id":"01a2ce8b-d7e8-7ff3-a00b-6db50aa10272","price":7.4}}
+{"entity":"categories","id":"01a2ce8b-d400-7288-bd01-50cf23b8495e","data":{"name":"Coffee"}}
+{"entity":"products","id":"01a2ce8b-e3a0-73ee-86cc-406c74e93052","data":{"name":"Filter coffee, 250 g","category_id":"01a2ce8b-d400-7288-bd01-50cf23b8495e","price":6.9}}
+{"entity":"categories","id":"01a2ce8b-d7e8-7ff3-a00b-6db50aa10272","data":{"name":"Tea"}}
+{"entity":"products","id":"01a2ce8b-eb70-793d-ad9d-bc3d63b1cc39","data":{"name":"Black tea bags, box of 20","category_id":"01a2ce8b-d7e8-7ff3-a00b-6db50aa10272","price":4.2}}
+{"entity":"products","id":"01a2ce8b-ef58-7b99-9e18-690bfe45cf99","data":{"name":"Burr grinder","category_id":"01a2ce8b-dbd0-7d07-8d9b-af32e273d989","price":89}}
+{"entity":"categories","id":"01a2ce8b-dbd0-7d07-8d9b-af32e273d989","data":{"name":"Equipment"}}
+{"entity":"products","id":"01a2ce8b-f340-77d3-8644-eec0a855bb71","data":{"name":"Glass pour-over carafe","category_id":"01a2ce8b-dbd0-7d07-8d9b-af32e273d989","price":24}}

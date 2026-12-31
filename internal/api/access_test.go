@@ -122,7 +122,7 @@ func setup(t testing.TB, tenant bool, sinks ...audit.Sink) fixture {
 	if len(sinks) > 0 {
 		sink = sinks[0]
 	}
-	return fixture{api.HandlerWithOptions(1<<20, v, nil, sink, c), admin.HandlerWithOptions(db, 1<<20, v, nil, sink, c), tokens, db, dbPath, c, v, cfg}
+	return fixture{api.HandlerWithOptions(1<<20, v, nil, sink, c), admin.HandlerWithSecrets(db, 1<<20, v, nil, sink, nil, true, c), tokens, db, dbPath, c, v, cfg}
 }
 func (f fixture) req(t *testing.T, h http.Handler, user, method, path, body, match string, want int) *httptest.ResponseRecorder {
 	t.Helper()

@@ -99,6 +99,14 @@ Skip the `.files` copy if it does not exist. The backup output is created with r
 
 If backup is interrupted after the file directory is published but before the database snapshot is published, only the `.files` directory may remain at the destination. Remove or move that incomplete output before retrying. Do not treat it as a valid backup.
 
+To move the records that one caller can read to another server, or to edit them as a file, use [export and import](import-export.md) instead. Export does not include files, secrets, the trash or the definitions, so it does not replace a backup.
+
+## Secret keys
+
+Secret values are encrypted with the keys in the file named by `secrets.key_file`. Back up that file separately from the database. A backup holds only encrypted secret values, so a restored backup can be read only with the keys that its values use. Keep those key lines until you no longer need the backup.
+
+The server does not start when the key file is invalid. To change the key, see [Rotate the key](secrets.md#rotate-the-key); for the other key rules, see [Server key](secrets.md#server-key).
+
 ## Upgrades
 
 1. Read the [changelog](../CHANGELOG.md) for the versions between yours and the new one.

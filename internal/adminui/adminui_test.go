@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -252,5 +253,171 @@ func TestHandlerServesLoginCallback(t *testing.T) {
 	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ui/?code=a%2Fb%3D&state=c%20d", nil))
 	if w.Code != http.StatusOK || w.Body.String() != "<html>ok</html>" {
 		t.Fatalf("login callback: %d %q", w.Code, w.Body)
+	}
+}
+
+func dashboardFS() fstest.MapFS {
+	return fstest.MapFS{
+		"index.html":         &fstest.MapFile{Data: []byte("<html>dashboard</html>")},
+		"licenses.txt":       &fstest.MapFile{Data: []byte("dashboard MIT")},
+		"assets/app.js":      &fstest.MapFile{Data: []byte("const dashboard = true;")},
+		"assets/chart.svg":   &fstest.MapFile{Data: []byte("<svg/>")},
+		"assets/sub/deep.js": &fstest.MapFile{Data: []byte("deep")},
+	}
+}
+
+func dashboardConfig() config.DashboardConfig {
+	return config.DashboardConfig{ClientID: "dashboard-client", AuthorizationURL: "https://issuer.example/authorize", TokenURL: "https://tokens.example:8443/token", Scopes: []string{"openid", "profile"}, AudienceParameter: "resource"}
+}
+
+func TestDashboardHandlerRoutesHeadersAndCache(t *testing.T) {
+	auth := config.AuthConfig{Issuer: "https://issuer.example/", Audience: "api-audience"}
+	h, err := NewDashboardHandler(dashboardFS(), dashboardConfig(), auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		path, method string
+		status       int
+		contentType  string
+		cache        string
+	}{
+		{"/app", http.MethodGet, http.StatusPermanentRedirect, "", ""},
+		{"/app/", http.MethodGet, http.StatusOK, "text/html; charset=utf-8", "no-cache"},
+		{"/app/config.json", http.MethodGet, http.StatusOK, "application/json", "no-store"},
+		{"/app/licenses.txt", http.MethodGet, http.StatusOK, "text/plain; charset=utf-8", "no-cache"},
+		{"/app/assets/app.js", http.MethodGet, http.StatusOK, "text/javascript; charset=utf-8", "public, max-age=31536000, immutable"},
+		{"/app/assets/chart.svg", http.MethodGet, http.StatusOK, "image/svg+xml", "public, max-age=31536000, immutable"},
+		{"/app/assets/missing.js", http.MethodGet, http.StatusNotFound, "application/problem+json", ""},
+		{"/app/assets/sub", http.MethodGet, http.StatusNotFound, "application/problem+json", ""},
+		{"/app/assets/../index.html", http.MethodGet, http.StatusNotFound, "application/problem+json", ""},
+		{"/app/assets/%2e%2e/index.html", http.MethodGet, http.StatusNotFound, "application/problem+json", ""},
+		{"/ui/", http.MethodGet, http.StatusNotFound, "application/problem+json", ""},
+		{"/ui/config.json", http.MethodGet, http.StatusNotFound, "application/problem+json", ""},
+		{"/app/", http.MethodPost, http.StatusMethodNotAllowed, "application/problem+json", ""},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, nil))
+			if w.Code != tc.status {
+				t.Fatalf("status = %d, want %d", w.Code, tc.status)
+			}
+			if tc.status == http.StatusPermanentRedirect && w.Header().Get("Location") != "/app/" {
+				t.Errorf("Location = %q, want /app/", w.Header().Get("Location"))
+			}
+			if tc.contentType != "" && w.Header().Get("Content-Type") != tc.contentType {
+				t.Errorf("Content-Type = %q, want %q", w.Header().Get("Content-Type"), tc.contentType)
+			}
+			if tc.cache != "" && w.Header().Get("Cache-Control") != tc.cache {
+				t.Errorf("Cache-Control = %q, want %q", w.Header().Get("Cache-Control"), tc.cache)
+			}
+			for key, want := range map[string]string{
+				"X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
+				"Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin",
+			} {
+				if got := w.Header().Get(key); got != want {
+					t.Errorf("%s = %q, want %q", key, got, want)
+				}
+			}
+			if tc.method == http.MethodPost && w.Header().Get("Allow") != "GET, HEAD" {
+				t.Errorf("Allow = %q", w.Header().Get("Allow"))
+			}
+		})
+	}
+
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/app/", nil))
+	csp := w.Header().Get("Content-Security-Policy")
+	if !strings.Contains(csp, "img-src 'self' blob:; connect-src 'self' https://tokens.example:8443;") || !strings.Contains(csp, "require-trusted-types-for 'script'") {
+		t.Errorf("dashboard CSP = %s", csp)
+	}
+	if strings.Contains(csp, "'unsafe") || strings.Contains(csp, "*") {
+		t.Errorf("dashboard CSP is too broad: %s", csp)
+	}
+	etag := w.Header().Get("ETag")
+	r := httptest.NewRequest(http.MethodGet, "/app/", nil)
+	r.Header.Set("If-None-Match", etag)
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if etag == "" || w.Code != http.StatusNotModified {
+		t.Fatalf("conditional dashboard index status = %d", w.Code)
+	}
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodHead, "/app/assets/app.js", nil))
+	if w.Code != http.StatusOK || w.Body.Len() != 0 {
+		t.Fatalf("HEAD status=%d body=%q", w.Code, w.Body.String())
+	}
+}
+
+func TestUIHandlerCSPDoesNotAllowBlobImages(t *testing.T) {
+	h, err := NewHandler(uiFS(), config.UIConfig{}, config.AuthConfig{Disabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ui/", nil))
+	csp := w.Header().Get("Content-Security-Policy")
+	if !strings.Contains(csp, "img-src 'self'; connect-src 'self';") || strings.Contains(csp, "blob:") {
+		t.Fatalf("admin UI CSP = %s", csp)
+	}
+}
+
+func TestDashboardConfigJSONHasNoWritesOrSecrets(t *testing.T) {
+	auth := config.AuthConfig{Issuer: "https://issuer.example", Audience: "api", AdminRole: "secret-role", Claims: config.ClaimsConfig{Roles: "claims-roles"}}
+	h, err := NewDashboardHandler(dashboardFS(), dashboardConfig(), auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/app/config.json", nil))
+	var got map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"auth_disabled", "issuer", "client_id", "authorization_url", "token_url", "scopes", "audience", "audience_parameter"}
+	for _, key := range want {
+		if _, ok := got[key]; !ok {
+			t.Errorf("missing config key %q", key)
+		}
+	}
+	if len(got) != len(want) || strings.Contains(w.Body.String(), "writes") || strings.Contains(w.Body.String(), "secret-role") || strings.Contains(w.Body.String(), "claims-roles") {
+		t.Fatalf("unexpected dashboard config: %s", w.Body.String())
+	}
+	if got["client_id"] != "dashboard-client" || got["audience_parameter"] != "resource" || got["audience"] != "api" {
+		t.Fatalf("dashboard config values: %s", w.Body.String())
+	}
+
+	disabled, err := NewDashboardHandler(dashboardFS(), dashboardConfig(), config.AuthConfig{Disabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w = httptest.NewRecorder()
+	disabled.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/app/config.json", nil))
+	if strings.TrimSpace(w.Body.String()) != `{"auth_disabled":true}` {
+		t.Fatalf("disabled dashboard config = %s", w.Body.String())
+	}
+	if strings.Contains(w.Header().Get("Content-Security-Policy"), "connect-src 'self' ") {
+		t.Fatalf("disabled dashboard CSP contains external origin: %s", w.Header().Get("Content-Security-Policy"))
+	}
+}
+
+func TestNewDashboardHandlerRequiresIndexAndSafeTokenOrigin(t *testing.T) {
+	if _, err := NewDashboardHandler(fstest.MapFS{}, config.DashboardConfig{}, config.AuthConfig{Disabled: true}); err == nil {
+		t.Fatal("expected missing index error")
+	}
+	for _, tokenURL := range []string{"https://a;script-src */token", "https://[::1]/token", "https://host.example:0/token"} {
+		dash := config.DashboardConfig{TokenURL: tokenURL}
+		_, err := NewDashboardHandler(dashboardFS(), dash, config.AuthConfig{Issuer: "https://issuer.example", Audience: "api"})
+		if err == nil || !strings.Contains(err.Error(), "dashboard") {
+			t.Errorf("token URL %q error = %v, want dashboard origin error", tokenURL, err)
+		}
+	}
+}
+
+func TestDashboardAssetsMatchBuildOutput(t *testing.T) {
+	_, ok := DashboardAssets()
+	_, err := os.Stat("dist-app/index.html")
+	if ok != (err == nil) {
+		t.Fatalf("DashboardAssets() present = %v, but dist-app/index.html on disk: %v", ok, err)
 	}
 }
