@@ -41,6 +41,10 @@ func run(ctx context.Context, c config.Config, version string, ready func(data, 
 	if err := requireUIAssets(c.UI.Enabled, uiIncluded); err != nil {
 		return err
 	}
+	dashboardAssets, dashboardIncluded := adminui.DashboardAssets()
+	if err := requireDashboardAssets(c.Dashboard.Enabled, dashboardIncluded); err != nil {
+		return err
+	}
 	if err := c.Validate(); err != nil {
 		return err
 	}
@@ -49,6 +53,13 @@ func run(ctx context.Context, c config.Config, version string, ready func(data, 
 		uiHandler, err = adminui.NewHandler(assets, c.UI, c.Auth)
 		if err != nil {
 			return fmt.Errorf("initialize admin UI: %w", err)
+		}
+	}
+	var dashboardHandler http.Handler
+	if c.Dashboard.Enabled {
+		dashboardHandler, err = adminui.NewDashboardHandler(dashboardAssets, c.Dashboard, c.Auth)
+		if err != nil {
+			return fmt.Errorf("initialize content dashboard: %w", err)
 		}
 	}
 	var keys *secrets.Keyring
@@ -160,6 +171,7 @@ func run(ctx context.Context, c config.Config, version string, ready func(data, 
 		}
 		dataHandler = withMCP(dataHandler, c, tokens, limiter, sink, cat, version)
 	}
+	dataHandler = withDashboard(c, dashboardHandler, dataHandler)
 	reloadJWKS := func(ctx context.Context) error {
 		if tokens != nil {
 			return auth.ReloadAll(ctx, verifier, tokens)
@@ -228,6 +240,32 @@ func requireUIAssets(enabled, included bool) error {
 		return fmt.Errorf("ui.enabled is true but the admin UI is not included in this binary; run task build")
 	}
 	return nil
+}
+
+func requireDashboardAssets(enabled, included bool) error {
+	if enabled && !included {
+		return fmt.Errorf("dashboard.enabled is true but the content dashboard is not included in this binary; build its assets into internal/adminui/dist-app and rebuild")
+	}
+	return nil
+}
+
+// withDashboard serves the content dashboard under /app on the data listener. Its files
+// need no token; every other path reaches data unchanged.
+func withDashboard(c config.Config, dashboard, data http.Handler) http.Handler {
+	if !c.Dashboard.Enabled {
+		return data
+	}
+	return routeDashboard(dashboard, data)
+}
+
+func routeDashboard(dashboard, data http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/app" || strings.HasPrefix(r.URL.Path, "/app/") {
+			dashboard.ServeHTTP(w, r)
+			return
+		}
+		data.ServeHTTP(w, r)
+	})
 }
 
 func startWebhookWorker(ctx context.Context, db *sqlite.DB, cat *catalog.Catalog) func() {

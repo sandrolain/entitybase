@@ -522,3 +522,145 @@ func TestSecretsKeyFileConfig(t *testing.T) {
 		t.Fatal("expected unknown secrets field error")
 	}
 }
+
+func TestDashboardConfigDefaults(t *testing.T) {
+	d := Defaults().Dashboard
+	if d.Enabled || d.ClientID != "" || d.AuthorizationURL != "" || d.TokenURL != "" || d.AudienceParameter != "audience" || !reflect.DeepEqual(d.Scopes, []string{"openid"}) {
+		t.Fatalf("unexpected dashboard defaults: %#v", d)
+	}
+}
+
+func TestDashboardConfigYAMLAndEnvironment(t *testing.T) {
+	t.Setenv("ENTITYBASE_AUTH_DISABLED", "true")
+	p := filepath.Join(t.TempDir(), "dashboard.yaml")
+	if err := os.WriteFile(p, []byte("dashboard:\n  enabled: true\n  client_id: yaml-client\n  authorization_url: https://issuer.example/authorize\n  token_url: https://issuer.example/token\n  scopes: [openid, profile]\n  audience_parameter: resource\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Dashboard.Enabled || c.Dashboard.ClientID != "yaml-client" || c.Dashboard.AuthorizationURL != "https://issuer.example/authorize" || c.Dashboard.TokenURL != "https://issuer.example/token" || !reflect.DeepEqual(c.Dashboard.Scopes, []string{"openid", "profile"}) || c.Dashboard.AudienceParameter != "resource" {
+		t.Fatalf("unexpected dashboard YAML: %#v", c.Dashboard)
+	}
+	if c.UI.Enabled || c.UI.ClientID != "" {
+		t.Fatalf("dashboard YAML changed the ui section: %#v", c.UI)
+	}
+	for key, value := range map[string]string{"ENABLED": "false", "CLIENT_ID": "env-client", "AUTHORIZATION_URL": "http://localhost/authorize", "TOKEN_URL": "https://login.example/token", "SCOPES": "openid,email", "AUDIENCE_PARAMETER": ""} {
+		t.Setenv("ENTITYBASE_DASHBOARD_"+key, value)
+	}
+	c, err = Load(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Dashboard.Enabled || c.Dashboard.ClientID != "env-client" || c.Dashboard.AuthorizationURL != "http://localhost/authorize" || c.Dashboard.TokenURL != "https://login.example/token" || !reflect.DeepEqual(c.Dashboard.Scopes, []string{"openid", "email"}) || c.Dashboard.AudienceParameter != "" {
+		t.Fatalf("unexpected dashboard environment overrides: %#v", c.Dashboard)
+	}
+}
+
+func TestDashboardConfigRejectsWrites(t *testing.T) {
+	t.Setenv("ENTITYBASE_AUTH_DISABLED", "true")
+	p := filepath.Join(t.TempDir(), "dashboard.yaml")
+	if err := os.WriteFile(p, []byte("dashboard:\n  enabled: true\n  writes: true\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(p); err == nil {
+		t.Fatal("dashboard.writes must not be a known setting")
+	}
+}
+
+func TestDashboardEnabledEnvironmentRejectsInvalidBoolean(t *testing.T) {
+	t.Setenv("ENTITYBASE_AUTH_DISABLED", "true")
+	t.Setenv("ENTITYBASE_DASHBOARD_ENABLED", "maybe")
+	_, err := Load("")
+	if err == nil || !strings.Contains(err.Error(), "DASHBOARD_ENABLED") {
+		t.Fatalf("invalid dashboard enabled error = %v", err)
+	}
+}
+
+func TestDashboardConfigValidation(t *testing.T) {
+	base := Defaults()
+	base.Auth.Disabled = true
+	base.Dashboard.Enabled = true
+	for _, value := range []string{"invalid", "Audience", "audiences"} {
+		c := base
+		c.Dashboard.AudienceParameter = value
+		err := c.Validate()
+		if err == nil || !strings.HasPrefix(err.Error(), "dashboard.audience_parameter") {
+			t.Errorf("audience_parameter %q error = %v, want dashboard.audience_parameter", value, err)
+		}
+	}
+	for _, scopes := range [][]string{nil, {}, {"profile"}, {"openid", ""}, {"openid profile"}, {"openid\tprofile"}} {
+		c := base
+		c.Dashboard.Scopes = scopes
+		err := c.Validate()
+		if err == nil || !strings.HasPrefix(err.Error(), "dashboard.scopes") {
+			t.Errorf("scopes %#v error = %v, want dashboard.scopes", scopes, err)
+		}
+	}
+	c := Defaults()
+	c.Auth.Disabled = true
+	c.Dashboard = DashboardConfig{ClientID: "", AuthorizationURL: "", TokenURL: "", Scopes: []string{""}, AudienceParameter: "bad"}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("disabled dashboard with incomplete settings: %v", err)
+	}
+	c = base
+	c.Dashboard.ClientID, c.Dashboard.AuthorizationURL, c.Dashboard.TokenURL = "", "", ""
+	if err := c.Validate(); err != nil {
+		t.Fatalf("disabled auth should not require dashboard login settings: %v", err)
+	}
+
+	c = Defaults()
+	c.Dashboard.Enabled = true
+	c.Dashboard.ClientID = "client"
+	c.Dashboard.AuthorizationURL = "https://issuer.example/authorize"
+	c.Dashboard.TokenURL = "https://issuer.example/token"
+	c.Auth.Issuer, c.Auth.Audience, c.Auth.AdminRole, c.Auth.JWKSURL = "https://issuer.example", "entitybase", "admin", "https://issuer.example/jwks"
+	if err := c.Validate(); err != nil {
+		t.Fatalf("valid dashboard login: %v", err)
+	}
+	for _, tc := range []struct {
+		name, prefix string
+		edit         func(*DashboardConfig)
+	}{
+		{"client id", "dashboard.client_id", func(d *DashboardConfig) { d.ClientID = " " }},
+		{"missing authorization URL", "dashboard.authorization_url", func(d *DashboardConfig) { d.AuthorizationURL = "" }},
+		{"authorization URL insecure", "dashboard.authorization_url", func(d *DashboardConfig) { d.AuthorizationURL = "http://issuer.example/auth" }},
+		{"missing token URL", "dashboard.token_url", func(d *DashboardConfig) { d.TokenURL = "" }},
+		{"token URL fragment", "dashboard.token_url", func(d *DashboardConfig) { d.TokenURL = "https://issuer.example/token#fragment" }},
+		{"token URL IPv6", "dashboard.token_url", func(d *DashboardConfig) { d.TokenURL = "https://[::1]/token" }},
+		{"token URL port", "dashboard.token_url", func(d *DashboardConfig) { d.TokenURL = "https://host.example:0/token" }},
+		{"scopes", "dashboard.scopes", func(d *DashboardConfig) { d.Scopes = []string{"profile"} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := c
+			tc.edit(&cfg.Dashboard)
+			err := cfg.Validate()
+			if err == nil || !strings.HasPrefix(err.Error(), tc.prefix) {
+				t.Fatalf("error = %v, want prefix %q", err, tc.prefix)
+			}
+		})
+	}
+	if _, err := (DashboardConfig{TokenURL: "https://[::1]/token"}).TokenOrigin(); err == nil || !strings.Contains(err.Error(), "dashboard") || !strings.Contains(err.Error(), "localhost") {
+		t.Errorf("dashboard token origin error = %v, want dashboard and localhost", err)
+	}
+}
+
+func TestUIErrorsNameTheUISection(t *testing.T) {
+	c := Defaults()
+	c.Auth.Disabled = true
+	c.UI.Enabled = true
+	c.UI.AudienceParameter = "bad"
+	if err := c.Validate(); err == nil || err.Error() != "ui.audience_parameter must be audience, resource, or empty" {
+		t.Fatalf("ui error = %v", err)
+	}
+	c.UI.AudienceParameter = "audience"
+	c.Auth.Disabled = false
+	c.Auth.Issuer, c.Auth.Audience, c.Auth.AdminRole, c.Auth.JWKSURL = "https://issuer.example", "entitybase", "admin", "https://issuer.example/jwks"
+	c.UI.ClientID = "client"
+	c.UI.AuthorizationURL = "https://issuer.example/authorize"
+	c.UI.TokenURL = "https://[::1]/token"
+	if err := c.Validate(); err == nil || err.Error() != "ui.token_url: invalid UI token URL origin; use localhost instead of an IPv6 literal" {
+		t.Fatalf("ui token error = %v", err)
+	}
+}

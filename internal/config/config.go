@@ -31,6 +31,7 @@ type Config struct {
 	Sync            SyncConfig      `yaml:"sync"`
 	MCP             MCPConfig       `yaml:"mcp"`
 	UI              UIConfig        `yaml:"ui"`
+	Dashboard       DashboardConfig `yaml:"dashboard"`
 	Secrets         SecretsConfig   `yaml:"secrets"`
 }
 
@@ -51,28 +52,118 @@ type UIConfig struct {
 	AudienceParameter string   `yaml:"audience_parameter"`
 }
 
+// login returns the OIDC settings of the admin console, validated as "ui".
+func (c UIConfig) login() browserLogin {
+	return browserLogin{section: "ui", label: "UI", clientID: c.ClientID, authorizationURL: c.AuthorizationURL, tokenURL: c.TokenURL, scopes: c.Scopes, audienceParameter: c.AudienceParameter}
+}
+
 // TokenOrigin returns the token endpoint origin allowed by the UI CSP.
 func (c UIConfig) TokenOrigin() (string, error) {
-	u, err := url.Parse(c.TokenURL)
+	return tokenOrigin(c.TokenURL, "UI")
+}
+
+// DashboardConfig controls the optional content dashboard served under /app on the data listener.
+// It takes the same login settings as the admin console, without the writes switch.
+type DashboardConfig struct {
+	Enabled           bool     `yaml:"enabled"`
+	ClientID          string   `yaml:"client_id"`
+	AuthorizationURL  string   `yaml:"authorization_url"`
+	TokenURL          string   `yaml:"token_url"`
+	Scopes            []string `yaml:"scopes"`
+	AudienceParameter string   `yaml:"audience_parameter"`
+}
+
+// login returns the OIDC settings of the dashboard, validated as "dashboard".
+func (c DashboardConfig) login() browserLogin {
+	return browserLogin{section: "dashboard", label: "dashboard", clientID: c.ClientID, authorizationURL: c.AuthorizationURL, tokenURL: c.TokenURL, scopes: c.Scopes, audienceParameter: c.AudienceParameter}
+}
+
+// TokenOrigin returns the token endpoint origin allowed by the dashboard CSP.
+func (c DashboardConfig) TokenOrigin() (string, error) {
+	return tokenOrigin(c.TokenURL, "dashboard")
+}
+
+// browserLogin holds the OIDC settings shared by the browser apps. section names the
+// configuration section in errors, and label names it in token origin errors.
+type browserLogin struct {
+	section, label    string
+	clientID          string
+	authorizationURL  string
+	tokenURL          string
+	scopes            []string
+	audienceParameter string
+}
+
+// validate checks the settings of an enabled browser app. Login settings are
+// only required when authentication is enabled.
+func (l browserLogin) validate(authDisabled bool) error {
+	if l.audienceParameter != "" && l.audienceParameter != "audience" && l.audienceParameter != "resource" {
+		return fmt.Errorf("%s.audience_parameter must be audience, resource, or empty", l.section)
+	}
+	if !validLoginScopes(l.scopes) {
+		return fmt.Errorf("%s.scopes must include openid and contain valid scopes", l.section)
+	}
+	if authDisabled {
+		return nil
+	}
+	if strings.TrimSpace(l.clientID) == "" {
+		return fmt.Errorf("%s.client_id is required when authentication is enabled", l.section)
+	}
+	if secure, valid := validateSecureURL(l.authorizationURL); !valid || !secure {
+		return fmt.Errorf("%s.authorization_url is invalid", l.section)
+	}
+	if secure, valid := validateSecureURL(l.tokenURL); !valid || !secure {
+		return fmt.Errorf("%s.token_url is invalid", l.section)
+	}
+	if _, err := tokenOrigin(l.tokenURL, l.label); err != nil {
+		return fmt.Errorf("%s.token_url: %w", l.section, err)
+	}
+	return nil
+}
+
+// validLoginScopes reports whether scopes are non-empty, contain openid, and contain no
+// empty scope or scope with spaces or control characters.
+func validLoginScopes(scopes []string) bool {
+	hasOpenID := false
+	for _, scope := range scopes {
+		if scope == "openid" {
+			hasOpenID = true
+		}
+		if scope == "" {
+			return false
+		}
+		for _, r := range scope {
+			if unicode.IsSpace(r) || unicode.IsControl(r) {
+				return false
+			}
+		}
+	}
+	return hasOpenID
+}
+
+// tokenOrigin returns the origin of a token endpoint for a CSP connect-src. label names
+// the configuration section in the error messages.
+func tokenOrigin(raw, label string) (string, error) {
+	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Opaque != "" {
-		return "", fmt.Errorf("invalid UI token URL origin")
+		return "", fmt.Errorf("invalid %s token URL origin", label)
 	}
 	host := u.Hostname()
 	if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
-		return "", fmt.Errorf("invalid UI token URL origin; use localhost instead of an IPv6 literal")
+		return "", fmt.Errorf("invalid %s token URL origin; use localhost instead of an IPv6 literal", label)
 	}
 	const allowed = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-"
 	if strings.Trim(host, allowed) != "" {
-		return "", fmt.Errorf("invalid UI token URL origin")
+		return "", fmt.Errorf("invalid %s token URL origin", label)
 	}
 	port := u.Port()
 	if strings.Contains(u.Host, ":") && port == "" {
-		return "", fmt.Errorf("invalid UI token URL port")
+		return "", fmt.Errorf("invalid %s token URL port", label)
 	}
 	if port != "" {
 		n, err := strconv.Atoi(port)
 		if err != nil || n < 1 || n > 65535 || strings.Trim(port, "0123456789") != "" {
-			return "", fmt.Errorf("invalid UI token URL port")
+			return "", fmt.Errorf("invalid %s token URL port", label)
 		}
 	}
 	origin := u.Scheme + "://" + host
@@ -118,7 +209,7 @@ type TelemetryConfig struct {
 }
 
 func Defaults() Config {
-	return Config{DataAddress: "127.0.0.1:8080", AdminAddress: "127.0.0.1:8081", DataDir: "./data", BusyTimeout: 5 * time.Second, Synchronous: "NORMAL", ReadPoolSize: 4, ShutdownTimeout: 10 * time.Second, MaxBodySize: 10 << 20, Files: FilesConfig{MaxSize: 100 << 20, MinFree: 1 << 30}, Telemetry: TelemetryConfig{Headers: map[string]string{}}, Auth: DefaultAuthConfig(), RateLimit: RateLimitConfig{RequestsPerSecond: 20, Burst: 40}, Sync: SyncConfig{TombstoneRetention: 720 * time.Hour}, MCP: MCPConfig{Scopes: []string{"openid", "offline_access"}}, UI: UIConfig{Scopes: []string{"openid"}, AudienceParameter: "audience"}}
+	return Config{DataAddress: "127.0.0.1:8080", AdminAddress: "127.0.0.1:8081", DataDir: "./data", BusyTimeout: 5 * time.Second, Synchronous: "NORMAL", ReadPoolSize: 4, ShutdownTimeout: 10 * time.Second, MaxBodySize: 10 << 20, Files: FilesConfig{MaxSize: 100 << 20, MinFree: 1 << 30}, Telemetry: TelemetryConfig{Headers: map[string]string{}}, Auth: DefaultAuthConfig(), RateLimit: RateLimitConfig{RequestsPerSecond: 20, Burst: 40}, Sync: SyncConfig{TombstoneRetention: 720 * time.Hour}, MCP: MCPConfig{Scopes: []string{"openid", "offline_access"}}, UI: UIConfig{Scopes: []string{"openid"}, AudienceParameter: "audience"}, Dashboard: DashboardConfig{Scopes: []string{"openid"}, AudienceParameter: "audience"}}
 }
 
 // Load reads an optional YAML file, applies ENTITYBASE_* overrides, and validates the result.
@@ -182,13 +273,16 @@ func Load(path string) (Config, error) {
 	if v, ok := os.LookupEnv("ENTITYBASE_MCP_SCOPES"); ok {
 		c.MCP.Scopes = splitList(v)
 	}
-	for key, dst := range map[string]*string{"UI_CLIENT_ID": &c.UI.ClientID, "UI_AUTHORIZATION_URL": &c.UI.AuthorizationURL, "UI_TOKEN_URL": &c.UI.TokenURL, "UI_AUDIENCE_PARAMETER": &c.UI.AudienceParameter} {
+	for key, dst := range map[string]*string{"UI_CLIENT_ID": &c.UI.ClientID, "UI_AUTHORIZATION_URL": &c.UI.AuthorizationURL, "UI_TOKEN_URL": &c.UI.TokenURL, "UI_AUDIENCE_PARAMETER": &c.UI.AudienceParameter, "DASHBOARD_CLIENT_ID": &c.Dashboard.ClientID, "DASHBOARD_AUTHORIZATION_URL": &c.Dashboard.AuthorizationURL, "DASHBOARD_TOKEN_URL": &c.Dashboard.TokenURL, "DASHBOARD_AUDIENCE_PARAMETER": &c.Dashboard.AudienceParameter} {
 		set(key, dst)
 	}
 	if v, ok := os.LookupEnv("ENTITYBASE_UI_SCOPES"); ok {
 		c.UI.Scopes = splitList(v)
 	}
-	for key, dst := range map[string]*bool{"MCP_ENABLED": &c.MCP.Enabled, "MCP_WRITES": &c.MCP.Writes, "UI_ENABLED": &c.UI.Enabled, "UI_WRITES": &c.UI.Writes} {
+	if v, ok := os.LookupEnv("ENTITYBASE_DASHBOARD_SCOPES"); ok {
+		c.Dashboard.Scopes = splitList(v)
+	}
+	for key, dst := range map[string]*bool{"MCP_ENABLED": &c.MCP.Enabled, "MCP_WRITES": &c.MCP.Writes, "UI_ENABLED": &c.UI.Enabled, "UI_WRITES": &c.UI.Writes, "DASHBOARD_ENABLED": &c.Dashboard.Enabled} {
 		if v, ok := os.LookupEnv("ENTITYBASE_" + key); ok {
 			b, err := strconv.ParseBool(v)
 			if err != nil {
@@ -315,42 +409,13 @@ func (c Config) Validate() error {
 		}
 	}
 	if c.UI.Enabled {
-		if c.UI.AudienceParameter != "" && c.UI.AudienceParameter != "audience" && c.UI.AudienceParameter != "resource" {
-			return fmt.Errorf("ui.audience_parameter must be audience, resource, or empty")
+		if err := c.UI.login().validate(c.Auth.Disabled); err != nil {
+			return err
 		}
-		if len(c.UI.Scopes) == 0 {
-			return fmt.Errorf("ui.scopes must include openid and contain valid scopes")
-		}
-		hasOpenID := false
-		for _, scope := range c.UI.Scopes {
-			if scope == "openid" {
-				hasOpenID = true
-			}
-			if scope == "" {
-				return fmt.Errorf("ui.scopes must include openid and contain valid scopes")
-			}
-			for _, r := range scope {
-				if unicode.IsSpace(r) || unicode.IsControl(r) {
-					return fmt.Errorf("ui.scopes must include openid and contain valid scopes")
-				}
-			}
-		}
-		if !hasOpenID {
-			return fmt.Errorf("ui.scopes must include openid and contain valid scopes")
-		}
-		if !c.Auth.Disabled {
-			if strings.TrimSpace(c.UI.ClientID) == "" {
-				return fmt.Errorf("ui.client_id is required when authentication is enabled")
-			}
-			if secure, valid := validateSecureURL(c.UI.AuthorizationURL); !valid || !secure {
-				return fmt.Errorf("ui.authorization_url is invalid")
-			}
-			if secure, valid := validateSecureURL(c.UI.TokenURL); !valid || !secure {
-				return fmt.Errorf("ui.token_url is invalid")
-			}
-			if _, err := c.UI.TokenOrigin(); err != nil {
-				return fmt.Errorf("ui.token_url: %w", err)
-			}
+	}
+	if c.Dashboard.Enabled {
+		if err := c.Dashboard.login().validate(c.Auth.Disabled); err != nil {
+			return err
 		}
 	}
 	return c.Auth.Validate()
