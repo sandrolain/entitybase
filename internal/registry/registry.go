@@ -45,6 +45,28 @@ type Definition struct {
 	Secrets   map[string]SecretField `json:"secrets,omitempty"`
 	Webhooks  []Webhook              `json:"webhooks,omitempty"`
 	Tests     []RuleTest             `json:"tests,omitempty"`
+	Display   *Display               `json:"display,omitempty"`
+}
+
+type Display struct {
+	Label   *string  `json:"label,omitempty"`
+	Title   string   `json:"title,omitempty"`
+	Columns []string `json:"columns,omitempty"`
+	Order   []string `json:"order,omitempty"`
+}
+
+func (d *Display) UnmarshalJSON(data []byte) error {
+	if strings.TrimSpace(string(data)) == "null" {
+		return fmt.Errorf("display must be a non-empty object")
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil || len(fields) == 0 {
+		return fmt.Errorf("display must be a non-empty object")
+	}
+	type display Display
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode((*display)(d))
 }
 
 type Relation struct {
@@ -154,12 +176,18 @@ func Parse(data []byte) (*Entity, error) {
 	if raw == nil {
 		return nil, fmt.Errorf("definition must be an object")
 	}
+	if displayRaw, ok := raw["display"]; ok {
+		var displayFields map[string]json.RawMessage
+		if err := json.Unmarshal(displayRaw, &displayFields); err != nil || len(displayFields) == 0 {
+			return nil, fmt.Errorf("display must be a non-empty object")
+		}
+	}
 	if err := ensureEOF(dec); err != nil {
 		return nil, err
 	}
 	for k := range raw {
 		switch k {
-		case "name", "schema", "defaults", "indexes", "search", "relations", "unique", "query", "rules", "tests", "trash", "files", "secrets", "webhooks":
+		case "name", "schema", "defaults", "indexes", "search", "relations", "unique", "query", "rules", "tests", "trash", "files", "secrets", "webhooks", "display":
 		default:
 			return nil, fmt.Errorf("unknown field %q", k)
 		}
@@ -304,6 +332,9 @@ func Parse(data []byte) (*Entity, error) {
 		return nil, err
 	}
 	if err := validateSecrets(d.Secrets, props, d.Relations, d.Files); err != nil {
+		return nil, err
+	}
+	if err := validateDisplay(d.Display, props, d.Files, d.Secrets); err != nil {
 		return nil, err
 	}
 	if d.Rules.Reveal != nil {

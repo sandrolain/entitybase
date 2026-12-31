@@ -89,6 +89,45 @@ func TestParseCases(t *testing.T) {
 	}
 }
 
+func TestDisplayValidation(t *testing.T) {
+	base := `"name":"items","schema":{"type":"object","properties":{"title":{"type":"string"},"state":{"type":"string"},"count":{"type":"number"},"owner":{"type":"string"}}},"relations":{"owner":{"entity":"users","kind":"one"}}`
+	cases := []struct {
+		name, display string
+		wantErr       bool
+	}{
+		{"label omitted", `{"title":"title"}`, false},
+		{"empty object", `{}`, true},
+		{"null display", `null`, true},
+		{"valid", `{"label":"Tasks","title":"title","columns":["title","owner"],"order":["state","title"]}`, false},
+		{"empty label", `{"label":""}`, true},
+		{"control label", `{"label":"a\nb"}`, true},
+		{"long label", `{"label":"` + strings.Repeat("x", 101) + `"}`, true},
+		{"unknown member", `{"label":"Tasks","other":true}`, true},
+		{"unknown field", `{"label":"Tasks","columns":["missing"]}`, true},
+		{"nested field is not top level", `{"label":"Tasks","columns":["profile.name"]}`, true},
+		{"non string title", `{"label":"Tasks","title":"count"}`, true},
+		{"duplicate column", `{"label":"Tasks","columns":["title","title"]}`, true},
+		{"too many columns", `{"label":"Tasks","columns":["` + strings.Repeat("title,", 10) + `title"]}`, true},
+		{"secret field", `{"label":"Tasks","columns":["token"]}`, true},
+		{"file field", `{"label":"Tasks","columns":["attachment"]}`, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			prefix := base
+			if tc.name == "secret field" {
+				prefix = `"name":"items","schema":{"type":"object","properties":{"title":{"type":"string"}}},"secrets":{"token":{}}`
+			}
+			if tc.name == "file field" {
+				prefix = `"name":"items","schema":{"type":"object","properties":{"title":{"type":"string"}}},"files":{"attachment":{}}`
+			}
+			_, err := Parse([]byte("{" + prefix + `,"display":` + tc.display + `}`))
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("err=%v wantErr=%v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestWebhooks(t *testing.T) {
 	base := `"name":"items","indexes":["remind_at"],"schema":{"type":"object","properties":{"remind_at":{"type":"string","format":"date-time"},"sent":{"type":"boolean"},"title":{"type":"string"}}}`
 	cases := []struct {

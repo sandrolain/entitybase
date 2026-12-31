@@ -317,15 +317,19 @@ func (t *transaction) MatchReference(ctx context.Context, schema store.EntitySch
 }
 
 func (t *transaction) matchRecord(ctx context.Context, schema store.EntitySchema, id string, access *store.Access, old []byte, tenant *string) (bool, error) {
+	return matchRecord(ctx, t.conn, schema, id, access, old, tenant)
+}
+
+func matchRecord(ctx context.Context, q querier, schema store.EntitySchema, id string, access *store.Access, old []byte, tenant *string) (bool, error) {
 	if err := validateSchema(schema); err != nil {
 		return false, err
 	}
 	tbl, _ := table(schema.Name)
-	where, args, err := (compiler{ctx: ctx, db: t.conn}).compileAccess(schema, access, old)
+	where, args, err := (compiler{ctx: ctx, db: q}).compileAccess(schema, access, old)
 	if err != nil {
 		return false, err
 	}
-	if _, err = t.GetEntity(ctx, schema.Name); err != nil {
+	if _, err = getEntity(ctx, q, schema.Name); err != nil {
 		return false, err
 	}
 	if tenant != nil {
@@ -333,7 +337,7 @@ func (t *transaction) matchRecord(ctx context.Context, schema store.EntitySchema
 		args = append(args, *tenant)
 	}
 	var match bool
-	err = t.conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM "+tbl+" WHERE id=? AND ("+where+"))", append([]any{id}, args...)...).Scan(&match)
+	err = q.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM "+tbl+" WHERE id=? AND ("+where+"))", append([]any{id}, args...)...).Scan(&match)
 	return match, mapError(err)
 }
 
@@ -357,6 +361,7 @@ func (d *DB) GetVisibleRecord(ctx context.Context, schema store.EntitySchema, id
 	})
 	return record, err
 }
+
 func (t *transaction) GetVisibleRecord(ctx context.Context, schema store.EntitySchema, id string, access *store.Access) (store.Record, error) {
 	return getVisibleRecord(ctx, t.conn, schema, id, access)
 }

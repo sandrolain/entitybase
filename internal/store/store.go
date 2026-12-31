@@ -241,6 +241,8 @@ type ReadSnapshot interface {
 	ListTrash(context.Context, TrashQuery) (TrashPage, error)
 	GetEntity(context.Context, string) (EntityVersion, error)
 	GetVisibleRecord(context.Context, EntitySchema, string, *Access) (Record, error)
+	// Match reports whether an existing record satisfies access in this snapshot.
+	Match(context.Context, EntitySchema, string, *Access, []byte) (bool, error)
 	GetVisibleRecords(context.Context, EntitySchema, []string, *Access) (map[string]Record, error)
 	Find(context.Context, FindQuery) (Page, error)
 	Explain(context.Context, FindQuery) ([]string, error)

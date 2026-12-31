@@ -97,6 +97,39 @@ func accessTests(t *testing.T, f Factory) {
 			t.Fatalf("tenant round trip %s: %q, %v", r.ID, got.TenantID, err)
 		}
 	}
+	t.Run("snapshot record match", func(t *testing.T) {
+		rule, err := query.ParseRule(`owner = $auth.sub`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		access := &store.Access{Rule: rule, Subject: "alice"}
+		if err := s.ReadSnapshot(ctx, func(view store.ReadSnapshot) error {
+			for _, tc := range []struct {
+				id   string
+				want bool
+			}{{"a", true}, {"b", false}, {"missing", false}} {
+				got, err := view.Match(ctx, schema, tc.id, access, nil)
+				if tc.id == "missing" {
+					if err != nil {
+						return err
+					}
+					if got != tc.want {
+						t.Errorf("match %q=%v, want %v", tc.id, got, tc.want)
+					}
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				if got != tc.want {
+					t.Errorf("match %q=%v, want %v", tc.id, got, tc.want)
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
 	for _, tc := range []struct {
 		name, rule string
 		access     *store.Access

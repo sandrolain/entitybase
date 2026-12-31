@@ -43,16 +43,22 @@ func serviceHandler(maxBody int64, tenantClaim string, sink audit.Sink, blobs *f
 				return
 			}
 			s := service{c: catalogs[0], sink: sink, blobs: blobs, maxFileSize: maxFileSize, minFree: minFree, keys: keys}
+			m.HandleFunc("GET /api/v1/entities", s.listEntities)
 			base := "/api/v1/entities/{entity}"
 			m.HandleFunc("POST "+base, s.handle(s.create))
 			m.HandleFunc("GET "+base, s.handle(s.list))
 			m.HandleFunc("POST "+base+"/query", s.handle(s.list))
 			m.HandleFunc("GET "+base+"/schema", s.handle(s.schema))
+			m.HandleFunc("GET "+base+"/metadata", func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Cache-Control", "no-store")
+				s.handle(s.metadata)(w, r)
+			})
 			m.HandleFunc("GET "+base+"/changes", s.changes(tenantClaim))
 			m.HandleFunc("GET "+base+"/trash", s.listTrash)
 			m.HandleFunc("POST "+base+"/{id}/{a}/{b}", s.postNested)
 			m.HandleFunc("DELETE "+base+"/trash/{id}", s.writeTrash)
 			m.HandleFunc("GET "+base+"/{id}", s.handle(s.get))
+			m.HandleFunc("GET "+base+"/{id}/permissions", s.handle(s.permissions))
 			m.HandleFunc("PUT "+base+"/{id}", s.handle(s.create))
 			m.HandleFunc("PATCH "+base+"/{id}", s.handle(s.patch))
 			m.HandleFunc("DELETE "+base+"/{id}", s.handle(s.remove))

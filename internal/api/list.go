@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -26,6 +28,10 @@ type ListInput struct {
 	// Search orders the results by relevance; Match is words or substring.
 	Search *string `json:"search"`
 	Match  string  `json:"match"`
+}
+
+type listReader interface {
+	Find(context.Context, store.FindQuery) (store.Page, error)
 }
 
 func selectFields(out *Record, fields string) {
@@ -101,12 +107,16 @@ func (s service) list(w http.ResponseWriter, r *http.Request, e catalog.Entry) e
 	ctx := r.Context()
 	var p store.Page
 	var items []Record
-	read := func(view store.ReadSnapshot) error {
+	read := func(view listReader) error {
 		root := e
 		var paths [][]string
 		var expander *recordExpander
 		if len(in.Expand) > 0 {
-			expander = newRecordExpander(r, view, e.Schema.TenantScoped)
+			snapshot, ok := view.(store.ReadSnapshot)
+			if !ok {
+				return errors.New("expand needs a snapshot")
+			}
+			expander = newRecordExpander(r, snapshot, e.Schema.TenantScoped)
 			root, err = expander.root(ctx, e.Version.Name)
 			if err != nil {
 				return err
@@ -163,7 +173,7 @@ func (s service) list(w http.ResponseWriter, r *http.Request, e catalog.Entry) e
 		return nil
 	}
 	if len(in.Expand) > 0 {
-		err = s.c.Store.ReadSnapshot(ctx, read)
+		err = s.c.Store.ReadSnapshot(ctx, func(view store.ReadSnapshot) error { return read(view) })
 	} else {
 		err = read(s.c.Store)
 	}
