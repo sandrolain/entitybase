@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 
 	"github.com/sandrolain/entitybase/internal/query"
@@ -24,39 +25,49 @@ func JSON(w http.ResponseWriter, status int, v any) {
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }
-func Error(w http.ResponseWriter, r *http.Request, err error) {
+func Error(w http.ResponseWriter, r *http.Request, err error) { ErrorWith(w, r, err, nil) }
+
+// ErrorWith adds members to the problem of an error.
+func ErrorWith(w http.ResponseWriter, r *http.Request, err error, members map[string]any) {
+	status, title, details := problem(r, err)
+	var fail *Failure
+	if len(members) == 0 && details == nil && !errors.As(err, &fail) {
+		WriteProblem(w, status, title)
+		return
+	}
+	body := map[string]any{"type": "about:blank", "status": status, "title": title}
+	maps.Copy(body, details)
+	maps.Copy(body, members)
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+func problem(r *http.Request, err error) (int, string, map[string]any) {
 	var fail *Failure
 	var qe *query.Error
 	var tooLarge *http.MaxBytesError
 	var unique *store.UniqueViolation
 	switch {
 	case errors.As(err, &fail):
-		body := map[string]any{"type": "about:blank", "status": fail.Code, "title": fail.Message}
-		for k, v := range fail.Details {
-			body[k] = v
-		}
-		w.Header().Set("Content-Type", "application/problem+json")
-		w.WriteHeader(fail.Code)
-		_ = json.NewEncoder(w).Encode(body)
+		return fail.Code, fail.Message, fail.Details
 	case errors.As(err, &unique):
-		w.Header().Set("Content-Type", "application/problem+json")
-		w.WriteHeader(http.StatusConflict)
-		_ = json.NewEncoder(w).Encode(map[string]any{"type": "about:blank", "status": http.StatusConflict, "title": "Unique constraint violation", "fields": unique.Fields})
+		return http.StatusConflict, "Unique constraint violation", map[string]any{"fields": unique.Fields}
 	case errors.Is(err, store.ErrNotFound):
-		WriteProblem(w, 404, "Not Found")
+		return 404, "Not Found", nil
 	case errors.Is(err, store.ErrGone):
-		WriteProblem(w, 410, "Gone")
+		return 410, "Gone", nil
 	case errors.Is(err, store.ErrConflict), errors.Is(err, store.ErrReferenced):
-		WriteProblem(w, 409, "Conflict")
+		return 409, "Conflict", nil
 	case errors.Is(err, store.ErrInvalidRelation):
-		WriteProblem(w, 422, err.Error())
+		return 422, err.Error(), nil
 	case errors.Is(err, store.ErrInvalidCursor), errors.Is(err, store.ErrInvalidSearch), errors.As(err, &qe):
-		WriteProblem(w, 400, err.Error())
+		return 400, err.Error(), nil
 	case errors.As(err, &tooLarge):
-		WriteProblem(w, 413, "Request Entity Too Large")
+		return 413, "Request Entity Too Large", nil
 	default:
 		slog.ErrorContext(r.Context(), "request failed", "error", err)
-		WriteProblem(w, 500, "Internal Server Error")
+		return 500, "Internal Server Error", nil
 	}
 }
 func Decode(rd io.Reader, v any) error {

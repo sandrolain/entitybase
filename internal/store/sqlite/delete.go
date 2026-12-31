@@ -13,7 +13,7 @@ import (
 	"github.com/sandrolain/entitybase/internal/store"
 )
 
-const deleteRecordLimit = 10000
+const deleteRecordLimit = store.DeleteRecordLimit
 
 type deleteKey struct{ entity, id string }
 
@@ -149,6 +149,10 @@ func (t *transaction) DeleteRecord(ctx context.Context, schema store.EntitySchem
 		tenant = &old.TenantID
 	}
 
+	budget := store.DeleteBudget(ctx)
+	if *budget < 1 {
+		return store.ErrConflict
+	}
 	root := deleteKey{entity, id}
 	pending := []deleteKey{root}
 	visited := map[deleteKey]bool{root: true}
@@ -156,7 +160,7 @@ func (t *transaction) DeleteRecord(ctx context.Context, schema store.EntitySchem
 		if visited[key] {
 			return nil
 		}
-		if len(pending) == deleteRecordLimit {
+		if len(pending) == *budget {
 			return store.ErrConflict
 		}
 		visited[key] = true
@@ -178,6 +182,7 @@ func (t *transaction) DeleteRecord(ctx context.Context, schema store.EntitySchem
 	}); err != nil {
 		return err
 	}
+	*budget -= len(pending)
 	now := time.Now()
 	var expiry any
 	var group string

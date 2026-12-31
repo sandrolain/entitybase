@@ -59,6 +59,58 @@ func BenchmarkDataAPI(b *testing.B) {
 		}
 	})
 
+	b.Run("batch_create_100", func(b *testing.B) {
+		f, _ := benchFixture(b, benchdata.Entity)
+		operations := make([]string, 100)
+		for i := range operations {
+			operations[i] = `{"op":"create","entity":"bench_items","data":{"owner":"alice","group":1,"title":"created","body":"created body","rank":1,"tags":["new"]}}`
+		}
+		body := `{"operations":[` + strings.Join(operations, ",") + `]}`
+		b.ReportAllocs()
+		for b.Loop() {
+			w := benchRequest(b, f, f.data, "owner", http.MethodPost, "/api/v1/batch", body, "")
+			var result struct{ Results []any }
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result.Results) != 100 {
+				b.Fatalf("batch create response: status=%d body=%s", w.Code, w.Body.String())
+			}
+		}
+	})
+
+	b.Run("batch_update_100", func(b *testing.B) {
+		f, records := benchFixture(b, benchdata.Entity)
+		ids := make([]string, 0, 100)
+		for _, record := range records {
+			var data map[string]any
+			if err := json.Unmarshal(record.Data, &data); err != nil {
+				b.Fatal(err)
+			}
+			if data["owner"] == "alice" {
+				ids = append(ids, record.ID)
+				if len(ids) == 100 {
+					break
+				}
+			}
+		}
+		if len(ids) != 100 {
+			b.Fatalf("got %d update records, want 100", len(ids))
+		}
+		revision := 1
+		b.ReportAllocs()
+		for b.Loop() {
+			operations := make([]string, len(ids))
+			for i, id := range ids {
+				operations[i] = fmt.Sprintf(`{"op":"update","entity":"bench_items","id":%q,"if_match":%d,"merge":{"rank":%d}}`, id, revision, revision+1)
+			}
+			body := `{"operations":[` + strings.Join(operations, ",") + `]}`
+			w := benchRequest(b, f, f.data, "owner", http.MethodPost, "/api/v1/batch", body, "")
+			var result struct{ Results []any }
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result.Results) != 100 {
+				b.Fatalf("batch update response: status=%d body=%s", w.Code, w.Body.String())
+			}
+			revision++
+		}
+	})
+
 	b.Run("patch_merge", func(b *testing.B) {
 		f, records := benchFixture(b, benchdata.Entity)
 		path := benchBase + "/" + records[0].ID

@@ -45,6 +45,7 @@ func serviceHandler(maxBody int64, tenantClaim string, sink audit.Sink, blobs *f
 			s := service{c: catalogs[0], sink: sink, blobs: blobs, maxFileSize: maxFileSize, minFree: minFree, keys: keys}
 			m.HandleFunc("GET /api/v1/entities", s.listEntities)
 			base := "/api/v1/entities/{entity}"
+			m.HandleFunc("POST /api/v1/batch", s.batch)
 			m.HandleFunc("POST "+base, s.handle(s.create))
 			m.HandleFunc("GET "+base, s.handle(s.list))
 			m.HandleFunc("POST "+base+"/query", s.handle(s.list))
@@ -162,6 +163,14 @@ func (s service) denied(w http.ResponseWriter, r *http.Request) error {
 	return deniedSink(w, r, s.sink, entity)
 }
 func deniedSink(w http.ResponseWriter, r *http.Request, sink audit.Sink, entities ...string) error {
+	entity := ""
+	if len(entities) > 0 {
+		entity = entities[0]
+	}
+	return deniedOn(w, r, sink, r.URL.Path, entity, deniedOperation(r))
+}
+
+func deniedOn(w http.ResponseWriter, r *http.Request, sink audit.Sink, path, entity, operation string) error {
 	id, ok := auth.FromContext(r.Context())
 	status := http.StatusForbidden
 	if sink != nil {
@@ -171,12 +180,12 @@ func deniedSink(w http.ResponseWriter, r *http.Request, sink audit.Sink, entitie
 		} else {
 			status = http.StatusUnauthorized
 		}
-		sink.Record(audit.Entry("access_denied", actor, r.Method, r.URL.Path, status))
+		sink.Record(audit.Entry("access_denied", actor, r.Method, path, status))
 	} else if !ok {
 		status = http.StatusUnauthorized
 	}
-	if len(entities) > 0 && entities[0] != "" {
-		telemetry.RecordAccessDenied(r.Context(), entities[0], deniedOperation(r), status)
+	if entity != "" {
+		telemetry.RecordAccessDenied(r.Context(), entity, operation, status)
 	}
 	if !ok {
 		w.Header().Set("WWW-Authenticate", "Bearer")
@@ -246,6 +255,18 @@ func schemaAllowed(r *http.Request, e catalog.Entry) bool {
 }
 
 func (s service) auditRecordDenial(r *http.Request, err error) {
+	s.auditDenial(r, err, r.PathValue("entity"), deniedOperation(r), r.PathValue("id") != "")
+}
+
+// deniedPath names the target of a request whose path does not.
+func deniedPath(r *http.Request, entity, operation string) string {
+	if r.PathValue("entity") != "" {
+		return r.URL.Path
+	}
+	return r.URL.Path + " " + operation + " " + entity
+}
+
+func (s service) auditDenial(r *http.Request, err error, entity, operation string, record bool) {
 	if auth.Disabled(r.Context()) {
 		return
 	}
@@ -253,7 +274,7 @@ func (s service) auditRecordDenial(r *http.Request, err error) {
 	var denial *recordDenial
 	if errors.As(err, &denial) {
 		status = http.StatusForbidden
-	} else if r.PathValue("id") != "" && errors.Is(err, store.ErrNotFound) {
+	} else if record && errors.Is(err, store.ErrNotFound) {
 		status = http.StatusNotFound
 	}
 	if status != 0 {
@@ -262,10 +283,10 @@ func (s service) auditRecordDenial(r *http.Request, err error) {
 			actor = id.Subject
 		}
 		if s.sink != nil {
-			s.sink.Record(audit.Entry("access_denied", actor, r.Method, r.URL.Path, status))
+			s.sink.Record(audit.Entry("access_denied", actor, r.Method, deniedPath(r, entity, operation), status))
 		}
-		if _, ok := s.c.Get(r.PathValue("entity")); ok {
-			telemetry.RecordAccessDenied(r.Context(), r.PathValue("entity"), deniedOperation(r), status)
+		if _, ok := s.c.Get(entity); ok {
+			telemetry.RecordAccessDenied(r.Context(), entity, operation, status)
 		}
 	}
 }

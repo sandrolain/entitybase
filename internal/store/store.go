@@ -8,6 +8,26 @@ import (
 	"github.com/sandrolain/entitybase/internal/query"
 )
 
+// DeleteRecordLimit counts the records that one write can delete, cascades included.
+const DeleteRecordLimit = 10000
+
+type deleteBudgetKey struct{}
+
+// WithDeleteBudget makes all the deletes of a context share one limit.
+func WithDeleteBudget(ctx context.Context) context.Context {
+	left := DeleteRecordLimit
+	return context.WithValue(ctx, deleteBudgetKey{}, &left)
+}
+
+// DeleteBudget returns the records that can still be deleted.
+func DeleteBudget(ctx context.Context) *int {
+	if left, ok := ctx.Value(deleteBudgetKey{}).(*int); ok {
+		return left
+	}
+	left := DeleteRecordLimit
+	return &left
+}
+
 var (
 	ErrNotFound      = errors.New("not found")
 	ErrGone          = errors.New("gone")

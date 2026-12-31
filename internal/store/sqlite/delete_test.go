@@ -109,6 +109,47 @@ func TestDeleteCascadeLimit(t *testing.T) {
 	}
 }
 
+func TestDeleteBudgetIsSharedAcrossBatchOperations(t *testing.T) {
+	ctx := store.WithDeleteBudget(context.Background())
+	budget := store.DeleteBudget(ctx)
+	*budget = store.DeleteRecordLimit
+	db := factory(t)
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.WithTx(ctx, func(tx store.Tx) error {
+		if err := publishDeleteNodes(ctx, tx, false, "cascade"); err != nil {
+			return err
+		}
+		for i := range store.DeleteRecordLimit + 1 {
+			if err := tx.InsertRecord(ctx, "nodes", store.Record{ID: fmt.Sprint(i), Data: []byte(`{}`)}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.WithTx(ctx, func(tx store.Tx) error {
+		for i := range store.DeleteRecordLimit + 1 {
+			if err := tx.DeleteRecord(ctx, store.EntitySchema{Name: "nodes"}, fmt.Sprint(i), 1); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("expected shared budget conflict, got %v", err)
+	}
+	if err := db.WithTx(context.Background(), func(tx store.Tx) error {
+		for _, id := range []string{"0", fmt.Sprint(store.DeleteRecordLimit)} {
+			if _, err := tx.GetRecord(context.Background(), "nodes", id); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("failed batch was not rolled back: %v", err)
+	}
+}
+
 func TestDeleteCascadeRollback(t *testing.T) {
 	ctx := context.Background()
 	db := factory(t)

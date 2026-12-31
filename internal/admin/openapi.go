@@ -195,6 +195,7 @@ func register(m *http.ServeMux, st store.Store, c *catalog.Catalog, verifier *au
 		entityItem := map[string]any{"type": "object", "properties": map[string]any{"name": map[string]any{"type": "string"}, "label": map[string]any{"type": "string"}, "operations": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}}}
 		entityList := map[string]any{"type": "object", "properties": map[string]any{"items": map[string]any{"type": "array", "items": entityItem}}}
 		paths["/api/v1/entities"] = map[string]any{"get": map[string]any{"operationId": "listAccessibleEntities", "responses": map[string]any{"200": map[string]any{"description": "Entities with at least one available operation", "content": map[string]any{"application/json": map[string]any{"schema": entityList}}}}}}
+		paths["/api/v1/batch"] = map[string]any{"post": describeBatch()}
 		paths["/_admin/v1/jwks/reload"] = map[string]any{"post": map[string]any{"operationId": "reloadJWKS", "security": []any{map[string]any{"BearerAuth": []any{}}}, "responses": map[string]any{"204": map[string]any{"description": "Success"}, "401": map[string]any{"description": "Unauthorized"}, "403": map[string]any{"description": "Forbidden"}, "429": map[string]any{"description": "Too many requests"}, "503": map[string]any{"description": "JWKS reload failed"}}}}
 		paths["/_admin/v1/deliveries"] = map[string]any{"get": map[string]any{"operationId": "listDeliveries", "security": []any{map[string]any{"BearerAuth": []any{}}}, "parameters": []any{map[string]any{"name": "status", "in": "query", "schema": map[string]any{"type": "string", "enum": []string{"failed", "pending"}}}, map[string]any{"name": "limit", "in": "query", "schema": map[string]any{"type": "integer", "maximum": 200}}}, "responses": map[string]any{"200": map[string]any{"description": "Webhook deliveries"}, "400": map[string]any{"description": "Invalid query"}}}}
 		paths["/_admin/v1/deliveries/{id}/retry"] = map[string]any{"post": map[string]any{"operationId": "retryDelivery", "security": []any{map[string]any{"BearerAuth": []any{}}}, "parameters": []any{map[string]any{"name": "id", "in": "path", "required": true, "schema": map[string]any{"type": "string"}}}, "responses": map[string]any{"204": map[string]any{"description": "Success"}, "404": map[string]any{"description": "Delivery not found"}}}}
@@ -529,6 +530,49 @@ func describeTrash(op, response map[string]any, method string) {
 			"items": map[string]any{"type": "array", "items": item}, "next_cursor": map[string]any{"type": "string"},
 		},
 	}}}
+}
+
+func describeBatch() map[string]any {
+	text := map[string]any{"type": "string"}
+	uuid := map[string]any{"type": "string", "format": "uuid"}
+	object := map[string]any{"type": "object", "additionalProperties": true}
+	revision := map[string]any{"type": "integer", "minimum": 1}
+	operation := func(op string, required []string, props map[string]any) map[string]any {
+		props["op"], props["entity"] = map[string]any{"type": "string", "const": op}, text
+		return map[string]any{"type": "object", "required": append([]string{"op", "entity"}, required...), "properties": props, "additionalProperties": false}
+	}
+	update := operation("update", []string{"id"}, map[string]any{"id": uuid, "if_match": revision, "merge": object, "json_patch": map[string]any{"type": "array", "items": object}})
+	update["oneOf"] = []any{map[string]any{"required": []string{"merge"}}, map[string]any{"required": []string{"json_patch"}}}
+	request := map[string]any{"type": "object", "required": []string{"operations"}, "additionalProperties": false, "properties": map[string]any{
+		"operations": map[string]any{"type": "array", "minItems": 1, "maxItems": 100, "items": map[string]any{"oneOf": []any{
+			operation("create", []string{"data"}, map[string]any{"id": uuid, "data": object}),
+			update,
+			operation("delete", []string{"id"}, map[string]any{"id": uuid, "if_match": revision}),
+		}}},
+	}}
+	result := map[string]any{"type": "object", "required": []string{"op", "entity", "id", "status"}, "properties": map[string]any{
+		"op": text, "entity": text, "id": uuid, "revision": revision, "status": map[string]any{"type": "integer", "enum": []int{200, 201, 204}},
+	}}
+	problem := map[string]any{"application/problem+json": map[string]any{"schema": map[string]any{"type": "object", "properties": map[string]any{
+		"type": text, "title": text, "status": map[string]any{"type": "integer"}, "entity": text,
+		"index": map[string]any{"type": "integer", "description": "Position of the refused operation, from 0."},
+	}}}}
+	responses := map[string]any{"200": map[string]any{"description": "All operations were saved", "content": map[string]any{"application/json": map[string]any{"schema": map[string]any{
+		"type": "object", "required": []string{"results"}, "properties": map[string]any{"results": map[string]any{"type": "array", "items": result}},
+	}}}}}
+	for code, description := range map[string]string{
+		"400": "Invalid request", "401": "Unauthorized", "403": "Forbidden", "404": "Not Found", "409": "Conflict",
+		"412": "The record has another revision", "413": "Request too large", "422": "Invalid data", "429": "Too many requests",
+	} {
+		responses[code] = map[string]any{"description": description, "content": problem}
+	}
+	return map[string]any{
+		"operationId": "writeRecords",
+		"description": "Create, update and delete up to 100 records in one transaction. When one operation is refused, nothing is saved.",
+		"security":    []any{map[string]any{}, map[string]any{"BearerAuth": []any{}}},
+		"requestBody": map[string]any{"required": true, "content": map[string]any{"application/json": map[string]any{"schema": request}}},
+		"responses":   responses,
+	}
 }
 
 func describeChanges(op, record map[string]any) map[string]any {

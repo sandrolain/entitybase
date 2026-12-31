@@ -295,6 +295,13 @@ func Patch(c *catalog.Catalog, w http.ResponseWriter, r *http.Request, e catalog
 
 const maxWriteReferences = 1000
 
+type referenceBudgetKey struct{}
+type referenceBudget struct{ used int }
+
+func withReferenceBudget(r *http.Request) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), referenceBudgetKey{}, &referenceBudget{}))
+}
+
 func ruleRelations(restriction *store.Access) map[string]struct{} {
 	if restriction == nil || restriction.Rule == nil {
 		return nil
@@ -338,7 +345,12 @@ func validateReferences(r *http.Request, tx store.Tx, e catalog.Entry, tenant st
 			if old[id] {
 				continue
 			}
-			if len(refs) == maxWriteReferences {
+			budget, _ := r.Context().Value(referenceBudgetKey{}).(*referenceBudget)
+			used := 0
+			if budget != nil {
+				used = budget.used
+			}
+			if used+len(refs) == maxWriteReferences {
 				return referenceViolation(field, "write exceeds 1000 references")
 			}
 			refs = append(refs, reference{field, relation.Entity, id})
@@ -393,6 +405,9 @@ func validateReferences(r *http.Request, tx store.Tx, e catalog.Entry, tenant st
 			return referenceViolation(ref.field, "referenced record is unavailable")
 		}
 		checked[key] = true
+	}
+	if budget, ok := r.Context().Value(referenceBudgetKey{}).(*referenceBudget); ok {
+		budget.used += len(checked)
 	}
 	return nil
 }
