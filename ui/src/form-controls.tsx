@@ -1,4 +1,11 @@
-import { type ReactNode, type Ref, useId, useState } from "react";
+import {
+  type ReactNode,
+  type Ref,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { Select } from "./select";
 
 export const buttonStyle =
@@ -19,6 +26,8 @@ interface TextFieldProps {
   suggestions?: string[];
   mono?: boolean;
   numeric?: boolean;
+  /** Tells whether a wrong text is on screen, for forms that must not save. */
+  onValidity?: (valid: boolean) => void;
 }
 
 /** Keeps a wrong text on screen without passing it on. */
@@ -34,6 +43,7 @@ export function TextField({
   suggestions,
   mono = false,
   numeric = false,
+  onValidity,
 }: TextFieldProps) {
   const id = useId();
   const [draft, setDraft] = useState(value);
@@ -43,6 +53,13 @@ export function TextField({
     setDraft(value);
   }
   const message = draft === value ? null : (error?.(draft) ?? null);
+  const valid = message === null;
+  const validity = useRef(onValidity);
+  validity.current = onValidity;
+  useEffect(() => {
+    validity.current?.(valid);
+    return () => validity.current?.(true);
+  }, [valid]);
   const commit = () => {
     if (draft !== value && !message) onCommit(draft);
   };

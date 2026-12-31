@@ -8,7 +8,11 @@ import {
 } from "@tanstack/react-router";
 import type { UserManager } from "oidc-client-ts";
 import type { AppConfig } from "../config";
-import { EntityPage } from "./entity-page";
+import {
+  type EntityListSearch,
+  EntityPage,
+  sanitizeEntitySearch,
+} from "./entity-page";
 import { RecordPage } from "./record-page";
 import { AppShell } from "./shell";
 import { TrashPage } from "./trash-page";
@@ -37,15 +41,44 @@ export function createAppRouter(
   const entity = createRoute({
     getParentRoute: () => root,
     path: "/e/$entity",
-    component: () => <EntityPage entity={entity.useParams().entity} />,
+    validateSearch: sanitizeEntitySearch,
+    component: () => {
+      const currentSearch = entity.useSearch();
+      const navigate = entity.useNavigate();
+      const name = entity.useParams().entity;
+      return (
+        <EntityPage
+          key={name}
+          entity={name}
+          searchParams={currentSearch}
+          updateSearch={(next: EntityListSearch) =>
+            void navigate({ search: next })
+          }
+          authDisabled={options.config.auth_disabled}
+        />
+      );
+    },
   });
   const record = createRoute({
     getParentRoute: () => root,
     path: "/e/$entity/$id",
     component: () => (
       <RecordPage
+        key={`${record.useParams().entity}/${record.useParams().id}`}
         entity={record.useParams().entity}
         id={record.useParams().id}
+        authDisabled={options.config.auth_disabled}
+      />
+    ),
+  });
+  const newRecord = createRoute({
+    getParentRoute: () => root,
+    path: "/e/$entity/new",
+    component: () => (
+      <RecordPage
+        key={newRecord.useParams().entity}
+        entity={newRecord.useParams().entity}
+        authDisabled={options.config.auth_disabled}
       />
     ),
   });
@@ -88,6 +121,7 @@ export function createAppRouter(
     routeTree: root.addChildren([
       home,
       entity,
+      newRecord,
       trash,
       record,
       loginError,
