@@ -70,7 +70,7 @@ The command creates the records of the file. These rules apply:
 
 Event webhooks and scheduled hooks run for imported records, as they do for any create. Before a large import, turn the hooks off or point them at a receiver that should get the records. See [Webhooks](webhooks.md).
 
-If you deleted a record after an earlier import, and it is still in the trash, importing it again is refused with `409`. Restore the record, or remove it from the trash, and then import again.
+If a record of the file was deleted on this server, importing it again is refused with `410`, because its ID cannot be used twice. While it is in the trash, restore it. Otherwise give it a new ID in the file, also where other records refer to it, or remove its line.
 
 The import has these flags:
 
@@ -142,9 +142,9 @@ Groups saved before the failure stay on the server. Fix the file and run the sam
 | Problem | Likely cause |
 |---|---|
 | The import stops and lists records in a circle | Records refer to each other. Remove one reference from the file and import again. Then set the reference later, with the API or the dashboard, if the schema allows it. |
-| The import refuses a record with `409` | The record was deleted earlier and is still in the trash. Restore it or remove it from the trash, then import again. |
+| The import refuses a record with `410` | The record was deleted on this server. Restore it from the trash, or give it a new ID in the file. |
+| The import refuses a record with `409` | A record with the same ID was created with different data, or another record already has a unique value. Use `--on-existing skip` to keep the records with the same ID, or correct the value. |
 | A record is refused for permission | The token cannot create records of that entity. Give the token create permission, or remove those lines. |
-| `--on-existing fail` stops at a record | A record with the same ID exists with different data. Use `--on-existing skip` to keep the existing record, or check which data is right. |
 | The export warns that records do not match the schema | The records were stored under a different definition. Run `--check` before you import them elsewhere. |
 | The export warns that files or secrets were left out | The file format does not hold files or secrets. Copy them with a backup, or by hand. |
 | The import refuses the file because it is too large | Raise `--max-size`, or split the file into several files. |
