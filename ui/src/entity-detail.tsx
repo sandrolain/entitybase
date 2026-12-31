@@ -12,6 +12,7 @@ import { CopyButton } from "./copy-button";
 import { commandStyle, EntityStatus } from "./entities";
 import { JsonCode } from "./json-code";
 import { usePublishPermission } from "./permissions";
+import { PermissionsSection } from "./permissions-section";
 import { EmptyState, ErrorState, LoadingState } from "./states";
 
 declare module "@tanstack/react-router" {
@@ -201,6 +202,14 @@ export function EntityDetailPage({ config }: { config: AppConfig }) {
           </section>
         </section>
       </div>
+      {selected.version === entity.version && (
+        <PermissionsSection
+          config={config}
+          name={name}
+          version={entity.version}
+          definition={entity.definition}
+        />
+      )}
     </section>
   );
 }

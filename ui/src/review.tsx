@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError } from "./api";
+import { CopyButton } from "./copy-button";
 import { commandStyle } from "./entities";
 import { buttonStyle, TextField } from "./form-controls";
 import {
@@ -55,6 +56,14 @@ export function Review(props: Props) {
             : `Changes from version ${current.version}, now published`}
         </h2>
         {!unchanged && <Changes before={before} after={next} />}
+        {!isNew && (
+          <p className="text-sm text-muted-foreground">
+            If you keep the definition in a repository, update it there too.
+            Otherwise the next <code>entitybase apply</code> replaces this
+            change.
+          </p>
+        )}
+        {!isNew && <CopyButton value={text} label="Copy definition" />}
       </section>
       {obstacle && <p className="text-sm">{obstacle}</p>}
       {overtaken && !unchanged && (

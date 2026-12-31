@@ -60,10 +60,14 @@ function createRouteTree(options: RouterOptions) {
   const entityEditRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/entities/$name/edit",
+    validateSearch: (search: Record<string, unknown>) => ({
+      view: search.view === "review" ? "review" : undefined,
+    }),
     component: () => (
       <EntityEditorPage
         config={options.config}
         name={entityEditRoute.useParams().name}
+        initialView={entityEditRoute.useSearch().view}
       />
     ),
   });
