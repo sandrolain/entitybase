@@ -12,6 +12,7 @@ import {
   safeReturnRoute,
   signOut,
   stripCallbackParameters,
+  takeReloadedSession,
 } from "./auth";
 import { loadConfig, validateConfig } from "./config";
 
@@ -113,7 +114,8 @@ describe("OIDC authentication", () => {
     expect(body.get("code_verifier")).toBeTruthy();
     expect(body.get("redirect_uri")).toBe(manager.settings.redirect_uri);
     expect(localStorage.length).toBe(0);
-    expect(sessionStorage.length).toBe(0);
+    // Only the note that this tab had a session.
+    expect({ ...sessionStorage }).toEqual({ "entitybase-signed-in:/ui/": "1" });
     expect(window.location.href).not.toContain("test-access-token");
     expect(window.location.href).not.toContain("abc");
   });
@@ -284,6 +286,61 @@ describe("OIDC authentication", () => {
       state: { route: "#/" },
     });
     expect(localStorage.getItem("entitybase-signed-out")).toBeNull();
+  });
+
+  describe("after a reload", () => {
+    const signIn = (signinCallback: () => Promise<unknown>) => {
+      resetCallbackForTests();
+      return completeCallbackOnce(
+        { signinCallback, removeUser: vi.fn() } as never,
+        "",
+      );
+    };
+    const accepted = async () => ({
+      access_token: "secret-token",
+      state: {},
+      profile: { sub: "admin", exp: Math.floor(Date.now() / 1000) + 3600 },
+    });
+
+    it("signs in again once, and stores no token", async () => {
+      expect(takeReloadedSession()).toBe(false);
+      await signIn(accepted);
+      expect(JSON.stringify({ ...sessionStorage })).toBe(
+        '{"entitybase-signed-in:/ui/":"1"}',
+      );
+      expect(takeReloadedSession()).toBe(true);
+      expect(takeReloadedSession()).toBe(false);
+    });
+
+    it("adds no history entry when it signs in on its own", async () => {
+      const manager = { signinRedirect: vi.fn().mockResolvedValue(undefined) };
+      await beginLogin(manager as never, "#/entities", true);
+      expect(manager.signinRedirect).toHaveBeenCalledWith({
+        state: { route: "#/entities" },
+        redirectMethod: "replace",
+      });
+    });
+
+    it("waits for the user after a failure or a sign-out", async () => {
+      await signIn(accepted);
+      await signIn(() => Promise.reject(new Error("login_required")));
+      expect(takeReloadedSession()).toBe(false);
+
+      await signIn(accepted);
+      await signOut(new QueryClient());
+      expect(takeReloadedSession()).toBe(false);
+
+      // Another tab signed out.
+      await signIn(accepted);
+      localStorage.setItem("entitybase-signed-out", "1");
+      expect(takeReloadedSession()).toBe(false);
+    });
+
+    it("keeps the console and the dashboard apart", async () => {
+      await signIn(accepted);
+      window.history.replaceState(null, "", "/app/#/");
+      expect(takeReloadedSession()).toBe(false);
+    });
   });
 
   it("rejects callbacks with a missing or expired ID token expiration", async () => {

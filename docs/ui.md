@@ -156,7 +156,7 @@ If you keep your definitions in files, make the same change in the files. `entit
 
 ## Sign-in and security
 
-- The access token stays in the memory of the page. Reloading the page or opening another tab signs in again, usually without asking for the password while the provider session is active.
+- The access token stays in the memory of the page. Reloading the page signs in again through the provider and returns to the same place, usually without asking anything while the provider session is active. A new tab shows the **Sign in** button.
 - Tokens are not renewed. When the token expires, the console asks to sign in again.
 - **Sign out** removes the token and the loaded data from every open tab of the console, and the next sign-in asks the provider for the credentials again. It does not end the session at the identity provider: on a shared computer, sign out there too.
 - If the server refuses a request because the admin role is missing, the console removes the loaded data and shows "Access denied".

@@ -38,6 +38,10 @@ Changes that matter to people who run Entitybase or build on it. Version numbers
 - Items of the trash list can have a `title`: the value of the `display.title` field, when the caller may also read the record. The dashboard trash shows this title instead of the ID. See [Data routes](docs/api.md#data-routes).
 - The metadata of an entity lists `assigned`, the fields that a create request must not contain, because they are read-only or taken from the access token. See [Entities, metadata and permissions](docs/api.md#entities-metadata-and-permissions).
 
+### Sign-in
+
+- Reloading the admin console or the dashboard signs in again on its own and returns to the same place, while the session at the identity provider is active. Before, the page showed the **Sign in** button. The access token is still kept only in memory.
+
 ### Performance
 
 - Indexes are created in the order of the definition. Before, the order was random, so the same query could be a few times slower in one database than in another. Existing indexes are not rebuilt.

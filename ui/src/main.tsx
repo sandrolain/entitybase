@@ -3,11 +3,13 @@ import { RouterProvider } from "@tanstack/react-router";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import {
+  beginLogin,
   completeCallbackOnce,
   createUserManager,
   hasOidcCallback,
   registerPageLifecycle,
   stripCallbackParameters,
+  takeReloadedSession,
 } from "./auth";
 import { loadConfig } from "./config";
 import { createQueryClient } from "./query-client";
@@ -30,6 +32,18 @@ async function start() {
   try {
     const config = await loadConfig();
     const manager = config.auth_disabled ? null : createUserManager(config);
+    const queryClient = createQueryClient();
+    // Before any redirect, so that coming back with the browser reloads the page.
+    registerPageLifecycle(queryClient, config.auth_disabled);
+    if (manager && !isCallback && takeReloadedSession()) {
+      root.render(<main className="mx-auto max-w-xl p-8">Signing in…</main>);
+      try {
+        await beginLogin(manager, window.location.hash, true);
+        return;
+      } catch {
+        // The page below offers the sign-in button.
+      }
+    }
     if (isCallback && manager) {
       root.render(<main className="mx-auto max-w-xl p-8">Signing in…</main>);
       const hasState = callbackUrl.searchParams.has("state");
@@ -43,11 +57,9 @@ async function start() {
           `${window.location.pathname}${window.location.search}#/login-error`,
         );
       } else if (result.returnRoute) {
-        window.location.hash = result.returnRoute;
+        window.history.replaceState(null, "", result.returnRoute);
       }
     }
-    const queryClient = createQueryClient();
-    registerPageLifecycle(queryClient, config.auth_disabled);
     const router = createAppRouter({ config, manager, queryClient });
     root.render(
       <StrictMode>
