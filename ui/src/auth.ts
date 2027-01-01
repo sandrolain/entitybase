@@ -25,6 +25,19 @@ export const SIGNED_OUT_KEY = "entitybase-signed-out";
 export const LAST_SIGN_OUT_KEY = "entitybase-last-sign-out";
 let signedOutInThisTab = false;
 
+/** The console and the dashboard can share an origin, so each has its own key. */
+const signedInKey = () => `entitybase-signed-in:${window.location.pathname}`;
+
+/** Notes that this tab had a session. It holds no token and no user name. */
+function markSignedIn(signedIn: boolean): void {
+  try {
+    if (signedIn) window.sessionStorage.setItem(signedInKey(), "1");
+    else window.sessionStorage.removeItem(signedInKey());
+  } catch {
+    // Without storage, a reload shows the sign-in page.
+  }
+}
+
 function readSignedOutMarker(): boolean {
   try {
     return (
@@ -69,6 +82,7 @@ export function clearSession(expected?: AuthSession): void {
 
 export async function signOut(queryClient: QueryClient): Promise<void> {
   signedOutInThisTab = true;
+  markSignedIn(false);
   try {
     const now = String(Date.now());
     window.localStorage.setItem(LAST_SIGN_OUT_KEY, now);
@@ -153,11 +167,29 @@ export function stripCallbackParameters(url: URL): string {
 export async function beginLogin(
   manager: UserManager,
   route: string,
+  automatic = false,
 ): Promise<void> {
   await manager.signinRedirect({
+    // A new history entry would send people forward again when they go back.
+    ...(automatic ? { redirectMethod: "replace" } : {}),
     state: { route: route.startsWith("#/") ? route : "#/" },
     ...(readSignedOutMarker() ? { prompt: "login" } : {}),
   });
+}
+
+/**
+ * Tells whether the page was reloaded after a sign-in: the token was only in
+ * memory, so it is gone. It answers yes once, until the next successful sign-in,
+ * so that a provider that fails cannot cause a loop.
+ */
+export function takeReloadedSession(): boolean {
+  try {
+    const signedIn = window.sessionStorage.getItem(signedInKey()) !== null;
+    window.sessionStorage.removeItem(signedInKey());
+    return signedIn && !readSignedOutMarker();
+  } catch {
+    return false;
+  }
 }
 
 export function completeCallbackOnce(
@@ -201,6 +233,7 @@ export function completeCallbackOnce(
             : jwtExpiry(user.access_token),
       };
       signedOutInThisTab = false;
+      markSignedIn(true);
       try {
         window.localStorage.removeItem(SIGNED_OUT_KEY);
       } catch {
@@ -210,6 +243,7 @@ export function completeCallbackOnce(
     })
     .catch(() => {
       currentSession = null;
+      markSignedIn(false);
       return { returnRoute: null, loginError: true };
     })
     .finally(async () => {

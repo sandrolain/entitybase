@@ -55,7 +55,9 @@ The page reads its settings from `/app/config.json`. This file is public, becaus
 ## Sign in
 
 - The access token stays in the memory of the page. It is not kept in browser storage or in the address.
-- Reloading the page, or opening another tab, signs in again. This usually needs no password while your provider session is active.
+- Reloading the page signs in again through your identity provider, then returns to the same place. While your provider session is active, this usually needs no action. If it does not work, the page shows the **Sign in** button.
+- A new tab shows the **Sign in** button. It usually needs no password while your provider session is active.
+- If the provider asks for consent at each sign-in, it also asks after a reload. In Authelia, `consent_mode: implicit` for this client avoids it.
 - Tokens are not renewed. When the token expires, or the server rejects it, the page asks you to sign in again.
 - **Sign out** removes the token from every open tab. It does not end your session at the identity provider. On a shared computer, sign out there too. The next sign-in asks for the account again, and some providers, such as Authelia, then show a consent page too.
 
