@@ -29,6 +29,16 @@ import { CenteredCard, EmptyState, ErrorState, LoadingState } from "../states";
 import { ThemeToggle } from "../theme-toggle";
 import { getEntities } from "./data-api";
 
+/** One or two letters that tell the entities apart when the menu is collapsed. */
+export function initials(label: string): string {
+  return label
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((word) => (Array.from(word)[0] ?? "").toUpperCase())
+    .join("");
+}
+
 export function AppShell({
   config,
   manager,
@@ -197,10 +207,13 @@ export function AppShell({
         <AnimatedSidebarHeader>
           <Link
             to="/"
+            aria-label="Entitybase"
             className="flex h-10 items-center gap-3 px-2 text-sm font-semibold text-card-foreground"
           >
             <Logo className="size-7 shrink-0" />
-            <span>Entitybase</span>
+            <span className="truncate group-data-[state=collapsed]/sidebar:hidden">
+              Entitybase
+            </span>
           </Link>
         </AnimatedSidebarHeader>
         <AnimatedSidebarContent>
@@ -209,7 +222,11 @@ export function AppShell({
               <AnimatedSidebarMenuItem key={entity.name}>
                 <AnimatedSidebarMenuButton
                   href={`#/e/${encodeURIComponent(entity.name)}`}
-                  icon={<span aria-hidden="true" className="size-4" />}
+                  icon={
+                    <span className="grid size-5 place-items-center rounded bg-primary/15 text-[0.625rem] font-semibold leading-none text-foreground">
+                      {initials(entity.label || entity.name)}
+                    </span>
+                  }
                   isActive={
                     pathname === `/e/${entity.name}` ||
                     pathname.startsWith(`/e/${entity.name}/`)
@@ -228,18 +245,25 @@ export function AppShell({
         </AnimatedSidebarContent>
         <AnimatedSidebarFooter>
           {session && (
-            <p className="truncate px-2 text-xs text-muted-foreground">
+            <p
+              className="truncate px-2 text-xs text-muted-foreground group-data-[state=collapsed]/sidebar:hidden"
+              title={session.displayName}
+            >
               {session.displayName}
             </p>
           )}
           {!config.auth_disabled && (
             <button
               type="button"
+              aria-label="Sign out"
+              title="Sign out"
               onClick={logout}
               className="flex min-h-9 items-center gap-2 rounded-md px-2 text-sm font-medium text-muted-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
             >
-              <LogOut aria-hidden="true" className="size-4" />
-              <span>Sign out</span>
+              <LogOut aria-hidden="true" className="size-4 shrink-0" />
+              <span className="truncate group-data-[state=collapsed]/sidebar:hidden">
+                Sign out
+              </span>
             </button>
           )}
         </AnimatedSidebarFooter>

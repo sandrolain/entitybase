@@ -11,6 +11,7 @@ import type { UserManager } from "oidc-client-ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { completeCallbackOnce, resetCallbackForTests } from "../auth";
 import { createAppRouter } from "./router";
+import { initials } from "./shell";
 
 const config = {
   auth_disabled: false,
@@ -92,6 +93,32 @@ describe("dashboard shell", () => {
     expect(router.state.location.pathname).toBe("/login-error");
     await router.navigate({ to: "/missing" });
     expect(router.state.matches.at(-1)?.routeId).toBe("/$");
+  });
+
+  it("marks each entity in the menu with its initials", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            items: [
+              { name: "shopping_items", label: null, operations: ["read"] },
+              { name: "customers", label: "Clienti", operations: ["read"] },
+            ],
+          }),
+        ),
+      ),
+    );
+    renderAt("/", new QueryClient(), true);
+    // The initials are hidden from screen readers, which read the name.
+    const link = await screen.findByRole("link", { name: "shopping_items" });
+    expect(link.textContent).toContain("SI");
+    expect(screen.getByRole("link", { name: "Clienti" }).textContent).toContain(
+      "C",
+    );
+    expect(initials("Ordini dell'anno 2027")).toBe("OD");
+    expect(initials("écoles-été")).toBe("ÉÉ");
+    expect(initials("…")).toBe("");
   });
 
   it("shows the empty list state for an account with no available entities", async () => {
