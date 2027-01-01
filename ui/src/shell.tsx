@@ -159,7 +159,9 @@ function SignedInConsole({
         <AnimatedSidebarHeader>
           <div className="flex h-10 items-center gap-3 px-2 text-sm font-semibold text-card-foreground">
             <Logo className="size-7 shrink-0" />
-            <span className="truncate">Entitybase</span>
+            <span className="truncate group-data-[state=collapsed]/sidebar:hidden">
+              Entitybase
+            </span>
           </div>
         </AnimatedSidebarHeader>
         <AnimatedSidebarContent>
